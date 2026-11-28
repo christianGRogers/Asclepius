@@ -20,6 +20,10 @@ Labels (D47 Q4, D54): in an extended read every voxel is a singleton.
   * a branch class the annotator did not draw is confirmed absent (D54): its would-be voxels are whatever the read
     says they are (its parent, or background). There is no set and no "complete group": `completeGroups` in read.json
     is read only to count reads that carry old ticks, and changes nothing;
+  * D56: an extended read with no branch class drawn (no 26-component of >= 20 voxels in any of the 14 branch
+    classes) is a four-class read for stage 2's branch labels: each parent is {parent and its children} and nothing is
+    confirmed absent (`label_kind`). The freeze leaves such reads out of every number and their pairs out of the
+    floor, and prints their count and the D1, OM1 and PDA absent shares of the other extended reads;
   * materials are dropped (a vessel voxel also marked plaque stays vessel; a material-only voxel is background), as
     D46 Q8 rules for 1-L.
 Stage-2 values: stage 1's 0-12 (`j1f_scorer.NAMES`), then 13 S1, 14 S2, 15 S3, 16 SN, 17 Conus, 18 RMA; 255 ignore.
@@ -260,6 +264,26 @@ def stage1_from_channels(ch):
     return labels_d54({n: m for n, m in ch.items() if n not in STAGE2_NAMES})
 
 
+KIND_D54, KIND_FOUR = 'd54', 'four_class_branches'
+
+
+def label_kind(ch):
+    """D54 / D56: which branch labels an extended read trains with.
+    'd54'                 at least one of the 14 branch classes is drawn (a 26-component of >= MIN_PIECE_VOX voxels,
+                          the scorer's piece): every voxel is a singleton and an undrawn branch is confirmed absent;
+    'four_class_branches' no branch class is drawn (D56): for stage 2's branch labels the read is a four-class read,
+                          each parent is {parent and its children}, and no branch is confirmed absent. Its vessels and
+                          materials are unchanged."""
+    for b in PARENTS:
+        m = ch.get(b)
+        if m is None or not m.any():
+            continue
+        comp, nc = ndi.label(m, J.S26)
+        if nc and np.bincount(comp.ravel())[1:].max() >= J.MIN_PIECE_VOX:
+            return KIND_D54
+    return KIND_FOUR
+
+
 @contextmanager
 def stage2_scorer():
     """The scorer of record with its class tables widened to the 14 branch classes, nothing else changed: the same
@@ -369,7 +393,8 @@ def measure_read(case_dir):
         pres = J.presence(pcs)
     row['present'] = {S2NAMES[c]: bool(pres[c]) for c in BRANCHES2}
     row['pieces_len_mm'] = {S2NAMES[c]: [round(p['length_mm'], 2) for p in pcs[c]] for c in STAGE2 if pcs[c]}
-    row['no_branch_drawn'] = not any(row['present'].values())
+    row['kind'] = label_kind(ch)
+    row['branchless'] = row['kind'] == KIND_FOUR
     # L1r on the read: the readers' own child-over-parent runs along the stage-1 centreline
     lab1 = stage1_from_channels(ch)
     tree1 = (lab1 > 0) & (lab1 != IGNORE)
@@ -485,8 +510,11 @@ def clopper_upper(k, n, alpha):
 
 
 def freeze(rows, pairs, raised=(), d35_rows=None):
-    rows = [r for r in rows if r.get('extended') and not r.get('defect') and not r.get('empty')]
-    res = {'n_reads': len(rows)}
+    rows_ok = [r for r in rows if r.get('extended') and not r.get('defect') and not r.get('empty')]
+    # D56: a branchless extended read is a four-class read for the branch labels. It confirms no absence, so it is left
+    # out of every number below (it holds no drawn branch voxel, run or gap anyway) and only counted.
+    rows = [r for r in rows_ok if not r.get('branchless')]
+    res = {'n_reads': len(rows), 'n_reads_branchless_d56': len(rows_ok) - len(rows)}
     # 1. the band, per group
     band = {}
     for g in BAND_GROUPS:
@@ -612,9 +640,11 @@ def freeze(rows, pairs, raised=(), d35_rows=None):
         omit[k] = {'reads_drawn': k_, 'reads': len(rows), 'rate': round(k_ / len(rows), 4) if rows else None,
                    'icx620_rate': round(prior, 4), 'upper975': round(up, 4),
                    'flag_under_drawn': bool(rows) and up < UNDER_RATIO * prior}
+    res['d56'] = {'branchless_extended_reads': len(rows_ok) - len(rows), 'd54_reads': len(rows),
+                  'absent_share_in_d54_reads': {k: round(1 - omit[k]['rate'], 4) if rows else None
+                                                for k in ('D1', 'OM1', 'PDA')}}
     res['d54'] = {'stage1_drawn_vs_icx620': omit,
                   'reads_with_old_ticks': sum(1 for r in rows if r.get('ticks')),
-                  'reads_no_branch_drawn': sum(1 for r in rows if r.get('no_branch_drawn')),
                   'ignore_vox_total': int(sum(r.get('ignore_vox', 0) for r in rows))}
     if d35_rows is not None:
         d = {}
@@ -630,6 +660,15 @@ def freeze(rows, pairs, raised=(), d35_rows=None):
 
 
 # ----------------------------------------------------------------------------------------------- driver
+def pair_names(names, rows):
+    """Double reads of one volume, first two by name: D54 reads only (not defect, empty or branchless, D56)."""
+    groups = {}
+    for n, r in zip(names, rows):
+        if r.get('extended') and not r.get('defect') and not r.get('empty') and not r.get('branchless'):
+            groups.setdefault(read_stem(n), []).append(n)
+    return [sorted(v)[:2] for v in groups.values() if len(v) >= 2]
+
+
 def list_reads(export):
     man = os.path.join(export, 'manifest.json')
     source = {}
@@ -658,10 +697,7 @@ def main(argv=None):
     dirs = [os.path.join(a.export, n) for n in tr]
     with Pool(a.np) as pool:
         rows = pool.map(measure_read, dirs, chunksize=1)
-        groups = {}
-        for n in tr:
-            groups.setdefault(read_stem(n), []).append(n)
-        pair_dirs = [[os.path.join(a.export, x) for x in sorted(v)[:2]] for v in groups.values() if len(v) >= 2]
+        pair_dirs = [[os.path.join(a.export, x) for x in p] for p in pair_names(tr, rows)]
         pairs = pool.map(interread, pair_dirs, chunksize=1)
         d35_rows = pool.map(presence_only, [os.path.join(a.export, n) for n in split['d35']]) if a.d35_tiers else None
     res = freeze(rows, pairs, raised=set(a.raised), d35_rows=d35_rows)
@@ -715,6 +751,8 @@ def print_summary(res):
                   f"pairs {c['pairs_with_class']}/{c['need_pairs']}  floor {c['floor_det_x_naming']}  "
                   f"presence {c['presence_agreement_pairs']}  "
                   f"trainable {c['trainable']}")
+    print(f"D56 branchless extended reads {res['d56']['branchless_extended_reads']} (left out); "
+          f"absent shares in D54 reads {res['d56']['absent_share_in_d54_reads']}")
     if 's_tiers_d35' in res:
         print('D35 tiers', {k: v['tier'] for k, v in res['s_tiers_d35'].items()})
     for s in res['stop']:
@@ -781,6 +819,11 @@ def selftest():
     sp = classify_names([d35, d35 + '__r2', 'StandinA__p0001'])
     ok.append(('a D35 patient never reaches the trainable set', sp['d35'] == [d35, d35 + '__r2']
                and sp['trainable'] == ['StandinA__p0001']))
+    ok.append(('D56: a read with no branch drawn is a four-class read for branch labels',
+               label_kind({'LAD': lad, 'LCx': lcx}) == KIND_FOUR))
+    ok.append(('D56: one drawn branch makes the read a D54 read', label_kind(ch) == KIND_D54))
+    tiny = np.zeros(sh, bool); tiny[5, 5, 5] = True
+    ok.append(('D56: a stray voxel is not a drawn branch', label_kind({'LAD': lad, 'D1': tiny}) == KIND_FOUR))
     for name, good in ok:
         print('ok  ' if good else 'FAIL', name)
     assert all(g for _, g in ok)

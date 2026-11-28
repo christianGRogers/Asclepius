@@ -93,7 +93,7 @@ def row(runs=(), cl=1000, gap=0.0, present=('S1',), band=None, ticks=False):
             'present': {F.S2NAMES[c]: (F.S2NAMES[c] in present) for c in F.BRANCHES2},
             'runs': {g: list(runs) if g == 'LAD' else [] for g in F.GROUPS}, 'run_pts': rp,
             'cl_pts': {g: cl for g in F.GROUPS}, 'gaps': [{'class': 'S1', 'gap_mm': gap}],
-            'band': band or {}, 'far_mm': {}, 'no_branch_drawn': not present}
+            'band': band or {}, 'far_mm': {}, 'branchless': not present}
 
 
 def hist_of(values):
@@ -179,6 +179,20 @@ def part_c():
     rows_t = [row(present=('S1', 'D1'), ticks=True) for _ in range(20)]
     rows_n = [row(present=('S1', 'D1'), ticks=False) for _ in range(20)]
     a, b = F.freeze(rows_t, []), F.freeze(rows_n, [])
+    # D56: branchless reads are counted and change no number; their pairs never reach the floor
+    base = [row(runs=[2.0, 6.0], cl=300, gap=1.0) for _ in range(40)]
+    extra = [dict(row(present=(), runs=[], cl=300), read=f'StandinB__p{i:04d}') for i in range(20)]
+    r0, r1 = F.freeze(base, []), F.freeze(base + extra, [])
+    same = all(json.dumps(r0[k], sort_keys=True, default=str) == json.dumps(r1[k], sort_keys=True, default=str)
+               for k in ('band', 'l1r_run', 'theft', 'l2d_gap', 'classes'))
+    check('C20 D56: 20 branchless reads are counted and move no number (theft denominator included)',
+          same and r1['d56']['branchless_extended_reads'] == 20 and r0['d56']['branchless_extended_reads'] == 0
+          and set(r1['d56']['absent_share_in_d54_reads']) == {'D1', 'OM1', 'PDA'}, r1['d56'])
+    names = ['StandinA__p0001', 'StandinA__p0001__r2', 'StandinA__p0002', 'StandinA__p0002__r2',
+             'StandinA__p0003', 'StandinA__p0003__r2']
+    rws = [row(), row(), row(), dict(row(), branchless=True), dict(row(), defect=True), row()]
+    check('C21 D56 and defects: a pair with a branchless or defect read never reaches the floor',
+          F.pair_names(names, rws) == [['StandinA__p0001', 'StandinA__p0001__r2']], F.pair_names(names, rws))
     for x in (a, b):
         x['d54'].pop('reads_with_old_ticks')
     check('C19 ticks change no number (D54)', json.dumps(a, sort_keys=True, default=str)
@@ -218,7 +232,9 @@ def part_d(root, npr):
         out[scen] = (res, truth, rows, e, p.returncode)
     res, truth, rows, e, rc = out['nominal']
     check('D1 nominal: exit 0, no STOP', rc == 0 and not res['stop'], res['stop'])
-    check('D2 nominal: the defect read is left out', res['n_reads'] == len(truth['reads']) - 1, res['n_reads'])
+    check('D2 nominal: the defect read is left out, and the one branchless read (D56) is counted apart',
+          res['n_reads'] == len(truth['reads']) - 1 and res['n_reads_branchless_d56'] == 1,
+          (res['n_reads'], res['n_reads_branchless_d56'], res['d56']))
     lr = {k: v for k, v in res['l1r_run'].items() if k != 'ladder'}
     check('D3 nominal: L1r stays <= 4 mm with the line at 0.02 (ostia <= 2.5 mm; a few shallow RCA junctions)',
           res['l1r_run']['run_mm'] <= 4.0 and res['theft']['line'] == 0.02, lr)

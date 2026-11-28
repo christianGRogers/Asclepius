@@ -1,0 +1,60 @@
+{
+ "rule_w": {
+  "qualifying": [
+   "0.50",
+   "0.45",
+   "0.40",
+   "0.35",
+   "0.30"
+  ],
+  "best_dice": 0.8854,
+  "chosen": "0.35",
+  "posted": "0.35"
+ },
+ "rule_t_scope_dice_bound": true,
+ "la23": {
+  "dice_gain_over_argmax": 0.0047,
+  "gap_to_0934": 0.0502,
+  "grid_row_first_clause": true,
+  "fp_rises_at_every_t_below_050": false,
+  "edge_t030": false,
+  "guard_held": false
+ },
+ "l0_clauses_1_2": {
+  "macro": true,
+  "LM": true,
+  "LAD": true,
+  "LCx": true,
+  "RCA": true
+ },
+ "decomp_class_means_t035": {
+  "breaks": 0.0414,
+  "naming": 0.0094,
+  "extent": 0.0314,
+  "other": 0.0074
+ },
+ "decomp_tree_weighted_t035": {
+  "breaks": 0.0414,
+  "naming": 0.0093,
+  "extent": 0.0314,
+  "other": 0.0074
+ },
+ "la22": {
+  "breaks": "connectivity arm may be costed later (>= 0.030); not Skeleton Recall",
+  "extent": "barred: distal share below the A23 line > 0.5 in LAD, LCx, RCA",
+  "naming": "no arm (< 0.015)",
+  "naming_traded_for_width": false,
+  "all_macro_ceilings_posted": {
+   "0.50": {
+    "breaks": 0.0416,
+    "naming": 0.01,
+    "extent": 0.0316
+   },
+   "0.35": {
+    "breaks": 0.0409,
+    "naming": 0.0092,
+    "extent": 0.0314
+   }
+  }
+ }
+}

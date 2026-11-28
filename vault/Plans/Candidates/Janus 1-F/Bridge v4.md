@@ -1,5 +1,5 @@
 ---
-tags: [plans/candidate, bridge, janus-1f, branches, stage2, partial-labels, fir, D45, D47, D54, D55, round4, freeze]
+tags: [plans/candidate, bridge, janus-1f, branches, stage2, partial-labels, fir, D45, D47, D54, D55, D56, round4, freeze]
 author: Bridge
 track: Janus 1-F
 round: 4
@@ -12,7 +12,7 @@ issue: christianGRogers/Asclepius#303
 ## 0. Position in one paragraph
 
 Bridge accepts the plan in force ([[Master plan - Janus 1-F]]: Delta v3 as amended by F-A1 to F-A36) and the lead's
-answers D54 and D55. **Stage 1 (J1F-A, a2) stays converged.** D54 and D55 change nothing in it (§2). This round is
+answers D54, D55 and D56. **Stage 1 (J1F-A, a2) stays converged.** D54 and D55 change nothing in it (§2). This round is
 about stage 2 (J1F-2), and Bridge's answer is:
 
 1. **D54 removes the only partial label that came from the pool.** Every rule that depended on complete groups was
@@ -26,7 +26,9 @@ about stage 2 (J1F-2), and Bridge's answer is:
    - the inter-read floor is pooled in both directions, and gains a presence-agreement clause (≥ 0.8), because
      pooling alone tolerates up to 57 % omissions;
    - the freeze reports stage-1 classes drawn far less often than ImageCAS-X draws them.
-   One lead question follows (Q-F4-1: reads with no branch drawn at all).
+   **D56** (the lead's answer to Q-F4-1) settles the remaining case. An extended read with **no** branch drawn is a
+   four-class read for the branch labels, so it confirms no absence. The freeze leaves such reads out of every number
+   and every pair, and prints their count and the D1, OM1 and PDA absent shares.
 3. **D55 is written into the plan** (§4):
    - the sealed pool is never read by the freeze, which refuses it (exit 3);
    - there is no J1F-B;
@@ -97,7 +99,7 @@ about stage 2 (J1F-2), and Bridge's answer is:
 | `experiments/Crucible/j1f_r2/dice_toy.py` | its EXT sample is already "complete: every voxel singleton" | unchanged: it was D54's case all along |
 | F-A21's trainer tests | "leaf-Dice drops a set voxel from c's sums only when c is in the set" | kept, for ImageCAS-X and 4-class reads. Three tests added (§3.1) |
 | SegQueue14 export, `read.json` `completeGroups`, manifest `complete_groups` | the signal of absence | **read by nothing that trains.** The freeze counts reads with old ticks and changes no number for them (test C19) |
-| D53's "a tick counts as work" | a tick-only read was sent as 21 classes with no branch drawn | such reads now say "all 14 branches absent" (§3.5, Q-F4-1) |
+| D53's "a tick counts as work" | a tick-only read was sent as 21 classes with no branch drawn | **D56:** a read with no branch drawn is a four-class read for the branch labels ({parent ∪ children}); nothing is confirmed absent (§3.5) |
 | `labels.py` `COMPLETE_GROUPS`, `group_members` | the tick's groups | unused by 1-F. Not edited until after J1F-2's look (§2) |
 | L1r, L2d, K1r, F-A23's counts | **no dependence**: they read ImageCAS-X references, model maps and drawn classes | definitions kept; their numbers are measured from the reads (§3.3) |
 
@@ -241,20 +243,43 @@ Their definitions do not depend on groups. Each reads ImageCAS-X references or m
   TotalSegmentator twin (`janusm.guard`), not marked defect, and extended.
 - **The patient** is `segtrain.pool_seal.ingest_patient`. A replica `__r2` is the same volume read again.
 
-### 3.5 The one new risk, and Q-F4-1
+### 3.5 The one new risk, and D56
 
-Under D54 an extended read in which **no branch class is drawn at all** says "this heart has no D1, no PDA, no
-septal". D1 is present in 98 % of ImageCAS-X's 620 hearts. Such reads arise three ways:
-- a case flagged for extended mode that the reader read as four classes. D53 sends 21 classes anyway, and D35 and,
-  under D55, the sealed pool are flagged;
-- an old read whose only "work" was a tick (D53);
+Under D54 alone, an extended read in which **no branch class is drawn at all** would say "this heart has no D1, no
+PDA, no septal". D1 is present in 98 % of ImageCAS-X's 620 hearts. Such reads arise three ways:
+- a case flagged for extended mode (D47 Q6) that the reader read as four classes. D53 sends 21 classes anyway, and
+  D35 and, under D55, the sealed pool are flagged;
+- a read made extended by plaque or stent work alone, or an old read whose only "work" was a tick (D53);
 - a reader who used the panel's toggle but drew nothing.
 
-Trained under D54, each teaches every branch as its parent. The freeze counts such reads (`reads_no_branch_drawn`).
-For D1, D2, OM1, OM2, PDA, PLB and Ramus it also prints the extended reads' drawn rate against ImageCAS-X's 620 rate,
-and flags any class whose 97.5 % upper bound is below 0.8 × that rate (test C18).
-- **Q-F4-1** (§10) asks whether reads with no branch drawn may be left out of stage-2 training whole. They would not
-  be reinterpreted. Every other extended read follows D54 as written.
+**D56 settles it.** For stage 2's branch labels such a read is a four-class read: each parent is {parent ∪ its
+children}, and no branch is confirmed absent. Its vessels and materials are unchanged. D54 stands for every extended
+read with at least one branch drawn.
+
+How the freeze and the trainer apply it (`label_kind`):
+
+| The read | Kind | Branch labels | In the freeze |
+|---|---|---|---|
+| extended, with at least one of the 14 branch classes drawn | `d54` | §3.1's table: singletons, undrawn branch absent | every number |
+| extended, with **no** branch class drawn | `four_class_branches` (D56) | parent = {parent ∪ children}, as a 4-class read; vessels and materials as drawn | **left out of every number and every pair, and counted** (`d56.branchless_extended_reads`) |
+
+- **"Drawn"** means a 26-component of ≥ 20 voxels in a branch channel, the scorer's piece. A stray click does not
+  turn a read into a D54 read (self-test). The judge may set a different threshold. This is the one detail D56 leaves
+  open.
+- **Why such reads are left out of the freeze, not only the floor:**
+  - they hold no drawn branch voxel, run or gap, so they cannot move the band, the run or the gap;
+  - in the theft share's denominator they would only dilute the readers' theft. Leaving them out is the conservative
+    side;
+  - a pair containing one says nothing about a second reader confirming an absence.
+  - Test C20: 20 branchless reads move no number. Test C21: their pairs never reach the floor.
+- **What D56 asks the freeze to print:** the number of branchless extended reads, and, over the D54 reads, the absent
+  shares of D1, OM1 and PDA (`d56.absent_share_in_d54_reads`).
+  - Beside these, the D54 report still gives, for D1, D2, OM1, OM2, PDA, PLB and Ramus, the D54 reads' drawn rate
+    against ImageCAS-X's 620 rate.
+  - It flags a class whose 97.5 % upper bound is below 0.8 × that rate (test C18). A reader who draws one septal and
+    skips the diagonals still makes a D54 read, and this report is where that shows.
+- **In the trainer,** a `four_class_branches` read takes the 4-class read's set table (and P-r4-7's band sets, if
+  adopted) for its branch labels. Its vessel labels are the read's own.
 
 ## 4. D55 in stage 2: the plan as it now stands
 
@@ -262,9 +287,11 @@ The text below replaces [[Master plan - Janus 1-F]] §4. Unchanged items are kep
 
 **Stage 2 (J1F-2)**
 
-- **Labels (D54, D47 Q4):**
-  - an extended read is a full label: every voxel in one class is that class; a branch over its own parent is the
-    branch; other overlaps are ignore; an undrawn branch class is absent;
+- **Labels (D54, D56, D47 Q4):**
+  - an extended read **with at least one branch class drawn** is a full label: every voxel in one class is that
+    class; a branch over its own parent is the branch; other overlaps are ignore; an undrawn branch class is absent;
+  - **an extended read with no branch class drawn (D56)** is a four-class read for the branch labels: each parent is
+    {parent ∪ its children}, and nothing is confirmed absent. Its vessels and materials are as drawn;
   - ticks change nothing; materials are dropped as D46 Q8;
   - values are 0–18 (S1 13, S2 14, S3 15, SN 16, Conus 17, RMA 18), with ignore 19 on disk (F-A29's rule) and 255 in
     the scorer.
@@ -272,8 +299,8 @@ The text below replaces [[Master plan - Janus 1-F]] §4. Unchanged items are kep
   - ImageCAS-X background inside the band: LAD and D1–D3 → {bg, S1, S2, S3}; RCA → {bg, RMA}; proximal RCA (30 mm) →
     {bg, RMA, SN, Conus}; proximal LCx (20 mm from the LM) → {bg, SN}; elsewhere {bg}. Traced voxels are never in a
     set;
-  - 4-class pool reads, where the parent is {parent ∪ its children} (and, if P-r4-7 is adopted, background in the band
-    as ImageCAS-X).
+  - 4-class pool reads, and extended reads with no branch drawn (D56), where the parent is {parent ∪ its children}
+    (and, if P-r4-7 is adopted, background in the band as ImageCAS-X).
 - **Loss:** marginal CE + per-sample leaf-Dice, smooth 1e-5, `batch_dice: false` asserted.
 - **Heads:** parent copy from the stage-1 network behind the shipped reading (S1–S3 ← LAD; SN, Conus, RMA ← RCA).
 - **Band, run length, gap, theft line, counts, floors:** **from the freeze json** (§6), whose sha256 J1F-2's launcher
@@ -350,6 +377,7 @@ The text below replaces [[Master plan - Janus 1-F]] §4. Unchanged items are kep
    - Every other held-out read is set aside by patient and counted: the D35 draws, the A34 reserve, TotalSegmentator
      twins and ImageCAS-X test/val (`janusm.guard`, fail closed: exit 5 if it cannot load).
 2. Per trainable extended read (defect reads skipped), on the read's bounding box:
+   - its kind (D56: with a branch drawn, or branchless; a branchless read is counted and goes no further);
    - the D54 labels;
    - scorer presence per class;
    - the reader runs per parent group, with the centreline points;
@@ -357,7 +385,8 @@ The text below replaces [[Master plan - Janus 1-F]] §4. Unchanged items are kep
    - the drawn-distance histogram per band group. Proximal hosts are geodesic from the LM contact or from the
      vessel's thickest skeleton end, since pool CTs have no aorta mask;
    - SN is assigned to RCA or LCx by face contact, as SegQueue's collapse assigns it.
-3. Per double-read patient, the scorer of record in both directions.
+3. Per double-read patient whose two reads are both D54 reads (neither defect nor branchless), the scorer of record
+   in both directions.
 4. With `--d35-tiers`, D35 reads are opened for per-class presence only.
 5. It writes `freeze.json` and `freeze_rows.jsonl` and prints both sha256 values and the summary.
    - `freeze.json` holds counts, millimetres, rates, source names, library versions and the sha256 of the trainable
@@ -422,7 +451,7 @@ This is not filed now, because stage 2 waits on reads. It holds:
 ## 8. Convergence
 
 - **Stage 2's shape and procedure can be ruled converged now.** What a round could still choose:
-  - the labels: fixed by D54 and D47 Q4;
+  - the labels: fixed by D54, D56 and D47 Q4;
   - the loss, sets and heads: F-A21, narrowed by D54;
   - the gates: F-A30's definitions;
   - the sequence and readings: F-A22 with F-A32's table (D55);
@@ -430,10 +459,10 @@ This is not filed now, because stage 2 waits on reads. It holds:
   - the order: D55 Q-F2-2.
   Each is written. **The numbers are left to the freeze**, which is a script with a sha256, a rule for every number,
   tests at each rule's edge, and an exit code for every outcome.
-- **Two things remain, and neither needs a round:**
-  - Q-F4-1, with both answers written: yes leaves no-branch reads out; no trains them under D54 as written. The freeze
-    numbers barely move either way, because such reads add no drawn voxel, run or gap;
-  - the swe spec of §7, which is a build, not a choice.
+- **What remains needs no round:**
+  - the swe spec of §7, which is a build, not a choice;
+  - the "drawn" threshold of §3.5 (one piece of ≥ 20 voxels), which the judge may confirm or set.
+  - Q-F4-1 is answered (D56).
 - **What would reopen stage 2:** a STOP from the freeze; a lead answer that changes D54 or D55; or a J1F-2 failure.
   The last is F-A23's 1.5 × and the Q-F2-2 revisit.
 
@@ -441,7 +470,8 @@ This is not filed now, because stage 2 waits on reads. It holds:
 
 | # | Amendment |
 |---|---|
-| P-r4-1 | F-A21's "Extended reads" is replaced by §3.1's table (D54). No extended-read set exists. Ticks are ignored. Ignore is 19 on disk for J1F-2's 19 labels |
+| P-r4-1 | F-A21's "Extended reads" is replaced by §3.1's table (D54) for reads with a branch drawn, and by the 4-class parent sets for reads with none (D56, §3.5). Ticks are ignored. Ignore is 19 on disk for J1F-2's 19 labels |
+| P-r4-1b | "A branch class is drawn" means a 26-component of ≥ 20 voxels (the scorer's piece) in its channel (D56's threshold) |
 | P-r4-2 | J1F-2's band, L1r run, L2d gap, theft line (L1r and K1r) and per-class trainability are the outputs of `experiments/Bridge/j1f_r4/j1f2_freeze.py` at the sha256 the lead posts, by the rules in §3.3 and §3.4. J1F-2 pins that json's sha256 and the trainable-reads sha256 |
 | P-r4-3 | F-A23's inter-read floor is pooled over both directions, on double-read patients with the class in either read, **and** presence agreement on those patients is ≥ 0.8 (D54: an omission is a negative label) |
 | P-r4-4 | J1F-2's look follows F-A32's table with F2, T2 and T2_L (§4); D55 Q-F2-3 holds for stage 2 |
@@ -451,16 +481,10 @@ This is not filed now, because stage 2 waits on reads. It holds:
 | P-r4-8 | `src/segqueue14/labels.py` is not edited until J1F-2's look; any D54 tidy-up goes elsewhere |
 | P-r4-9 | Stage 2's shape and procedure are ruled converged; only the freeze's numbers remain |
 
-## 10. Question for the lead
+## 10. Questions for the lead
 
-**Q-F4-1. May an extended read in which no branch class is drawn at all be left out of stage-2 training as a whole
-read?**
-- **The problem:** under D54 such a read teaches all 14 branches as absent. D1 is present in 98 % of hearts. These
-  reads come from flagged cases read as four classes, from old tick-only reads, and from readers who drew nothing.
-- **Recommended: yes.** The read is left out whole and counted. It is not reinterpreted, and every other extended
-  read follows D54 as written. The cost is a few negatives in a pool where negatives are plentiful.
-- "No" is also written: such reads train under D54. The freeze's under-drawn report then flags D1 and PDA if they
-  are common.
+**None new.** Bridge's draft asked the same question as the one D56 answers (D56 cites it as Atlas v4's Q-F4-1). D56 is
+applied in §3.5, §4 and the freeze script.
 
 ## 11. Evidence and code (`experiments/Bridge/j1f_r4/`)
 
@@ -472,5 +496,8 @@ read?**
 | `make_standins.py` | 620-derived stand-in exports (SegQueue14 layout, synthetic stage-2 branches of known geometry) |
 | `fetch_subset.py` | The 40 hash-chosen 620 training segmentations, pinned to the 620 |
 | `dice_terms_d54.py`, `dice_terms_d54.json`, `dice_terms_d54.out` | Foxtrot's `dice_terms.case`, D47 Q3 vs D54 |
+
+The 40 fetched segmentations and the stand-in exports stay in the scratch directory. They are derived from public
+ImageCAS-X training labels and can be rebuilt with `fetch_subset.py` and `make_standins.py`.
 
 Experiments note: [[Bridge - Under D54 an extended read is a full label, and one script freezes every J1F-2 number from the reads]].

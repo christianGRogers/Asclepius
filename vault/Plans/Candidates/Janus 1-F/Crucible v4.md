@@ -87,7 +87,9 @@ issue: christianGRogers/Asclepius#303
    class, the trainable list, and D56's printout, each by a rule fixed before any read exists. It stops, rather than
    guesses, when a rule has no answer.
    - `test_freeze.py` has 48 checks, **ALL PASS**. Each refusal is tested beside a twin that must pass.
-   - On a 620-derived stand-in export (40 training cases, 56 reads) it runs end to end: §4.3.
+   - On a 620-derived stand-in export (40 training cases, 56 reads) it runs end to end (exit 0, 26 min on 2 cores):
+     the band clamps or re-sets per group, L1r's run length rises to 3.5 mm, L2d keeps 30 mm, S1 and S2 are
+     trainable, and SN fails the floor on presence alone (§4.3).
 8. **Convergence (§6): yes for shape and procedure.** Only the freeze's outputs remain, and each has a rule and a stop.
 
 ## 1. D54 in stage 2
@@ -247,7 +249,7 @@ stand-in training cases (`nobranch_cost.py`), here is what D54 read literally wo
 
 | D55 answer | What it means for J1F-2 |
 |---|---|
-| **Q-F2-1 yes** | The 150 sealed pool patients are read in extended mode. Their extended classes are scored **only inside D27's single acceptance look**, as a report with n and CI by the scorer of record. They never decide J1F-2, never set the band, a run length, a distance or a read threshold. **Enforced by the freeze:** it refuses (exit 3, before any file of the case is opened) a sealed patient's volume, any other volume of that patient, its `__r2`, an export written with `--acceptance-scoring`, an export with no pool-seal record, and one whose seal hash is not D27's (`test_freeze.py`, 7 refusal checks with passing twins) |
+| **Q-F2-1 yes** | The 150 sealed pool patients are read in extended mode. Their extended classes are scored **only inside D27's single acceptance look**, as a report with n and CI by the scorer of record. They never decide J1F-2, never set the band, a run length, a distance or a read threshold. **Enforced by the freeze:** it refuses (exit 3, before any file of the case is opened) a sealed patient's volume, any other volume of that patient, its `__r2`, an export written with `--acceptance-scoring`, an export with no pool-seal record, and one whose seal hash is not D27's (`test_freeze.py`, 6 refusal checks beside a clean tree that passes) |
 | **Q-F2-2 no** | **No J1F-B.** Fir's order: a1, a2 (D55 Q-F3-2), then J1F-2 when §1.5's counts and floor are met. Revisit only if a J1F-2 class fails S or L with its count within 1.5× of its line (F-A23); the freeze's `--raised` then carries the 1.5× line |
 | **Q-F2-3 yes, F-A32 in force** | Stage 1 may ship **F**, **T** or **T_L**. J1F-2 starts from the stage-1 **network** (its heads by parent copy), but its V′ must be read against **the reading stage 1 shipped** (F-A22). So J1F-2's ledger pre-registers, before anything is scored, **F2** (its own vessels) and **the composite of the shipped vessel source with J1F-2's names**: T2 if T shipped, T2_L if T_L shipped, or if 1-L is adopted with its maps on Fir before J1F-2's `collect`. V′ compares F2 with the shipped stage-1 reading. F-A32's table chooses the reading, with V′ for V and B′ plus L1r/L2d for B. It is one look, and nothing new is adopted by the choice |
 
@@ -273,7 +275,7 @@ PDA and PLB are. Without it, a T2 composite would rename a left-sided SN as LCx.
 
 ### 4.1 The script
 
-`experiments/Crucible/j1f_r4/j1f2_freeze.py`, **sha256 {{FREEZE_SHA}}**. It imports the scorer of record from
+`experiments/Crucible/j1f_r4/j1f2_freeze.py`, **sha256 `f098ba2b3fa5182b14e71e9236ab199964943782bb387906df08139365f3b133`**. It imports the scorer of record from
 `trillium/janus1f/lib/` (checked against `5221032f…2e5b`, which checks `tf1.py` and `labels.py` in turn), and
 `segtrain.pool_seal` (checked against D27's `e71141b4…0690`). Every constant is module-level, so the hash freezes
 every rule. If the judge adopts it, the swe copies it byte-identical to `trillium/janus1f/lib/j1f2_freeze.py` (same
@@ -321,7 +323,7 @@ depth, so its imports resolve unchanged) and J1F-2's `prep` imports `d54_target`
   - L2d kept, moved and stopped;
   - counts met, raised and short of sources;
   - floor met, short of pairs, and failed on presence.
-- **The screen:** 14 checks. Each refusal is tested on a tree that must refuse; the clean twin passes, and a D35 volume
+- **The screen:** 13 checks. Each refusal is tested on a tree that must refuse; the clean twin passes, and a D35 volume
   is excluded and counted. The sealed directories are **empty**, so a refusal that came after opening a file would
   crash instead of exiting 3.
 
@@ -338,7 +340,32 @@ extended read, `read.json`, and a `segqueue.manifest` with a pool-seal record of
 
 `j1f2_freeze.py --standins` on it:
 
-{{STANDIN}}
+**56 reads:** 52 branch-drawn, 2 branchless (D56), 2 four-class. 0 excluded, exit **0**. Wall time 26 min on 2
+cores (`freeze_standins.out`, `freeze_standins/freeze.json`).
+
+| Output | Stand-in value | Rule that fired |
+|---|---|---|
+| Band `LAD` (S1–S3) | **25.0 mm** (raw 30.4, 51 reads) | clamped above: the tubes are up to 45 mm long |
+| Band `RCA` (RMA) | **25.0 mm** (raw 27.1, 35 reads) | clamped above |
+| Band `pRCA` (SN, Conus) | **20.3 mm** (42 reads) | re-set |
+| Band `pLCx` (SN off the LCx) | **19.3 mm** (13 reads) | re-set (≥ 10 reads) |
+| Band file sha256 | `e4a8c427…a7bc` | printed for posting |
+| L1r run length | **3.5 mm** (p99 3.21 mm, max 3.94 mm, 258 runs) | **raised**: p99 between 3 and 5 mm |
+| L1r/K1r 0.02 | LAD 0 / LCx 0 / RCA 0.00075 (upper 0.0020) | kept |
+| L2d | **30 mm** (largest gap 9.5 mm; 0 % of reads beyond 30) | kept. 20 septals over 40 mm, p95 46.2 mm: Round 3 §7's trigger, printed |
+| D56 printout | 2 branchless reads; absent shares D1 0.000, OM1 0.058, PDA 0.019 | printed |
+| Trainable | **S1, S2** | S1: 33 positives, 4 sources ≥ 5; S2: 30. S3 21, SN 27, Conus 28, RMA 27: under 30 |
+| Floor, SN | detection × naming **0.667** (passes alone), presence agreement **0.50** | **fails on presence** (D54's amendment). S3 0.84/0.73, RMA 0.80/0.67, Conus 0.95/0.91 pass |
+
+- **The L1r raise is a real finding about the stand-ins, not a defect.** A child drawn from its parent's centreline
+  across a lumen of radius ≈ 1.5–2 mm paints runs up to 3.9 mm, above 3 mm.
+  - The synthetic tubes start on the parent's axis, which is the worst case for D47 Q4's child-over-parent overlap.
+  - Real reads that move the branch out of the parent at its wall will paint shorter runs.
+  - The rule handles either: 3 mm is kept if the reads allow it; otherwise it moves inside [3, 5] mm, still well
+    under the thief's 10–12 mm.
+- **The floor's presence clause bites where it should.** The second readers dropped a class 15 % of the time. SN,
+  with 10 pairs, kept detection × naming at 0.67 but lost presence agreement to 0.50. Under D54 those pairs teach
+  contradictory absence.
 
 - **What it shows:** the script runs end to end on the export layout, applies D56 to the branchless reads, and
   produces every number the freeze must post.

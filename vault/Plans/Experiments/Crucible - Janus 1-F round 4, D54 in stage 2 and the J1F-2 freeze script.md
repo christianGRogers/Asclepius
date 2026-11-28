@@ -53,9 +53,17 @@ S1"):**
 **Freeze tests:** 48 of 48 pass. They cover:
 - the D54 label rule;
 - each rule's keep/raise/stop branches;
-- 14 screen checks, each refusal beside a passing twin. Sealed directories are empty, so a late refusal would crash.
+- 13 screen checks, each refusal beside a passing twin. Sealed directories are empty, so a late refusal would crash.
 
-**Stand-in freeze:** {{STANDIN}}
+**Stand-in freeze** (56 reads from 40 training cases; exit 0; 26 min on 2 cores):
+- band LAD 25.0 (clamped from 30.4), RCA 25.0 (from 27.1), pRCA 20.3, pLCx 19.3 mm; band sha256 `e4a8c427…a7bc`;
+- L1r run length raised to **3.5 mm** (p99 3.21 mm; the synthetic tubes start on the parent's axis, the worst case);
+- 0.02 kept (largest upper bound 0.0020); L2d kept at 30 mm (largest gap 9.5 mm);
+- trainable S1, S2;
+- SN fails the floor on presence agreement (0.50) while detection × naming (0.67) passes;
+- D56 printout: 2 branchless reads; absent shares D1 0.000, OM1 0.058, PDA 0.019.
+
+Script sha256 `f098ba2b3fa5182b14e71e9236ab199964943782bb387906df08139365f3b133`.
 
 ## What it changes
 

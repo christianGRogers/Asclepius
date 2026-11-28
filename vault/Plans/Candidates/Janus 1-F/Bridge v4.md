@@ -15,10 +15,13 @@ Bridge accepts the plan in force ([[Master plan - Janus 1-F]]: Delta v3 as amend
 answers D54, D55 and D56. **Stage 1 (J1F-A, a2) stays converged.** D54 and D55 change nothing in it (§2). This round is
 about stage 2 (J1F-2), and Bridge's answer is:
 
-1. **D54 removes the only partial label that came from the pool.** Every rule that depended on complete groups was
+1. **D54 removes the main partial label that came from the pool.** Every rule that depended on complete groups was
    about one thing: the parent set {parent ∪ children} of an extended read with no tick. That set is gone. In an
-   extended read every voxel is now a singleton, or ignore where two unrelated classes overlap (§3). Sets remain only
-   on ImageCAS-X (the band) and on 4-class pool reads.
+   extended read with a branch drawn, every voxel is now a singleton, or ignore where two unrelated classes overlap
+   (§3). Sets remain only on:
+   - ImageCAS-X (the band);
+   - 4-class pool reads;
+   - D56's branchless extended reads.
 2. **This makes the main stage-2 theft free path disappear, and adds one new risk.** Foxtrot's `dice_terms.py`,
    re-run with D54's labels, shows that a head painting S1 over the whole LAD group used to cost nothing in CE and
    leaf-Dice. Now it costs CE × 3.7 and doubles S1's leaf-Dice loss (§3.1). The new risk is that a reader's omission
@@ -39,10 +42,12 @@ about stage 2 (J1F-2), and Bridge's answer is:
    - L1r's run length (3 mm), L2d's gap (30 mm) and the theft line used by both L1r and K1r (0.02);
    - each class's read counts and inter-read floor, measured with the scorer of record's own code;
    - the D35 S-tiers.
-   Each number has a fixed rule and a STOP condition. **Tests: ⟨TESTS⟩ checks pass**, including two 620-derived
-   stand-in exports:
+   Each number has a fixed rule and a STOP condition. **Tests: 62 of 62 checks pass** (17 in the self-test, 45 in
+   `test_freeze.py`), including two 620-derived stand-in exports:
    - with clean readers, 3 mm, 30 mm and 0.02 stay;
-   - with long ostia, 38 mm gaps and a 45 % omission rate, they move as the rules say, and the floor fails.
+   - with 3.5–5.5 mm ostia drawn over the parent, the run moves to 6 mm;
+   - with a 45 % omission rate in second reads, four of six classes fail, by the presence clause that the
+     both-ways floor alone would have missed.
 5. **Stage 2's shape and procedure can be ruled converged now** (§8). Only its numbers are left, and the freeze
    computes them mechanically. A STOP sends a number to the PM, not to a new round.
 
@@ -93,7 +98,7 @@ about stage 2 (J1F-2), and Bridge's answer is:
 
 | Where | What depended on complete groups | Under D54 |
 |---|---|---|
-| F-A21, "Extended reads" (D47 Q3) | a complete group's parent is a singleton; an unmarked group's parent is {parent ∪ children} | **every extended read's parent is a singleton.** An undrawn branch is absent: its would-be voxels are whatever the read says (its parent, or background) |
+| F-A21, "Extended reads" (D47 Q3) | a complete group's parent is a singleton; an unmarked group's parent is {parent ∪ children} | **in every extended read with a branch drawn, the parent is a singleton.** An undrawn branch is absent: its would-be voxels are whatever the read says (its parent, or background). With no branch drawn, the read is a four-class read for the branch labels (D56) |
 | [[Master plan - Janus 1-F]] §4, "Extended reads" | the same text | replaced (§4 below) |
 | `experiments/Foxtrot/j1f_r2/dice_terms.py` | the extended sample is the no-tick case: `S_ext[2, f(grp)] = True` (the LAD group is {LAD-group, S1}) | superseded. `dice_terms_d54.py` re-runs Foxtrot's own `case` with that one line removed (§3.1) |
 | `experiments/Crucible/j1f_r2/dice_toy.py` | its EXT sample is already "complete: every voxel singleton" | unchanged: it was D54's case all along |
@@ -394,9 +399,27 @@ The text below replaces [[Master plan - Janus 1-F]] §4. Unchanged items are kep
    - `freeze_rows.jsonl` names reads; it stays with the export and only its sha256 is posted.
    - Exit 4 if any STOP fired.
 
-### 6.2 Tests (`test_freeze.py` → `test_freeze.out`): ⟨TESTS⟩
+### 6.2 Tests (`test_freeze.py` → `test_freeze.out`): 62 of 62 pass
 
-⟨TESTTABLE⟩
+`python test_freeze.py <stand-ins dir> 4`, CPU, this container. The run printed `45 of 45 checks pass` and
+`ALL PASS`; the self-test runs first and its 17 lines read `ok`.
+
+| Part | What | Result |
+|---|---|---|
+| A, self-test (17) | D47 Q4 and D54 labels cell by cell (S1 over LAD is S1; LAD alone is LAD; S2 over LCx and S1 ∩ S2 are ignore; PDA over LCx is PDA); no tick input to the label builder; the scorer of record's tables widened and restored; junction run 1.5 mm; island gap measured; a sealed patient refused (exit 3); an acceptance export refused; a D35 patient never trainable; **D56**: a branchless read is `four_class_branches`, one drawn branch makes it `d54`, a stray voxel does not | 17/17 ok |
+| B, whole exports (4) | every read directory holds a corrupt `read.json` and corrupt masks: B1 a sealed patient → exit 3, nothing opened; B2 an `--acceptance-scoring` manifest → exit 3; B3 `--four-class` → exit 2; B4 D35 and reserve reads counted, never opened | 4/4 ok |
+| C, rules at their edges (21) | run and line (C1–C5: short ostia keep 3 mm; one long ostium in 10 % of reads keeps 3 mm; every read with a 5.2 mm ostium → 5.5 mm; 9 mm runs → STOP, line 0.03 or > 0.05); gap (C6–C8: 3 % at 32 mm → 35 mm, 1 % → 30 mm, islands > 60 mm → STOP); band (C9–C12: U(0, 20 mm) → 19.0 mm, clamps at 8 and 25 mm, nine reads keep 15 mm); counts (C13–C16: 30/3×10 trains, 29 or two sources do not, the 1.5 × rule); floor (C17: an omitting reader fails); D54 reports (C18 under-drawn flag; C19 ticks change no number); **D56** (C20: 20 branchless reads move no number; C21: pairs with a branchless or defect read never reach the floor) | 21/21 ok |
+| D, stand-in exports (20) | **nominal** (51 D54 reads + 1 branchless, 11 pairs): exit 0; run **3.0 mm** (reader P99 6.2 mm, max 8.7 mm: four shallow RCA junctions, yet the worst theft bound is 0.0086); line **0.02**; L2d **30 mm**; gaps equal the k-d-tree truth within 0.0005 mm; band LAD 25.0 mm (clamp; truth P95 29.6) and RCA 23.5 mm (truth P95 23.3 → 23.5); patient counts equal the truth for all six classes; every class trains. **stress** (51 reads, 11 pairs): run **6.0 mm** (ladder: bound 0.067 at 3 mm → 0.0064 at 6 mm), line 0.02; the 38 mm cuts land 3–12 mm from another vessel, so no true gap exceeds 30 mm and L2d stays 30 mm, matching the truth; presence agreement equals the truth class by class; **S1, S2, SN and RMA do not train** (agreement 0.55–0.64) while their both-ways floors are 0.67–0.78 | 20/20 ok |
+
+Two things the stand-ins taught, both now in the rules:
+1. **The run rule.** "P99 of the reader runs" would have set 6.5 mm on the clean export, because of four junctions
+   where a synthetic tube leaves the proximal RCA at a shallow angle. The readers' theft at 3 mm was 0.005 there. The
+   rule now reads the theft share (§3.3).
+2. **The presence clause.** The both-ways floor passed S1 at 0.78 with a reader omitting about a third of tubes
+   (§3.2).
+
+Also fixed on the way: the first version paired a defect read with its replica. Pairs are now built from D54 reads
+only (C21).
 
 ### 6.3 The exact command the lead runs
 
@@ -440,7 +463,8 @@ sha256sum $W/j1f2_freeze.json $W/j1f2_freeze_rows.jsonl $R/experiments/Bridge/j1
 This is not filed now, because stage 2 waits on reads. It holds:
 - `labels_d54` as the one extended-read converter, ported byte-for-byte or imported with the freeze's sha256, and
   tested on the same fixtures;
-- the set table, which has no extended-read entry;
+- `label_kind` (D56) choosing between §3.1's table and the 4-class set table;
+- the set table, whose only extended-read entry is D56's branchless read;
 - ignore 19 on disk;
 - `decode` writing F2, G2 and the marker;
 - `collect2` with the readings of §4 and F-A32's table;
@@ -491,7 +515,7 @@ applied in §3.5, §4 and the freeze script.
 | File | What |
 |---|---|
 | `j1f2_freeze.py` | The freeze script (§6), with its `selftest` |
-| `test_freeze.py`, `test_freeze.out` | ⟨TESTS⟩ checks: refusals, the rules at their edges, the two stand-in exports against k-d-tree truth |
+| `test_freeze.py`, `test_freeze.out` | 45 checks (and the 17 of the self-test): refusals, the rules at their edges, the two stand-in exports against k-d-tree truth |
 | `standin_freeze_summary.json` | The freeze json of each stand-in export |
 | `make_standins.py` | 620-derived stand-in exports (SegQueue14 layout, synthetic stage-2 branches of known geometry) |
 | `fetch_subset.py` | The 40 hash-chosen 620 training segmentations, pinned to the 620 |

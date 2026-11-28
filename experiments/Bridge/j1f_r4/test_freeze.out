@@ -14,6 +14,9 @@ ok   S3 island gap measured (9.899 mm)
 ok   a sealed pool patient is refused (exit 3)
 ok   an --acceptance-scoring export is refused (exit 3)
 ok   a D35 patient never reaches the trainable set
+ok   D56: a read with no branch drawn is a four-class read for branch labels
+ok   D56: one drawn branch makes the read a D54 read
+ok   D56: a stray voxel is not a drawn branch
 selftest ok
 Part B
 ok   B1 a sealed pool patient in the export: refused, exit 3, nothing opened  [rc 3]
@@ -39,9 +42,11 @@ ok   C15 two sources: not trainable
 ok   C16 after a near miss (F-A23, 1.5x): 40 patients fail, 45 are needed; 45 pass  [{'stage': 2, 'patients': 40, 'need_patients': 45, 'sources': {'StandinA': 14, 'StandinB': 13, 'StandinC': 13}, 'sources_ge5': 3, 'pairs_with_class': 10, 'need_pairs': 10, 'floor_det_x_naming': 1.0, 'presence_agreement_pairs': 1.0, 'trainable': False}]
 ok   C17 one reader omits the class in every pair: floor 0.5, not trainable  [{'stage': 2, 'patients': 30, 'need_patients': 30, 'sources': {'StandinA': 10, 'StandinB': 10, 'StandinC': 10}, 'sources_ge5': 3, 'pairs_with_class': 10, 'need_pairs': 10, 'floor_det_x_naming': 0.5, 'presence_agreement_pairs': 0.0, 'trainable': False}]
 ok   C18 D1 never drawn in 50 extended reads: flagged under-drawn (D54 report)
+ok   C20 D56: 20 branchless reads are counted and move no number (theft denominator included)  [{'branchless_extended_reads': 20, 'd54_reads': 40, 'absent_share_in_d54_reads': {'D1': 1.0, 'OM1': 1.0, 'PDA': 1.0}}]
+ok   C21 D56 and defects: a pair with a branchless or defect read never reaches the floor  [[['StandinA__p0001', 'StandinA__p0001__r2']]]
 ok   C19 ticks change no number (D54)
 Part D
-reads 51  patients 40  double-read pairs 12
+reads 51  patients 40  double-read pairs 11
 band LAD    25.0 mm  (set; reads 51, P95 29.6)
 band RCA    23.5 mm  (set; reads 49, P95 23.3)
 band pRCA   25.0 mm  (set; reads 51, P95 26.9)
@@ -49,16 +54,17 @@ band pLCx   15.0 mm  (kept (fewer than 10 reads); reads 7, P95 30.9)
 L1r run   3.0 mm  (P99 of 291 reader runs 6.199 mm, max 8.715)
 theft line 0.02  (per group upper: LAD 0.0, LCx 0.0, RCA 0.00857)
 L2d gap   30.0 mm  (false-fail at 95 of 100: 0.0)
-S1     patients  38/30  sources>=5 4  pairs 12/10  floor 1.0  presence 1.0  trainable True
-S2     patients  36/30  sources>=5 4  pairs 12/10  floor 0.9565  presence 0.9167  trainable True
-S3     patients  39/30  sources>=5 4  pairs 12/10  floor 1.0  presence 1.0  trainable True
-SN     patients  38/30  sources>=5 4  pairs 12/10  floor 0.9565  presence 0.9167  trainable True
-Conus  patients  38/30  sources>=5 4  pairs 12/10  floor 0.9565  presence 0.9167  trainable True
-RMA    patients  38/30  sources>=5 4  pairs 12/10  floor 1.0  presence 1.0  trainable True
-rows /tmp/claude-0/-home-user-Asclepius/64e048a1-0221-52fc-9dfe-464b409ce9a7/scratchpad/sa/freeze_nominal_rows.jsonl sha256 d3dcc7586aff62f1476be4751ff2c2a4b4b0a7a2810a487052f1399deb9dd12c (stays with the export: it names reads)
-freeze /tmp/claude-0/-home-user-Asclepius/64e048a1-0221-52fc-9dfe-464b409ce9a7/scratchpad/sa/freeze_nominal.json sha256 4e1498e6cbb749d2f3c06714145205b525a1224480079ddb93a5944c6153c517
+S1     patients  38/30  sources>=5 4  pairs 11/10  floor 1.0  presence 1.0  trainable True
+S2     patients  36/30  sources>=5 4  pairs 11/10  floor 0.9524  presence 0.9091  trainable True
+S3     patients  39/30  sources>=5 4  pairs 11/10  floor 1.0  presence 1.0  trainable True
+SN     patients  38/30  sources>=5 4  pairs 11/10  floor 0.9524  presence 0.9091  trainable True
+Conus  patients  38/30  sources>=5 4  pairs 11/10  floor 0.9524  presence 0.9091  trainable True
+RMA    patients  38/30  sources>=5 4  pairs 11/10  floor 1.0  presence 1.0  trainable True
+D56 branchless extended reads 1 (left out); absent shares in D54 reads {'D1': 0.0196, 'OM1': 0.1961, 'PDA': 0.0}
+rows /tmp/claude-0/-home-user-Asclepius/64e048a1-0221-52fc-9dfe-464b409ce9a7/scratchpad/sa/freeze_nominal_rows.jsonl sha256 a971a8ffa003228e4db0ae3a489eee7c87f154bf771205be0675f20c1f1dcd98 (stays with the export: it names reads)
+freeze /tmp/claude-0/-home-user-Asclepius/64e048a1-0221-52fc-9dfe-464b409ce9a7/scratchpad/sa/freeze_nominal.json sha256 ad53e87366487612890465d3ecc50af0735ed17909910e8d011443362ee7758a
  
-reads 51  patients 40  double-read pairs 12
+reads 51  patients 40  double-read pairs 11
 band LAD    25.0 mm  (set; reads 51, P95 30.6)
 band RCA    25.0 mm  (set; reads 44, P95 24.7)
 band pRCA   25.0 mm  (set; reads 50, P95 31.0)
@@ -66,17 +72,18 @@ band pLCx   25.0 mm  (set; reads 12, P95 34.5)
 L1r run   6.0 mm  (P99 of 273 reader runs 6.062 mm, max 12.392)
 theft line 0.02  (per group upper: LAD 0.00233, LCx 0.00268, RCA 0.00643)
 L2d gap   30.0 mm  (false-fail at 95 of 100: 0.0)
-S1     patients  37/30  sources>=5 4  pairs 12/10  floor 0.8  presence 0.6667  trainable False
-S2     patients  37/30  sources>=5 4  pairs 10/10  floor 0.625  presence 0.5  trainable False
-S3     patients  38/30  sources>=5 4  pairs 12/10  floor 0.8696  presence 0.75  trainable False
-SN     patients  40/30  sources>=5 4  pairs 12/10  floor 0.7727  presence 0.5833  trainable False
-Conus  patients  37/30  sources>=5 4  pairs 12/10  floor 0.9167  presence 0.8333  trainable True
-RMA    patients  38/30  sources>=5 4  pairs 12/10  floor 0.7368  presence 0.5833  trainable False
-rows /tmp/claude-0/-home-user-Asclepius/64e048a1-0221-52fc-9dfe-464b409ce9a7/scratchpad/sa/freeze_stress_rows.jsonl sha256 9ec216e035dc3eebafe83a5b7877b0587bd56ec4548c2fbdc6906cbbb64cb2ee (stays with the export: it names reads)
-freeze /tmp/claude-0/-home-user-Asclepius/64e048a1-0221-52fc-9dfe-464b409ce9a7/scratchpad/sa/freeze_stress.json sha256 10757e4786f306f1070f9d35fd323a2941d1ffb8255de72e1570e5bbb7408832
+S1     patients  37/30  sources>=5 4  pairs 11/10  floor 0.7826  presence 0.6364  trainable False
+S2     patients  37/30  sources>=5 4  pairs 9/10  floor 0.6667  presence 0.5556  trainable False
+S3     patients  38/30  sources>=5 4  pairs 11/10  floor 0.9091  presence 0.8182  trainable True
+SN     patients  40/30  sources>=5 4  pairs 11/10  floor 0.75  presence 0.5455  trainable False
+Conus  patients  37/30  sources>=5 4  pairs 11/10  floor 0.9565  presence 0.9091  trainable True
+RMA    patients  38/30  sources>=5 4  pairs 11/10  floor 0.7059  presence 0.5455  trainable False
+D56 branchless extended reads 0 (left out); absent shares in D54 reads {'D1': 0.0196, 'OM1': 0.1961, 'PDA': 0.0}
+rows /tmp/claude-0/-home-user-Asclepius/64e048a1-0221-52fc-9dfe-464b409ce9a7/scratchpad/sa/freeze_stress_rows.jsonl sha256 3e29283ec500235fb9a93f70f7b0c192853ff55a5e86d0ef3880eaf8c815a948 (stays with the export: it names reads)
+freeze /tmp/claude-0/-home-user-Asclepius/64e048a1-0221-52fc-9dfe-464b409ce9a7/scratchpad/sa/freeze_stress.json sha256 d479431862cff3b1fd6005547f5675fe7952e21d09e88c9d6993fc210bc21036
  
 ok   D1 nominal: exit 0, no STOP
-ok   D2 nominal: the defect read is left out  [51]
+ok   D2 nominal: the defect read is left out, and the one branchless read (D56) is counted apart  [(51, 1, {'absent_share_in_d54_reads': {'D1': 0.0196, 'OM1': 0.1961, 'PDA': 0.0}, 'branchless_extended_reads': 1, 'd54_reads': 51})]
 ok   D3 nominal: L1r stays <= 4 mm with the line at 0.02 (ostia <= 2.5 mm; a few shallow RCA junctions)  [{'max_mm': 8.715, 'n_runs': 291, 'p99_mm': 6.199, 'ruled_mm': 3.0, 'run_mm': 3.0}]
 ok   D4 nominal: the theft line stays 0.02  [{'line': 0.02, 'per_group': {'LAD': {'share': 0.0, 'upper975': 0.0}, 'LCx': {'share': 0.0, 'upper975': 0.0}, 'RCA': {'share': 0.00528, 'upper975': 0.00857}}, 'rule': 'run = shortest step with 2.0 x worst upper bound <= 0.02; line 0.02, else ceil_0.005(2.0 x bound at 8.0 mm)', 'ruled': 0.02}]
 ok   D5 nominal: L2d stays 30 mm (gaps <= 10 mm in 3 % of tubes)  [{'rate': 0.0, 'reads_over': 0, 'upper95': 0.057}]
@@ -84,16 +91,16 @@ ok   D6 nominal: every read's largest gap equals the k-d-tree truth within 0.05 
 ok   D7 nominal: band LAD = clamp(ceil_0.5(P95)) of the k-d-tree distances  [freeze 25.0 (P95 29.6), truth P95 29.57 -> 25.0]
 ok   D7 nominal: band RCA = clamp(ceil_0.5(P95)) of the k-d-tree distances  [freeze 23.5 (P95 23.3), truth P95 23.32 -> 23.5]
 ok   D8 nominal: S1 patient count equals truth  [freeze 38, truth 38, floor 1.0, trainable True]
-ok   D8 nominal: S2 patient count equals truth  [freeze 36, truth 36, floor 0.9565, trainable True]
+ok   D8 nominal: S2 patient count equals truth  [freeze 36, truth 36, floor 0.9524, trainable True]
 ok   D8 nominal: S3 patient count equals truth  [freeze 39, truth 39, floor 1.0, trainable True]
-ok   D8 nominal: SN patient count equals truth  [freeze 38, truth 38, floor 0.9565, trainable True]
-ok   D8 nominal: Conus patient count equals truth  [freeze 38, truth 38, floor 0.9565, trainable True]
+ok   D8 nominal: SN patient count equals truth  [freeze 38, truth 38, floor 0.9524, trainable True]
+ok   D8 nominal: Conus patient count equals truth  [freeze 38, truth 38, floor 0.9524, trainable True]
 ok   D8 nominal: RMA patient count equals truth  [freeze 38, truth 38, floor 1.0, trainable True]
 ok   D9 nominal: every stage-2 class with >= 30 patients passes its floor
 ok   D10 stress: reader ostia of 3.5-5.5 mm raise L1r to 5-6.5 mm, line 0.02  [{'max_mm': 12.392, 'n_runs': 273, 'p99_mm': 6.062, 'ruled_mm': 3.0, 'run_mm': 6.0} (ov max 5.50)]
 ok   D11 stress: the largest gap per read equals the k-d-tree truth, and L2d is 30 mm exactly when no read has a truth gap > 30 mm  [20 tubes cut by 38 mm; reads with a truth gap > 30 mm: 0; max diff 0.0005 mm; L2d 30.0]
-FAIL D12 stress (45 % omission in second reads): presence agreement equals truth per class, and a class trains only with agreement >= 0.8  [{'S1': (0.636, 0.6667, 0.8, False), 'S2': (0.556, 0.5, 0.625, False), 'S3': (0.818, 0.75, 0.8696, False), 'SN': (0.545, 0.5833, 0.7727, False), 'Conus': (0.909, 0.8333, 0.9167, True), 'RMA': (0.545, 0.5833, 0.7368, False)}]
-ok   D13 stress: the both-ways floor alone stays >= 0.6 for some class an omitting reader spoils, so the presence clause is what stops it  [{'Conus': (0.9167, 0.8333), 'RMA': (0.7368, 0.5833), 'S1': (0.8, 0.6667), 'S2': (0.625, 0.5), 'S3': (0.8696, 0.75), 'SN': (0.7727, 0.5833)}]
-ok   D14 nominal: every stage-2 class trains (5 % omissions)  [{'Conus': 0.9167, 'RMA': 1.0, 'S1': 1.0, 'S2': 0.9167, 'S3': 1.0, 'SN': 0.9167}]
-42 of 43 checks pass
-FAILED: D12 stress (45 % omission in second reads): presence agreement equals truth per class, and a class trains only with agreement >= 0.8
+ok   D12 stress (45 % omission in second reads): presence agreement equals truth per class, and a class trains only with agreement >= 0.8  [{'S1': (0.636, 0.6364, 0.7826, False), 'S2': (0.556, 0.5556, 0.6667, False), 'S3': (0.818, 0.8182, 0.9091, True), 'SN': (0.545, 0.5455, 0.75, False), 'Conus': (0.909, 0.9091, 0.9565, True), 'RMA': (0.545, 0.5455, 0.7059, False)}]
+ok   D13 stress: the both-ways floor alone stays >= 0.6 for some class an omitting reader spoils, so the presence clause is what stops it  [{'Conus': (0.9565, 0.9091), 'RMA': (0.7059, 0.5455), 'S1': (0.7826, 0.6364), 'S2': (0.6667, 0.5556), 'S3': (0.9091, 0.8182), 'SN': (0.75, 0.5455)}]
+ok   D14 nominal: every stage-2 class trains (5 % omissions)  [{'Conus': 0.9091, 'RMA': 1.0, 'S1': 1.0, 'S2': 0.9091, 'S3': 1.0, 'SN': 0.9091}]
+45 of 45 checks pass
+ALL PASS

@@ -145,6 +145,19 @@ sbatch $SCRATCH/asclepius/repo/experiments/Crucible/j1l_r3/l0t_trillium.sh
 # when it ends: post the last 25 lines of j1l-l0t-*.out (the l0t.json block). No per-case row.
 ```
 
+**The added line (CPU, login node, after Job 0; `experiments/Crucible/j1l_r3/vol60.py`, self-tested):** Janus 0's
+volume ratio (predicted over reference vessel voxels, as in the 0.934 note) on the tuning 60 only, at 0.50 and t\*. It
+refuses any other id. The trigger reads `mean_case_ratio`; `pooled_ratio` is printed beside it.
+
+```sh
+T=$(python -c "import json;print('%.2f' % float(json.load(open('$W0/select.json'))['chosen_t']))")
+python $R/experiments/Crucible/j1l_r3/vol60.py --thr $W0/thr --icx $J0/icx --t 0.50 $T --out $W0/scores/vol60.json
+# post the printed block on #302
+```
+
+(`chosen_t` is a string in `select.json`, so it is wrapped in `float(...)`; the master plan's post-Job-0 `T=` line
+lacks this and raises a TypeError on the string (checked here). #302 already carries the same fix.)
+
 If Job 0 ran on Fir, **the baseline of record stays Job 0's** (Janus 0 at argmax on the locked 100, Fir's run). L0-T
 passing is what licenses comparing a Trillium-trained C with it. If L0-T fails, nothing trains; the cause (software,
 GPU, data) is found before any other job.
@@ -158,7 +171,7 @@ GPU, data) is found before any other job.
 | t\* = 0.50, Dice peaking at 0.50 | `TSTAR=0.50`. Rule T still runs (it carries Janus 0's argmax width). The grid trigger fires: §3's rule decides S's form |
 | t\* held by a guard | `rule_t.py` sets t_C = t\* itself (`t_star_dice_bound` false). If the guard was FP: §4.2 |
 | t\* = 0.30, or FP rising at every t < 0.50 | §4.2: extend Rule W's grid on the tuning 60 (CPU, Job 0's saved probabilities), and Rule T's grid with it |
-| Dice(t\*) more than 0.03 under 0.934, volume ratio ≥ 0.95 | The grid trigger fires: §3 |
+| Dice(t\*) more than 0.03 under 0.934, volume ratio ≥ 0.95 | The grid trigger fires: §3. **No Job 0 output holds a volume ratio** (the r9 scorer and `decide.py` write none; read here), so the trigger cannot be read without one added line, below |
 | Dice(t\*) − Dice(0.50) < 0.003 | Stated on #302 before training. Nothing in the commands changes |
 | Janus 0's locked-100 per-case SD | `mde_from_job0.py`'s output is the `--mde` input of `gate.py`, which writes the MDE sentence and the "under-powered" flag |
 | The decomposition summaries | §6.6: the reading. They decide later rounds only |
@@ -186,7 +199,7 @@ candidate's rules give on them (tuning-60 rows, the L0 pass line and the decompo
 | §4.2 grid edge | t\* ≠ 0.30 | No grid extension |
 | §4.2 FP | FP 0.417 at 0.45 and 0.40, 0.450 at 0.35: not rising at every t | No calibration step |
 | Dice(t\*) − Dice(0.50) | 0.8838 − 0.8791 = 0.0047 ≥ 0.003 | Nothing to state |
-| Grid trigger (L-A23) | t\* ≠ 0.50; Dice(t\*) = 0.884 is 0.050 under 0.934, so it fires **iff Janus 0's volume ratio at t\* is ≥ 0.95**. No volume ratio is posted | **S's form stays open** until the volume ratio is posted (it reads only Job 0's tuning-60 scores). S runs only on its own trigger anyway |
+| Grid trigger (L-A23) | t\* ≠ 0.50; Dice(t\*) = 0.884 is 0.050 under 0.934, so it fires **iff Janus 0's volume ratio at t\* is ≥ 0.95**. No volume ratio is posted, and no Job 0 output holds one | **S's form stays open** until `vol60.py` (§1.3) is run on Job 0's exports and posted: a CPU minute, no GPU. S runs only on its own trigger anyway |
 | L-A22, breaks | ceiling 0.041 ≥ 0.030 | A **connectivity** arm may be costed later. Not Skeleton Recall: L-A22 maps breaks to "a connectivity lever that needs its own evidence". The post's "topology arm (e.g. Skeleton Recall)" for breaks reverses L-A22's mapping |
 | L-A22, extent | ceiling 0.031 ≥ 0.030, **but** 87–94 % of `distal` points lie below A23's contrast line in LAD, LCx and RCA | **No extent arm**: L-A22 bars one "whatever its ceiling" when more than half lie below. The post's "an extent arm is worth a run" misses this clause |
 | L-A22, naming | ceiling 0.009 < 0.015 | No naming arm |
@@ -314,26 +327,23 @@ remove FP that sits above the rim in p_v, and it cannot find a width no raw thre
 The temperature fit L-A23 names is therefore dropped: it would add a rule and a parameter, and change at most about
 1 % of rim voxels against a grid extension that the existing scripts already run.
 
-## 5. Item 5: class-weighted CE in Janus 0's run
+## 5. Item 5: class-weighted CE in Janus 0's run — settled: there was none
 
-### 5.1 The rule
+**Step T's result:** `class-weighted CE` appears 0 times in each of Janus 0's three training logs, and
+`$SCRATCH/icx4/ce_class_weights.json` does not exist (#302, Step T part 1). `trillium/icx4/lib/icx4_trainers.py`
+l. 29–39 loads the file only if it exists and logs that line when it does, so both checks say the same thing: **Janus 0
+trained with unweighted DiceCE.**
 
-**If Step T finds class-weighted CE in any of Janus 0's training logs, the fine-tune uses the same weights file.**
-- a1, a2 then differ from Janus 0's recipe only in what L-A2 already lists (data, schedule, warm start). Dropping the
-  weights would be a second recipe change at the same look, confounded with the 60 extra cases.
-- `nnUNetTrainer_janus1l` gains the hook from `trillium/icx4/lib/icx4_trainers.py` l. 29–39 (read the file, log
-  `class-weighted CE` with the weights). The trainer-diff self-test (L-A21 #6) then asserts CE weight = Janus 0's,
-  not None.
-- S, if it runs, uses `nnUNetTrainerICX4` itself, so it picks the file up the same way.
+**So the fine-tune uses no class weights,** which is the plan as already written (L-A2: Janus 0's loss). The round-2
+fork ("add the weights, or accept and name a recipe change") does not arise, and no recipe change is named.
 
-### 5.2 Step T must copy the file if it exists
+What stays, as guards rather than choices:
+- the trainer-diff self-test (L-A21 #6) asserts the fine-tune's CE weight is **None** and that `batch_dice` is
+  **False** (Step T: Janus 0's `3d_fullres` plans). A plans file or trainer that differs is refused before P;
+- `check` greps the new runs' first log for `class-weighted CE` and refuses on a match;
+- S, if it runs, uses `nnUNetTrainerICX4` with no weights file present, so it is unweighted too.
 
-The Step T block checks for `$SCRATCH/icx4/ce_class_weights.json` but does not copy it. **If it exists, it must be
-copied before the purge,** or the rule above cannot be applied. One line, added after the `ls` (Part B §5):
-
-```sh
-[ -f $SCRATCH/icx4/ce_class_weights.json ] && cp $SCRATCH/icx4/ce_class_weights.json $L/ && sha256sum $L/ce_class_weights.json
-```
+The round-2 line that would have copied the file in Step T (old §5.2) is dropped: there is nothing to copy.
 
 ## 6. Item 6: #306's commands, final
 
@@ -378,13 +388,18 @@ lead can run any step by hand.
 source $HOME/icx14-venv/bin/activate
 git -C $R pull --ff-only && pip install --no-deps -e $R          # editable: load_sealed finds trillium/sealed_test.json
 cd $R/trillium/janus1l
+# Janus 0's compile setting (§1.2): the three counts decide; 0 0 0 -> f
+for f in $J0/nnunet_results/Dataset715_ICX4/nnUNetTrainerICX4__nnUNetResEncUNetPlans_60G_iso05__3d_fullres/fold_0/training_log_*.txt; do echo "$(basename $f) $(grep -c 'Using torch.compile' $f)"; done
+export JANUS0_COMPILE=f                                          # the value the counts gave; train refuses if unset
+# D50: only if Job 0 ran on Fir, L0-T must have passed (§1.3): sbatch $R/experiments/Crucible/j1l_r3/l0t_trillium.sh
 
 # ---- check: self-tests 1-9 (L-A21) and the dry run; submits nothing ------------------------------------------------
 ./janus1l check
 python $R/experiments/Crucible/j1l_r3/gate.py --selftest
 python $R/experiments/Crucible/j1l_r3/pipeline_check.py         # S1-S5 PASS
 #  prints: split pins, train 620 / val 10 (tuning) / locked-in-train 0 / sealed 0, Janus 0 sha = SHA256SUMS,
-#  plans diff = {dataset_name, image_reader_writer}, select.json sha = SEL, trainer diff OK, both sealed-list paths
+#  plans diff = {dataset_name, image_reader_writer}, select.json sha = SEL, trainer diff OK, both sealed-list paths,
+#  nnUNet_compile = JANUS0_COMPILE, and (Job 0 on Fir) l0t.json's L0 = PASS; it refuses otherwise
 
 # ---- prepare (P, about 1 h, CPU-bound; ./janus1l prepare submits it) ------------------------------------------------
 #  body:
@@ -404,10 +419,10 @@ cp $J0/nnunet_results/Dataset715_ICX4/nnUNetTrainerICX4__nnUNetResEncUNetPlans_6
 #  body of one block (fold 0 = a1, fold 1 = a2):
 #   export SEGTRAIN_FINETUNE_FROM=$J0/nnunet_results/Dataset715_ICX4/nnUNetTrainerICX4__nnUNetResEncUNetPlans_60G_iso05__3d_fullres/fold_0/checkpoint_final.pth
 #   export SEGTRAIN_CT_WINDOW=off SEGTRAIN_SAVE_EVERY=10 SEGTRAIN_SAVE_PROBABILITIES=0 SEGTRAIN_MAX_SECONDS=84000
-#   export SEGTRAIN_SEALED_LIST=$R/trillium/sealed_test.json nnUNet_compile=<Janus 0's, from Step T>
+#   export SEGTRAIN_SEALED_LIST=$R/trillium/sealed_test.json nnUNet_compile=$JANUS0_COMPILE   # §1.2; refused if unset
 #   unset SEGTRAIN_ITERATIONS SEGTRAIN_EPOCHS
 #   nnUNetv2_train 718 3d_fullres <fold> -tr nnUNetTrainer_janus1l -p nnUNetResEncUNetPlans_60G_iso05 [--c if checkpoint_latest exists]
-#   (+ ce_class_weights.json in the hook's place only if Step T found it, Part A §5)
+#   no class weights (Step T, Part A §5); the trainer-diff self-test asserts CE weight None, batch_dice False
 
 # ---- predict (about 3 GPU-h; after both 'completed' markers, or a1's alone under L-A14's fallback) ------------------
 ./janus1l predict
@@ -515,7 +530,7 @@ No summary is posted, so no group can be named yet. The reading, applied mechani
 
 None of this changes Janus 1-L.1.
 
-## 7. Round-3 amendments proposed (R3-A1 to R3-A8)
+## 7. Round-3 amendments proposed (R3-A1 to R3-A11)
 
 - **R3-A1. The gate of record** is `experiments/Crucible/j1l_r3/gate.py`; `collect` calls it after `sha256sum -c` of
   `select.json` and `rule_t.json` and after the ledger check.
@@ -526,24 +541,37 @@ None of this changes Janus 1-L.1.
 - **R3-A4. Seams:** Rule T's grid for C's D60 export; `--save_npz`; `mkdir -p` of dataset 718's preprocessed folder.
 - **R3-A5. Calibration** is the grid (§4): no temperature step; Rule W's and Rule T's grids extend together if t\* is
   at the edge.
-- **R3-A6. Step T copies `ce_class_weights.json` if it exists;** if Janus 0 used it, the fine-tune does too (§5).
+- **R3-A6. No class weights** (Step T: none in Janus 0's logs, no file). The trainer-diff self-test asserts CE weight
+  None and `batch_dice` False; `check` refuses a `class-weighted CE` line in a new run's log (§5).
 - **R3-A7. S's form:** 0.5 mm unless Job 0 sets the grid trigger **and** the view check passes (§3).
 - **R3-A8. Rule T on a 0.025 grid** (0.600, 0.575, … 0.250): `rule_t.py`'s `GRID` and the D60 export's `--t` list
   gain the half steps. CPU and disk only (about twice the D60 export files). Reason: under Q-R2-3 a Dice loss of
   0.005 is refused most of the time (§2), so the residual of a 0.05 step is no longer negligible. Rule W's grid on the
   tuning 60 stays 0.05 (it is frozen with `select.json`). If the judge prefers no code change to a frozen script, the
   0.05 grid stands and this risk is stated in the verdict.
+- **R3-A9. `nnUNet_compile` = `JANUS0_COMPILE`,** read from Janus 0's logs by `grep -c 'Using torch.compile'` (§1.2,
+  F-A33's table). `train` refuses an unset or malformed value; `check` prints it. One result serves both tracks.
+- **R3-A10. D50's identity check:** if Job 0 ran on Fir, L0 there is read as determinism only (clause 3), and
+  `l0t_trillium.sh` (L0-T, ≈ 0.5 GPU-h) must pass on Trillium, with all three clauses, before P. If Job 0 ran on
+  Trillium, its own L0 is the identity check and L0-T is not run. The baseline of record is Job 0's in both cases.
+- **R3-A11. Step T's route of record** is the posted tar via the lead's machine (`janus0_out.tar`, `c30cb01e…0b9b2959`),
+  replacing the master plan's `rsync` line; the purge-safe copy is `$HOME/janus0-keep` on Fir.
 
 ## 8. Cost
 
-Unchanged from L-A25: **≈ 33–35 GPU-h** (Job 0 included), ceiling ≈ 60. S, only on its trigger: +≈ 53 (0.5 mm) or
-≈ 55 (0.45 mm, §3.3). This round's CPU work: about 1 h.
+Unchanged from L-A25: **≈ 33–35 GPU-h** (Job 0 included), ceiling ≈ 60; **+≈ 0.5 GPU-h for L0-T only if Job 0 runs
+on Fir** (D50). S, only on its trigger: +≈ 53 (0.5 mm) or ≈ 55 (0.45 mm, §3.3). This round's CPU work: about 1.5 h.
 
 ## 9. Questions for the lead
 
 None. D49 answered round 2's. R3-A3 is a reading of L-A18 for the judge, not a D-number question.
 
-**Action, not a decision:** Step T is still urgent (purge about 2026-12-20), now with §5.2's one extra line.
+**Actions, not decisions (all the lead's):**
+1. Run §1.2's one-line grep (Trillium or Fir) and post the three counts, unless track 1-F's job 1 has posted them.
+2. Run Job 0 (Trillium, or Fir under D50). If Fir, then L0-T on Trillium (§1.3) before P.
+3. **For the PM:** say whether #302's comment 7120109683 (Job 0 ran, 2026-11-23) is the record (§1.5). If it is,
+   run `vol60.py` (§1.3) and post its block, and post `mde_from_job0.py`'s printout; those are the two outputs still
+   missing.
 
 ---
 

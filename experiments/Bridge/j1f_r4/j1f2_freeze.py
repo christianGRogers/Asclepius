@@ -99,14 +99,14 @@ RULED = {'band_mm': 15.0, 'run_mm': 3.0, 'gap_mm': 30.0, 'theft_line': 0.02}
 BAND_CLAMP = (8.0, 25.0)            # F-A21
 BAND_MIN_READS = 10                 # F-A21
 BAND_Q = 95                         # F-A21: the 95th percentile of the drawn distance
-RUN_Q = 99                          # L1r: the run filter must pass 99 % of the readers' own child-over-parent runs
-RUN_STOP_MM = 8.0                   # above this a reader's ostium is longer than a thief's minimum: the PM decides
+RUN_STEPS = (3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0)   # L1r run candidates; above 8 mm the PM decides
 GAP_STEPS = (30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0)
 GAP_RATE = 0.02                     # L2d: share of reads with any gap > D. At 0.02, P(>= 6 of 100 cases) = 1.6 %
 THEFT_MARGIN = 2.0                  # the line must be >= 2x the readers' own theft (upper bound)
 THEFT_STOP = 0.05                   # above this a theft line no longer separates a thief (0.137-0.142, Foxtrot)
 N_BOOT = 2000
-TRAIN_MIN = {'patients': 30, 'sources': 3, 'per_source': 5, 'pairs': 10, 'floor': 0.6}   # F-A11, F-A23
+TRAIN_MIN = {'patients': 30, 'sources': 3, 'per_source': 5, 'pairs': 10, 'floor': 0.6,   # F-A11, F-A23
+             'presence': 0.8}   # D54: double-read presence agreement, pairs with the class in either read (P-r4-3)
 TIERS = {'decide': 30, 'report': 20}                                                     # F-A22 S
 # D54 omission report: ImageCAS-X's own presence (centreline >= 5 mm) on the D45 620, counts only
 # (experiments/Delta/j1f_r1/census.json, train560 + dev44 + train_open16)
@@ -507,39 +507,49 @@ def freeze(rows, pairs, raised=(), d35_rows=None):
                    'far_p99_mm': float(np.percentile([r['far_mm'][g] for r in rs if g in r.get('far_mm', {})], 99))
                    if any(g in r.get('far_mm', {}) for r in rs) else None}
     res['band'] = band
-    # 2a. L1r's run length
-    runs = [x for r in rows for g in GROUPS for x in r['runs'].get(g, [])]
-    p99 = float(np.percentile(runs, RUN_Q)) if runs else 0.0
-    run_mm = max(RULED['run_mm'], ceil_to(p99, 0.5))
-    stop = []
-    if run_mm > RUN_STOP_MM:
-        stop.append(f'L1r run {run_mm} mm > {RUN_STOP_MM} mm: readers draw ostia over the parent longer than a thief '
-                    'is assumed to steal; the PM decides')
-    res['l1r_run'] = {'run_mm': run_mm, 'ruled_mm': RULED['run_mm'], 'n_runs': len(runs),
-                      'p99_mm': round(p99, 3), 'max_mm': round(max(runs), 3) if runs else 0.0}
-    # 2b. the theft line (L1r at the look, K1r in training): the readers' own theft at run_mm, upper bound
+    # 2a/2b. L1r's run length and the theft line (L1r at the look, K1r in training), from the readers' own theft:
+    # the share of each parent group's centreline in reader runs longer than T, with a read-bootstrap 97.5 % upper
+    # bound. T is the shortest of 3.0, 3.5, ... 8.0 mm at which THEFT_MARGIN x the worst group's bound <= 0.02, so the
+    # line stays 0.02 and the run stays as short (as sensitive to a thief) as the readers allow.
     rng = np.random.default_rng(20261128)
-    theft = {}
-    worst_up = 0.0
-    for g in GROUPS:
-        num = np.array([sum(p for p, L in zip(r['run_pts'].get(g, []), r['runs'].get(g, [])) if L > run_mm)
-                        for r in rows], float)
-        den = np.array([r['cl_pts'].get(g, 0) for r in rows], float)
-        share = float(num.sum() / den.sum()) if den.sum() else 0.0
-        if len(rows):
-            idx = rng.integers(0, len(rows), (N_BOOT, len(rows)))
-            bs = num[idx].sum(1) / np.maximum(den[idx].sum(1), 1)
-            up = float(np.quantile(bs, 0.975))
-        else:
-            up = 0.0
-        worst_up = max(worst_up, up)
-        theft[g] = {'share': round(share, 5), 'upper975': round(up, 5)}
-    need = THEFT_MARGIN * worst_up
+    runs = [x for r in rows for g in GROUPS for x in r['runs'].get(g, [])]
+    idx = rng.integers(0, len(rows), (N_BOOT, len(rows))) if rows else None
+
+    def theft_at(T):
+        out, worst = {}, 0.0
+        for g in GROUPS:
+            num = np.array([sum(p for p, L in zip(r['run_pts'].get(g, []), r['runs'].get(g, [])) if L > T)
+                            for r in rows], float)
+            den = np.array([r['cl_pts'].get(g, 0) for r in rows], float)
+            share = float(num.sum() / den.sum()) if den.sum() else 0.0
+            up = float(np.quantile(num[idx].sum(1) / np.maximum(den[idx].sum(1), 1), 0.975)) if rows else 0.0
+            worst = max(worst, up)
+            out[g] = {'share': round(share, 5), 'upper975': round(up, 5)}
+        return out, worst
+
+    stop = []
+    ladder = {}
+    run_mm = None
+    for T in RUN_STEPS:
+        per, worst = theft_at(T)
+        ladder[str(T)] = {'worst_upper975': round(worst, 5), 'per_group': per}
+        if run_mm is None and THEFT_MARGIN * worst <= RULED['theft_line']:
+            run_mm, theft, need = T, per, THEFT_MARGIN * worst
+    if run_mm is None:
+        run_mm = RUN_STEPS[-1]
+        theft, worst = theft_at(run_mm)
+        need = THEFT_MARGIN * worst
+        stop.append(f'L1r: the readers own theft needs runs > {RUN_STEPS[-1]} mm to stay within half of 0.02; the PM '
+                    'decides')
     line = RULED['theft_line'] if need <= RULED['theft_line'] else ceil_to(need, 0.005)
     if line > THEFT_STOP:
         stop.append(f'theft line {line} > {THEFT_STOP}: the readers themselves paint stage-2 classes along the parent')
+    res['l1r_run'] = {'run_mm': run_mm, 'ruled_mm': RULED['run_mm'], 'n_runs': len(runs),
+                      'p99_mm': round(float(np.percentile(runs, 99)), 3) if runs else 0.0,
+                      'max_mm': round(max(runs), 3) if runs else 0.0, 'ladder': ladder}
     res['theft'] = {'line': line, 'ruled': RULED['theft_line'], 'per_group': theft,
-                    'rule': f'max(0.02, ceil_0.005({THEFT_MARGIN} x worst upper bound))'}
+                    'rule': f'run = shortest step with {THEFT_MARGIN} x worst upper bound <= 0.02; line 0.02, '
+                            f'else ceil_0.005({THEFT_MARGIN} x bound at {RUN_STEPS[-1]} mm)'}
     # 2c. L2d's gap
     maxgap = [max([x['gap_mm'] for x in r['gaps']], default=0.0) for r in rows]
     rate = {}
@@ -577,16 +587,18 @@ def freeze(rows, pairs, raised=(), d35_rows=None):
         pr_ = [q['classes'][k] for q in pairs if q and any(q['classes'][k]['present'])]
         pieces = sum(q['pieces'] for q in pr_)
         named = sum(q['named'] for q in pr_)
-        both = [q['present'] for q in (x['classes'][k] for x in pairs if x)]
+        both = [q['present'] for q in pr_]                    # pairs with the class in either read
+        agree = sum(a == b for a, b in both) / len(both) if both else None
         floor = named / pieces if pieces else None
         ok_src = sum(1 for v in per_src.values() if v >= TRAIN_MIN['per_source'])
         trainable = (len(pats) >= need_p and ok_src >= TRAIN_MIN['sources'] and len(pr_) >= need_pairs
-                     and floor is not None and floor >= TRAIN_MIN['floor'])
+                     and floor is not None and floor >= TRAIN_MIN['floor']
+                     and agree is not None and agree >= TRAIN_MIN['presence'])
         cls[k] = {'stage': 2 if c in STAGE2 else 1, 'patients': len(pats), 'need_patients': need_p,
                   'sources': dict(sorted(per_src.items())), 'sources_ge5': ok_src,
                   'pairs_with_class': len(pr_), 'need_pairs': need_pairs,
                   'floor_det_x_naming': round(floor, 4) if floor is not None else None,
-                  'presence_agreement_pairs': round(sum(a == b for a, b in both) / len(both), 4) if both else None,
+                  'presence_agreement_pairs': round(agree, 4) if agree is not None else None,
                   'trainable': bool(trainable) if c in STAGE2 else None}
     res['classes'] = cls
     res['n_patients'] = len(by_pat)
@@ -663,7 +675,7 @@ def main(argv=None):
                      'scorer_sha256': SCORER_SHA256, 'freeze_sha256': _sha(os.path.abspath(__file__)),
                      'raised': sorted(a.raised), 'd35_tiers': bool(a.d35_tiers)}
     res['rules'] = {'ruled': RULED, 'band_clamp': BAND_CLAMP, 'band_min_reads': BAND_MIN_READS, 'band_q': BAND_Q,
-                    'run_q': RUN_Q, 'run_stop_mm': RUN_STOP_MM, 'gap_steps': GAP_STEPS, 'gap_rate': GAP_RATE,
+                    'run_steps': RUN_STEPS, 'gap_steps': GAP_STEPS, 'gap_rate': GAP_RATE,
                     'theft_margin': THEFT_MARGIN, 'theft_stop': THEFT_STOP, 'train_min': TRAIN_MIN, 'tiers': TIERS}
     rowsp = os.path.splitext(a.out)[0] + '_rows.jsonl'
     with open(rowsp, 'w') as f:
@@ -701,6 +713,7 @@ def print_summary(res):
         if c['stage'] == 2:
             print(f"{k:6s} patients {c['patients']:3d}/{c['need_patients']}  sources>=5 {c['sources_ge5']}  "
                   f"pairs {c['pairs_with_class']}/{c['need_pairs']}  floor {c['floor_det_x_naming']}  "
+                  f"presence {c['presence_agreement_pairs']}  "
                   f"trainable {c['trainable']}")
     if 's_tiers_d35' in res:
         print('D35 tiers', {k: v['tier'] for k, v in res['s_tiers_d35'].items()})

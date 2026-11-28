@@ -102,22 +102,28 @@ def hist_of(values):
 
 
 def part_c():
-    # run length: 100 reads, runs up to 2.5 mm -> 3.0; one percent at 5.2 mm -> P99 decides
+    # run length and line, from the readers' own theft (share of the parent centreline in runs > T)
     rows = [row(runs=[2.0, 2.5]) for _ in range(100)]
-    check('C1 short reader ostia keep L1r at 3 mm', F.freeze(rows, [])['l1r_run']['run_mm'] == 3.0)
-    rows = [row(runs=[2.0]) for _ in range(90)] + [row(runs=[5.2]) for _ in range(10)]
-    r = F.freeze(rows, [])['l1r_run']
-    check('C2 10 % of reads with a 5.2 mm ostium: L1r run rises to 5.5 mm', r['run_mm'] == 5.5, r)
-    rows = [row(runs=[9.0]) for _ in range(100)]
-    res = F.freeze(rows, [])
-    check('C3 9 mm reader ostia: STOP (the PM decides)', any('L1r run' in s for s in res['stop']), res['stop'])
-    # theft: readers' runs above the run length, as a share of the centreline
-    rows = [row(runs=[2.0], cl=1000) for _ in range(100)]
-    check('C4 no reader theft: the line stays 0.02', F.freeze(rows, [])['theft']['line'] == 0.02)
-    rows = [row(runs=[2.0] * 99 + [6.0] * 1, cl=200) for _ in range(100)]     # runs of 6 mm = 12 pts of 200 = 6 %
-    res = F.freeze(rows, [])
-    check('C5 reader theft above 2.5 %: line > 0.05 -> STOP', any('theft line' in s for s in res['stop']),
-          res['theft'])
+    r = F.freeze(rows, [])
+    check('C1 short reader ostia: L1r stays 3 mm, line 0.02', r['l1r_run']['run_mm'] == 3.0
+          and r['theft']['line'] == 0.02)
+    rows = [row(runs=[2.0], cl=200) for _ in range(90)] + [row(runs=[5.2], cl=200) for _ in range(10)]
+    r = F.freeze(rows, [])
+    check('C2 10 % of reads with one 5.2 mm ostium (0.5 % of the centreline): L1r stays 3 mm',
+          r['l1r_run']['run_mm'] == 3.0 and r['theft']['line'] == 0.02, r['l1r_run']['ladder']['3.0'])
+    rows = [row(runs=[5.2], cl=200) for _ in range(100)]
+    r = F.freeze(rows, [])
+    check('C3 every read with a 5.2 mm ostium (5 % of the centreline): L1r rises to 5.5 mm, line 0.02',
+          r['l1r_run']['run_mm'] == 5.5 and r['theft']['line'] == 0.02 and not r['stop'], r['l1r_run']['run_mm'])
+    rows = [row(runs=[9.0], cl=1200) for _ in range(100)]
+    r = F.freeze(rows, [])
+    check('C4 9 mm reader runs, 1.5 % of the centreline: run 8 mm, line 0.03, STOP (the PM decides)',
+          r['l1r_run']['run_mm'] == 8.0 and r['theft']['line'] == 0.03 and any('L1r' in x for x in r['stop']),
+          (r['theft']['line'], r['stop']))
+    rows = [row(runs=[9.0], cl=200) for _ in range(100)]
+    r = F.freeze(rows, [])
+    check('C5 9 mm reader runs, 9 % of the centreline: line > 0.05, STOP', r['theft']['line'] > 0.05
+          and any('theft line' in x for x in r['stop']), r['theft']['line'])
     # gap: 3 % of reads with a 32 mm gap -> 35 mm; 1 % -> 30 mm
     rows = [row(gap=1.0) for _ in range(97)] + [row(gap=32.0) for _ in range(3)]
     g = F.freeze(rows, [])['l2d_gap']
@@ -184,9 +190,11 @@ def truth_band(export, read, gname):
     gd = F.BAND_GROUPS[gname]
     d = os.path.join(export, read, 'segmentations')
     z = np.array(nb.load(os.path.join(d, 'LAD.nii.gz')).header.get_zooms()[:3], float)
-    host = sum(np.asarray(nb.load(os.path.join(d, h + '.nii.gz')).dataobj) for h in gd['host']) > 0
     ch = {n: np.asarray(nb.load(os.path.join(d, n.replace(' ', '_') + '.nii.gz')).dataobj) > 0
           for n in F.VESSELS + tuple(F.PARENTS)}
+    host = np.zeros(ch['LAD'].shape, bool)
+    for h in gd['host']:
+        host |= ch[h]
     lab = F.labels_d54(ch)
     drawn = np.zeros(host.shape, bool)
     for c in gd['classes']:
@@ -211,7 +219,9 @@ def part_d(root, npr):
     res, truth, rows, e, rc = out['nominal']
     check('D1 nominal: exit 0, no STOP', rc == 0 and not res['stop'], res['stop'])
     check('D2 nominal: the defect read is left out', res['n_reads'] == len(truth['reads']) - 1, res['n_reads'])
-    check('D3 nominal: L1r stays 3 mm (reader ostia <= 2.5 mm)', res['l1r_run']['run_mm'] == 3.0, res['l1r_run'])
+    lr = {k: v for k, v in res['l1r_run'].items() if k != 'ladder'}
+    check('D3 nominal: L1r stays <= 4 mm with the line at 0.02 (ostia <= 2.5 mm; a few shallow RCA junctions)',
+          res['l1r_run']['run_mm'] <= 4.0 and res['theft']['line'] == 0.02, lr)
     check('D4 nominal: the theft line stays 0.02', res['theft']['line'] == 0.02, res['theft'])
     check('D5 nominal: L2d stays 30 mm (gaps <= 10 mm in 3 % of tubes)', res['l2d_gap']['gap_mm'] == 30.0,
           res['l2d_gap']['by_step']['30.0'])
@@ -247,14 +257,55 @@ def part_d(root, npr):
               and c['pairs_with_class'] >= 10))
     res, truth, rows, e, rc = out['stress']
     ovs = [x['ov'] for t in truth['reads'].values() if not t['defect'] for x in t['tubes'] if not x['omitted']]
-    check('D10 stress: reader ostia of 3.5-5.5 mm raise L1r above 3 mm and no further than 6.5 mm',
-          3.0 < res['l1r_run']['run_mm'] <= 6.5, f"{res['l1r_run']} (ov max {max(ovs):.2f})")
-    check('D11 stress: 38 mm gaps in ~8 % of tubes move L2d to 40 mm', res['l2d_gap']['gap_mm'] == 40.0,
-          {k: v['rate'] for k, v in res['l2d_gap']['by_step'].items()})
-    check('D12 stress: a 45 % omission rate in second reads fails every stage-2 floor',
-          all(c['floor_det_x_naming'] is not None and c['floor_det_x_naming'] < 0.6 and c['trainable'] is False
-              for c in res['classes'].values() if c['stage'] == 2),
-          {k: c['floor_det_x_naming'] for k, c in res['classes'].items() if c['stage'] == 2})
+    lr = {k: v for k, v in res['l1r_run'].items() if k != 'ladder'}
+    check('D10 stress: reader ostia of 3.5-5.5 mm raise L1r to 5-6.5 mm, line 0.02',
+          5.0 <= res['l1r_run']['run_mm'] <= 6.5 and res['theft']['line'] == 0.02, f"{lr} (ov max {max(ovs):.2f})")
+    diffs = []
+    big = 0
+    for rn, t in truth['reads'].items():
+        if t['defect']:
+            continue
+        tg = max([g for c in t['far'].values() for g in c['gaps']], default=0.0)
+        big += tg > 30
+        diffs.append(abs(tg - max([x['gap_mm'] for x in rows[rn]['gaps']], default=0.0)))
+    ncut = sum(1 for t in truth['reads'].values() for x in t['tubes'] if x['gap'] > 0 and not x['omitted'])
+    check('D11 stress: the largest gap per read equals the k-d-tree truth, and L2d is 30 mm exactly when no read '
+          'has a truth gap > 30 mm', max(diffs) <= 0.05 and (res['l2d_gap']['gap_mm'] == 30.0) == (big == 0),
+          f'{ncut} tubes cut by 38 mm; reads with a truth gap > 30 mm: {big}; max diff {max(diffs):.4f} mm; '
+          f"L2d {res['l2d_gap']['gap_mm']}")
+    # presence agreement and trainability against truth, class by class (D54: an omission is a negative label)
+    ok_all, detail = True, {}
+    for k in F.STAGE2_NAMES:
+        either = agree = 0
+        for rn, t in truth['reads'].items():
+            r2 = rn + '__r2'
+            if rn.endswith('__r2') or r2 not in truth['reads'] or t['defect']:
+                continue
+            drawn = [any(x['class'] == k and not x['omitted'] and x.get('L_drawn', 0) >= 5 for x in tt['tubes'])
+                     for tt in (t, truth['reads'][r2])]
+            if any(drawn):
+                either += 1
+                agree += drawn[0] == drawn[1]
+        ta = agree / either if either else None
+        fc = res['classes'][k]
+        expect = (fc['patients'] >= 30 and fc['sources_ge5'] >= 3 and either >= 10 and ta is not None and ta >= 0.8
+                  and fc['floor_det_x_naming'] >= 0.6)
+        good = fc['presence_agreement_pairs'] is not None and abs(fc['presence_agreement_pairs'] - ta) < 1e-3 \
+            and fc['trainable'] == expect
+        ok_all &= good
+        detail[k] = (round(ta, 3) if ta is not None else None, fc['presence_agreement_pairs'],
+                     fc['floor_det_x_naming'], fc['trainable'])
+    check('D12 stress (45 % omission in second reads): presence agreement equals truth per class, and a class '
+          'trains only with agreement >= 0.8', ok_all, detail)
+    check('D13 stress: the both-ways floor alone stays >= 0.6 for some class an omitting reader spoils, so the '
+          'presence clause is what stops it', any(c['floor_det_x_naming'] >= 0.6 and not c['trainable']
+                                                    for c in res['classes'].values() if c['stage'] == 2),
+          {k: (c['floor_det_x_naming'], c['presence_agreement_pairs']) for k, c in res['classes'].items()
+           if c['stage'] == 2})
+    res_n = out['nominal'][0]
+    check('D14 nominal: every stage-2 class trains (5 % omissions)', all(c['trainable'] for c in
+                                                                         res_n['classes'].values() if c['stage'] == 2),
+          {k: c['presence_agreement_pairs'] for k, c in res_n['classes'].items() if c['stage'] == 2})
     json.dump({s: v[0] for s, v in out.items()}, open(os.path.join(HERE, 'standin_freeze_summary.json'), 'w'),
               indent=1, sort_keys=True, default=str)
 

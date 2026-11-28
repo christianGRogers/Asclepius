@@ -23,7 +23,8 @@ about stage 2 (J1F-2), and Bridge's answer is:
    re-run with D54's labels, shows that a head painting S1 over the whole LAD group used to cost nothing in CE and
    leaf-Dice. Now it costs CE × 3.7 and doubles S1's leaf-Dice loss (§3.1). The new risk is that a reader's omission
    is now a negative label. Two changes handle it:
-   - the inter-read floor is pooled in both directions, so an omission counts against it;
+   - the inter-read floor is pooled in both directions, and gains a presence-agreement clause (≥ 0.8), because
+     pooling alone tolerates up to 57 % omissions;
    - the freeze reports stage-1 classes drawn far less often than ImageCAS-X draws them.
    One lead question follows (Q-F4-1: reads with no branch drawn at all).
 3. **D55 is written into the plan** (§4):
@@ -163,13 +164,21 @@ The freeze's self-test runs the same checks on `labels_d54` (§6.2).
   ≥ 5 mm), from ≥ 3 sources with ≥ 5 each (F-A11, F-A23).
 - **D54 changes what a negative is.** An extended read without the class now trains the class as absent. So the
   inter-read floor must see omissions:
-  - **P-r4-3: the floor is pooled in both directions.** Each read is the reference for the other, and
-    named ÷ pieces ≥ 0.6 is taken over both directions' pieces.
-  - It is measured on ≥ 10 double-read patients in which **at least one** read drew the class.
-  - A reader who drops a class that the other drew loses that piece outright. One direction alone sees this only
-    when the omitting reader is the prediction.
-  - Presence agreement between the two reads is reported beside it.
-  - Test C17: one reader omits the class in every pair, so the floor is 0.5 and the class does not train.
+  - **P-r4-3, first clause: the floor is pooled in both directions.** Each read is the reference for the other, and
+    named ÷ pieces ≥ 0.6 is taken over both directions' pieces. It is measured on ≥ 10 double-read patients in which
+    **at least one** read drew the class.
+  - **That alone is too weak for omissions.** If one reader omits a class at rate q, the pooled floor is about
+    2(1 − q) ÷ (2 − q). It falls below 0.6 only when q > 0.57. The stress stand-in shows this: second reads omit about
+    35 % of tubes, yet S1's floor is 0.80 (§6.2, D13).
+  - **P-r4-3, second clause: presence agreement ≥ 0.8**, over the same patients (both reads drew the class, out of
+    those where either did). This is the D54 quantity: the share of a class's absences that a second reader confirms.
+    - 0.8 is F-A27's lowest presence line (OM2, 0.81), rounded down. F-A27 counts both-absent cases, so on this
+      either-present denominator 0.8 is stricter than it looks.
+    - A reader omitting 20 % of a class's branches is at the line.
+  - Tests:
+    - C17: one reader omits in every pair, giving floor 0.5, agreement 0.0, and the class does not train;
+    - D12: agreement equals the truth class by class on the stress export;
+    - D13: the presence clause stops a class that the floor would pass.
 - **4-class pool reads** keep F-A11's {parent ∪ children} parent set. D54 is about extended reads only.
   - **P-r4-7 (independent of D54):** their background inside the band should take ImageCAS-X's band sets. A 4-class
     reader was not asked to trace septals beyond the seed either.
@@ -187,11 +196,19 @@ Their definitions do not depend on groups. Each reads ImageCAS-X references or m
     - the skeleton of the stage-1 channels, in L1r's three parent groups;
     - points inside any stage-2 channel;
     - 26-connected runs, at Foxtrot's length (points × mean voxel side).
-  - Rule: **run = max(3 mm, the 99th percentile of the reader runs, rounded up to 0.5 mm)**. STOP above 8 mm, where a
-    reader's ostium is as long as the thief F-A30 was built to catch.
-  - **The line** is re-checked on the same reads: the readers' own stolen share in runs longer than the run length,
-    per group, with a read-bootstrap 97.5 % upper bound. Rule: **0.02 if 2 × the worst upper bound ≤ 0.02; otherwise
-    2 × that bound, rounded up to 0.005**. STOP above 0.05, since Foxtrot's thief takes 0.137–0.142.
+  - **What decides is the readers' theft share, not the longest run.** A correct model that reproduces the readers
+    false-fails L1r only if the share of the parent centreline it takes in counted runs approaches 0.02. A few long
+    junctions barely move that share. Bridge first wrote "run = P99 of the reader runs". On the clean stand-ins (§6.2)
+    that rule raised the run to 6.5 mm because of four shallow-angle RCA junctions, while the readers' share at 3 mm
+    was 0.005. A longer run makes L1r blind to a short thief for no benefit, so that rule is withdrawn.
+  - **Rule:**
+    - for T = 3.0, 3.5, …, 8.0 mm, take each parent group's reader share in runs longer than T, with a read-bootstrap
+      97.5 % upper bound;
+    - **the run is the shortest T at which 2 × the worst group's bound ≤ 0.02, and the line stays 0.02**;
+    - if no T ≤ 8 mm qualifies: run 8 mm, line = 2 × the bound at 8 mm rounded up to 0.005, and STOP, so the PM
+      decides. A further STOP fires if the line would exceed 0.05: Foxtrot's thief takes 0.137–0.142, so a line above
+      0.05 no longer separates a thief from a reader.
+  - The P99 and the maximum of the reader runs are reported beside it.
 - **L2d (30 mm).**
   - Under D54, a gap a reader leaves between pieces of a branch traced beyond the seed (D47 Q7) is confirmed
     background, so a correct model reproduces it.
@@ -217,6 +234,7 @@ Their definitions do not depend on groups. Each reads ImageCAS-X references or m
 | sources with ≥ 5 such patients | **≥ 3** | F-A23 |
 | double-read patients with the class in either read | **≥ 10** | F-A11 |
 | inter-read named ÷ pieces, both directions pooled, by the scorer of record | **≥ 0.6** | F-A23, P-r4-3 |
+| presence agreement on those patients (both drew ÷ either drew) | **≥ 0.8** | P-r4-3 (D54) |
 | D35 patients with the class (counts only, `--d35-tiers`) | decide ≥ 30, report ≥ 20, else counts | F-A22's S, printed before any D35 prediction |
 
 - **"Trainable"** means not sealed, not D35 (any of the five Round-10 draws), not the A34 reserve, not a
@@ -264,7 +282,8 @@ The text below replaces [[Master plan - Janus 1-F]] §4. Unchanged items are kep
   - ≥ 30 patients (45 after a near miss);
   - ≥ 3 sources of ≥ 5;
   - ≥ 10 double-read patients;
-  - floor ≥ 0.6, both directions.
+  - floor ≥ 0.6, both directions;
+  - presence agreement ≥ 0.8.
 - **Order on Fir (D55 Q-F2-2): a1, a2, then J1F-2 when the freeze shows at least one stage-2 class trainable.**
   - **No J1F-B.**
   - Revisit Q-F2-2 only if a J1F-2 class fails S or L with its count within 1.5 × of its threshold. That failure also
@@ -424,7 +443,7 @@ This is not filed now, because stage 2 waits on reads. It holds:
 |---|---|
 | P-r4-1 | F-A21's "Extended reads" is replaced by §3.1's table (D54). No extended-read set exists. Ticks are ignored. Ignore is 19 on disk for J1F-2's 19 labels |
 | P-r4-2 | J1F-2's band, L1r run, L2d gap, theft line (L1r and K1r) and per-class trainability are the outputs of `experiments/Bridge/j1f_r4/j1f2_freeze.py` at the sha256 the lead posts, by the rules in §3.3 and §3.4. J1F-2 pins that json's sha256 and the trainable-reads sha256 |
-| P-r4-3 | F-A23's inter-read floor is pooled over both directions, on double-read patients with the class in either read; presence agreement is reported |
+| P-r4-3 | F-A23's inter-read floor is pooled over both directions, on double-read patients with the class in either read, **and** presence agreement on those patients is ≥ 0.8 (D54: an omission is a negative label) |
 | P-r4-4 | J1F-2's look follows F-A32's table with F2, T2 and T2_L (§4); D55 Q-F2-3 holds for stage 2 |
 | P-r4-5 | D55 Q-F2-1: the sealed pool's extended classes are a D27 report only. The freeze refuses sealed reads and acceptance exports |
 | P-r4-6 | D55 Q-F2-2: no J1F-B. Fir's order is a1, a2, J1F-2 |

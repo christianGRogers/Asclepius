@@ -11,5 +11,18 @@
  ],
  "share_cases_any_axis_over_128": 0.027,
  "share_cases_any_axis_over_115": 0.218,
+ "share_cover_below_095_128": 0.0,
+ "share_cover_below_095_115": 0.011,
+ "min_cover_128": 0.9693,
+ "min_cover_115": 0.9279,
+ "mean_cover_128": 0.9997,
+ "mean_cover_115": 0.9973,
+ "share_whole_tree_in_one_cube_128": 0.976,
+ "share_whole_tree_in_one_cube_115": 0.813,
+ "p5_cover_128": 1.0,
+ "p5_cover_115": 0.9809,
+ "p25_cover_115": 1.0,
+ "share_cover_below_090_115": 0.0,
+ "median_loss_where_split_115": 0.0095,
  "view_check": "PASS"
 }

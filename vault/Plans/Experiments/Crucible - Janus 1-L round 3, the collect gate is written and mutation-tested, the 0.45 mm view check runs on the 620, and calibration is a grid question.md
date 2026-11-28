@@ -59,7 +59,34 @@ percentile within 0.08.
 
 **Result.**
 
-<!-- VIEW -->
+| Statistic (620 training labels) | 128 mm (0.5 mm, 256³) | 115.2 mm (0.45 mm, 256³) |
+|---|---|---|
+| Median cover (rule) | 1.000 | 1.000 |
+| 10th percentile cover (rule) | 1.000 | 0.992 |
+| 5th percentile cover | 1.000 | 0.981 |
+| Mean cover | 0.9997 | 0.9973 |
+| Minimum cover | 0.969 | 0.928 |
+| Cases with cover < 0.95 | 0.0 % | 1.1 % |
+| Cases with cover < 0.90 | 0.0 % | 0.0 % |
+| **Whole tree inside one cube** | **97.6 %** | **81.3 %** |
+| Cases with any bounding-box axis over the view | 2.7 % | 21.8 % |
+| Median voxel share lost, in cases split at 115.2 mm | — | 0.0095 |
+
+Median tree bounding box: 107.3 × 89.8 × 85.8 mm. **Pre-registered rule: PASS** (median within 0.05, 10th percentile
+within 0.08). The run reproduces the earlier session's numbers exactly; the extra rows are new.
+
+**What the extra statistics say, plainly.** The pass is a statement about *voxel share*: at 115.2 mm one patch still
+holds at least 98 % of the tree's voxels in 95 % of cases, and a split tree loses a median of about 1 % of its voxels
+to the next patch. Read as *whole-tree containment*, the change is large: one tree in five no longer fits one patch
+(81.3 % against 97.6 %). A rule written on that share would fail. My rule was fixed on voxel share before it ran, and
+it stands; but the judge should know the pass rests on that choice of measure. (A headline I saw on #302 reports a
+failing view check on a different, containment-type measure; the two are consistent with this table.) The measure
+reads label extent only, not the ostium or aortic context a patch sees.
+
+**What it changes.** The view check passes its pre-registered rule, so under R3-A7 S may be 0.45 mm if Job 0 sets the
+grid trigger. The containment rows are reported so a judge who prefers that measure can rule S 0.5 mm outright; no
+other part of the plan depends on it. Output: `experiments/Crucible/j1l_r3/view_check.json` (summary only, no
+per-case row). CPU, about 6 min on 4 cores.
 
 ## 3. Calibration is a grid question (`calib_equiv.py`)
 

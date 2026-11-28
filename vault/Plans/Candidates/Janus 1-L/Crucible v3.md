@@ -20,7 +20,7 @@ answers the seven items of the ruling's §5.
 |---|---|---|---|
 | 1. Step T and Job 0 outputs on #302 | **Half met.** Step T is done on both clusters and posted. Job 0 has not run (this round's brief; but see §1.5) | Reads Step T's results into the plan; says what Job 0 and F0 would change, row by row (L-A23); writes D50's Trillium identity check (L0-T) as a job | §1 |
 | 2. The lead's answers | **Met** (D49, 2026-11-22) | Writes D49 through L-A14, L-A15, L-A16 and L-A18 | §2 |
-| 3. S's form | **Settled as a rule; its trigger waits on Job 0** | S is 0.5 mm unless Job 0 sets the grid trigger **and** the view check passes. The view check, **re-run here on the 620 with extra statistics**, passes its pre-registered rule, but 22 % of trees no longer fit one 115.2 mm cube (3 % at 128 mm) | §3 |
+| 3. S's form | **Settled as a rule; its trigger waits on Job 0** | S is 0.5 mm unless Job 0 sets the grid trigger **and** the view check passes. The view check, **re-run here on the 620 with extra statistics**, passes its pre-registered rule (voxel share), but 18.7 % of trees no longer fit whole in one 115.2 mm cube (2.4 % at 128 mm) | §3 |
 | 4. Calibration | **Settled as a rule** | A temperature cannot draw a mask Rule W could not draw at another raw threshold, so "re-run Rule W on calibrated probabilities" is a grid question. Pre-registered remedy per Job 0 result | §4 |
 | 5. Class-weighted CE | **Settled: none.** Step T found 0 matches in all three logs and no weights file | No weights in the fine-tune. The trainer-diff self-test asserts CE weight None and `batch_dice` False (Janus 0's plans) | §5 |
 | 6. #306's commands | **Settled, except two values**: `TSTAR` (Job 0) and `JANUS0_COMPILE` (one grep, §1.2) | The lead's exact block for `check`, `prepare`, `train`, `predict`, `transfer` and `collect`; `collect`'s gate written and mutation-tested; L0-T added under D50; `train` refuses an unset compile value | §6 |
@@ -275,7 +275,33 @@ the tree's labelled voxels that one axis-aligned v-mm cube can hold (summed-area
 
 **Result on the 620 training labels:**
 
-<!-- VIEW_TABLE -->
+| Statistic (620 training labels) | 128 mm (0.5 mm, 256³) | 115.2 mm (0.45 mm, 256³) |
+|---|---|---|
+| Median cover (rule) | 1.000 | 1.000 |
+| 10th percentile cover (rule) | 1.000 | 0.992 |
+| 5th percentile cover | 1.000 | 0.981 |
+| Mean cover | 0.9997 | 0.9973 |
+| Minimum cover | 0.969 | 0.928 |
+| Cases with cover < 0.95 | 0.0 % | 1.1 % |
+| Cases with cover < 0.90 | 0.0 % | 0.0 % |
+| **Whole tree inside one cube** | **97.6 %** | **81.3 %** |
+| Cases with any bounding-box axis over the view | 2.7 % | 21.8 % |
+| Median voxel share lost, in cases split at 115.2 mm | — | 0.0095 |
+
+Median tree bounding box: 107.3 × 89.8 × 85.8 mm. **Pre-registered rule: PASS** (median within 0.05, 10th percentile
+within 0.08). The run reproduces the earlier session's numbers exactly; the extra rows are new.
+
+**What the extra statistics say, plainly.** The pass is a statement about *voxel share*: at 115.2 mm one patch still
+holds at least 98 % of the tree's voxels in 95 % of cases, and a split tree loses a median of about 1 % of its voxels
+to the next patch. Read as *whole-tree containment*, the change is large: one tree in five no longer fits one patch
+(81.3 % against 97.6 %). A rule written on that share would fail. My rule was fixed on voxel share before it ran, and
+it stands; but the judge should know the pass rests on that choice of measure. (A headline I saw on #302 reports a
+failing view check on a different, containment-type measure; the two are consistent with this table.) The measure
+reads label extent only, not the ostium or aortic context a patch sees.
+
+**Consequence for S:** under R3-A7, S is 0.45 mm only if Job 0 sets the grid trigger. If the judge prefers a
+containment rule, S is 0.5 mm whatever Job 0 shows, and nothing else in this plan changes: S runs only on its own
+trigger, and its 0.45 mm form is ≈ 2 GPU-h dearer.
 
 ### 3.3 If S is 0.45 mm: the plans step, the threshold and the cost
 

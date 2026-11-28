@@ -27,8 +27,9 @@ one stage-1 converter, F-A28). There are no complete groups anywhere in this fil
     as a material is background (as D46 Q8 for 1-L);
   * PDA, PLB and SN: "own parent" is the vessel the component leaves, by SegQueue's own contact rule (D47 Q1).
 An extended read with NO branch class drawn (extended through plaque work, D53, or a flagged case, D47 Q6) is
-classed 'nobranch' and handled by NO_BRANCH_POLICY ('four': read as a four-class read for branches; Crucible v4 Q-F4-1,
-recommended; the lead may choose otherwise). 'nobranch' and four-class reads never enter 1-6.
+classed 'nobranch' and, by D56 (2026-11-28), trained as a FOUR-CLASS read for stage 2's branch labels: each parent
+is {parent and its children} and no branch is confirmed absent. 'nobranch' and four-class reads never enter 1-6; the
+freeze prints how many there are and, as D56 asks, the D1, OM1 and PDA absent shares among the branch-drawn reads.
 
 Guards (refusals exit 3 BEFORE any file of the offending case is opened):
   * any case name of a D27 sealed pool patient (segtrain.pool_seal, sha256-pinned; refused by patient) -- D55 Q-F2-1:
@@ -84,7 +85,7 @@ IGNORE_ON_DISK = 19
 FIXED_PARENT = {'D1': 'LAD', 'D2': 'LAD', 'D3': 'LAD', 'S1': 'LAD', 'S2': 'LAD', 'S3': 'LAD',
                 'OM1': 'LCx', 'OM2': 'LCx', 'Ramus': 'LCx', 'Conus': 'RCA', 'RMA': 'RCA'}
 CONTACT = ('SN', 'PDA', 'PLB')                           # parent decided per component (D47 Q1)
-NO_BRANCH_POLICY = 'four'                                # Q-F4-1 (B); 'absent' = D54 literally; 'exclude'
+NO_BRANCH_POLICY = 'four'                                # D56: a branchless extended read is a four-class read
 
 # ------------------------------------------------------------------------------------------------ rules
 BAND_PROVISIONAL_MM = 15.0
@@ -199,10 +200,23 @@ def read_kind(read_json, masks):
 
 # ------------------------------------------------------------------------------------------------ geometry
 def arc_from(mask, z, src):
+    """Geodesic distance (mm) inside `mask` from the points `src`, computed on the mask's own box (fast on a CT grid)."""
     from skimage.graph import MCP_Geometric
-    d, _ = MCP_Geometric(np.where(mask, 1.0, np.inf), sampling=tuple(z)).find_costs([tuple(s) for s in src])
-    d[~mask] = np.inf
-    return d
+    out = np.full(mask.shape, np.inf)
+    if not mask.any():
+        return out
+    sl = ndi.find_objects(mask.astype(np.uint8))[0]
+    sl = tuple(slice(max(s.start - 1, 0), s.stop + 1) for s in sl)
+    off = np.array([s.start for s in sl])
+    sub = mask[sl]
+    srcl = [tuple(np.asarray(p) - off) for p in src
+            if all(0 <= v < n for v, n in zip(np.asarray(p) - off, sub.shape))]
+    if not srcl:
+        return out
+    d, _ = MCP_Geometric(np.where(sub, 1.0, np.inf), sampling=tuple(z)).find_costs(srcl)
+    d[~sub] = np.inf
+    out[sl] = d
+    return out
 
 
 def ostium_end(mask, z):
@@ -592,6 +606,10 @@ def decide(rows, pairs, raised=()):
                     'presence_agreement': None if pres is None else round(pres, 4), 'met': ok}
     out['floor'] = floor
     out['trainable'] = [c for c in STAGE2 if counts[c]['met'] and floor[c]['met']]
+    # D56: the size of what D54 and D56 decide, printed
+    out['d56'] = {'branchless_extended_reads': out['reads']['nobranch'],
+                  'absent_share_in_branch_reads': {c: (round(sum(not r['present'][c] for r in br) / len(br), 4)
+                                                       if br else None) for c in ('D1', 'OM1', 'PDA')}}
     return out
 
 
@@ -635,7 +653,7 @@ def main(argv=None):
     res['band_sha256'] = sha256_file(bp)
     with open(os.path.join(a.out, 'freeze.json'), 'w') as f:
         json.dump(res, f, indent=1, sort_keys=True)
-    print(json.dumps({k: res[k] for k in ('reads', 'excluded', 'band', 'l1r_run', 'l1r_k1r', 'l2d', 'trainable',
+    print(json.dumps({k: res[k] for k in ('reads', 'd56', 'excluded', 'band', 'l1r_run', 'l1r_k1r', 'l2d', 'trainable',
                                           'stop', 'band_sha256', 'script_sha256')}, indent=1, sort_keys=True))
     for c in BRANCHES:
         print(c, 'count', res['counts'][c]['positive_patients'], 'absent', res['counts'][c]['absent_patients'],

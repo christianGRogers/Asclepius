@@ -175,39 +175,45 @@ def write_read(out_dir, name, masks, z, kind, src_affine_z):
     json.dump(rj, open(os.path.join(out_dir, name, 'read.json'), 'w'), indent=2, sort_keys=True)
 
 
-def main(icx_dir, out):
+def make_one(job):
+    i, cid, icx_dir, out = job
+    src = 'Standin' + 'ABCD'[int(u01(cid, 'source') * 4)]
+    name = f'{src}__{cid}'
+    path = os.path.join(icx_dir, '%d.coronary.nii.gz' % (int(cid[1:]) + 1))
+    masks, plan, z, shape = build_case(path, cid)
+    if i >= 36:   # 2 nobranch extended, 2 four-class
+        kind = 'nobranch' if i < 38 else 'four'
+        m = dict(masks)
+        if kind == 'nobranch':
+            m = {k: masks[k] for k in ('LM', 'LAD', 'LCx', 'RCA')}
+            for b in F.STAGE1_BRANCHES:   # the reader left every branch in its parent
+                par = F.FIXED_PARENT.get(b, 'RCA')
+                m[par] = m[par] | masks[b]
+            c = np.argwhere(masks['LAD'])[len(np.argwhere(masks['LAD'])) // 5]
+            blob = np.zeros(shape, bool); blob[tuple(c)] = True
+            m['Calcified plaque'] = ndi.binary_dilation(blob, iterations=2)
+        write_read(out, name, m, z, kind, z)
+        print(name, kind, flush=True)
+        return [name]
+    gap = 4 + 4 * u01(cid, 'gap') if i % 10 == 3 else None
+    a = paint(masks, plan, z, shape, gap=gap)
+    write_read(out, name, a, z, 'branch', z)
+    names = [name]
+    if i < 16:
+        b = paint(masks, plan, z, shape, gap=gap, perturb=lambda nm, w: u01(cid, 'r2', nm, w))
+        write_read(out, name + '__r2', b, z, 'branch', z)
+        names.append(name + '__r2')
+    print(name, sorted(plan), 'gap' if gap else '', flush=True)
+    return names
+
+
+def main(icx_dir, out, nproc=4):
+    from multiprocessing import Pool
     ids = chosen(40)
     os.makedirs(out, exist_ok=True)
-    names = []
-    for i, cid in enumerate(ids):
-        src = 'Standin' + 'ABCD'[int(u01(cid, 'source') * 4)]
-        name = f'{src}__{cid}'
-        path = os.path.join(icx_dir, '%d.coronary.nii.gz' % (int(cid[1:]) + 1))
-        masks, plan, z, shape = build_case(path, cid)
-        if i >= 36:   # 2 nobranch extended, 2 four-class
-            kind = 'nobranch' if i < 38 else 'four'
-            m = dict(masks)
-            if kind == 'nobranch':
-                m = {k: masks[k] for k in ('LM', 'LAD', 'LCx', 'RCA')}
-                for b in F.STAGE1_BRANCHES:   # the reader left every branch in its parent
-                    par = F.FIXED_PARENT.get(b, 'RCA')
-                    m[par] = m[par] | masks[b]
-                c = np.argwhere(masks['LAD'])[len(np.argwhere(masks['LAD'])) // 5]
-                blob = np.zeros(shape, bool); blob[tuple(c)] = True
-                m['Calcified plaque'] = ndi.binary_dilation(blob, iterations=2)
-            write_read(out, name, m, z, kind, z)
-            names.append(name)
-            print(name, kind, flush=True)
-            continue
-        gap = 4 + 4 * u01(cid, 'gap') if i % 10 == 3 else None
-        a = paint(masks, plan, z, shape, gap=gap)
-        write_read(out, name, a, z, 'branch', z)
-        names.append(name)
-        if i < 16:
-            b = paint(masks, plan, z, shape, gap=gap, perturb=lambda nm, w: u01(cid, 'r2', nm, w))
-            write_read(out, name + '__r2', b, z, 'branch', z)
-            names.append(name + '__r2')
-        print(name, sorted(plan), 'gap' if gap else '', flush=True)
+    with Pool(nproc) as pool:
+        names = [n for ns in pool.map(make_one, [(i, c, icx_dir, out) for i, c in enumerate(ids)], chunksize=1)
+                 for n in ns]
     from segqueue.manifest import build
     man = build(out, cases=sorted(names), source={
         'kind': 'segqueue14-export', 'label_set': SQ.LABEL_SET_NAME, 'replicas': 'all', 'classes': 'read',

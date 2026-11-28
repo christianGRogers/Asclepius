@@ -223,7 +223,16 @@ case.
 
 D56 decides this. The freeze applies it (`NO_BRANCH_POLICY = 'four'`) and prints what D56 asks. Measured on the 40
 stand-in training cases (`nobranch_cost.py`), here is what D54 read literally would have done:
-{{NOBRANCH}}
+| Parent group | Branch share of its voxels (median) | of its centreline (median) |
+|---|---|---|
+| LAD (D1–D3) | 0.248 | 0.36 |
+| LCx (OM1, OM2, Ramus, left PDA/PLB) | 0.439 | 0.495 |
+| RCA (PDA, PLB) | 0.236 | 0.498 |
+
+- Prevalence on the 40 (presence ≥ 5 mm): D1 0.975, OM1 0.925, PDA 0.975, PLB 1.000, D2 0.525, OM2 0.475, Ramus 0.20,
+  D3 0.05. **0 of 40 cases have no branch at all.**
+- Read literally, D54 on a branchless read would have labelled a quarter to a half of each parent group's lumen, and
+  a third to a half of its centreline, as "parent, confirmed no branch". That would be wrong in 40 of 40 cases.
 - So a plaque-only read, made "confirmed absent", would have labelled the reader's diagonals, marginals and PDA as
   their parent in nearly every case. That is the labels ImageCAS-X contradicts on the same anatomy. D56 avoids it.
 - **The partly drawn read stays D54's** (D56: "at least one branch class drawn"). An annotator who draws only septals

@@ -48,7 +48,7 @@ S1"):**
 - Under D54 it is the most expensive error.
 - The LAD group had no Dice target at all in an untick extended read.
 
-**Branchless reads:** {{NOBRANCH}}
+**Branchless reads (D56's case, 40 training cases):** ImageCAS-X's traced branches are 0.25 / 0.44 / 0.24 of the LAD / LCx / RCA groups' voxels and 0.36 / 0.50 / 0.50 of their centreline (medians). D1 is present in 0.975 of cases, OM1 in 0.925, PDA in 0.975, and 0 of 40 cases have no branch. D54 read literally would mislabel all of that as parent in a branchless read; D56 trains it as four-class instead.
 
 **Freeze tests:** 48 of 48 pass. They cover:
 - the D54 label rule;

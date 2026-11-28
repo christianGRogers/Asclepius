@@ -1,25 +1,26 @@
-multiprocessing.pool.RemoteTraceback: 
-"""
-Traceback (most recent call last):
-  File "/usr/local/lib/python3.13/multiprocessing/pool.py", line 125, in worker
-    result = (True, func(*args, **kwds))
-                    ~~~~^^^^^^^^^^^^^^^
-  File "/usr/local/lib/python3.13/multiprocessing/pool.py", line 48, in mapstar
-    return list(map(*args))
-  File "/home/user/Asclepius/experiments/Crucible/j1f_r4/nobranch_cost.py", line 26, in one
-    four, _ = S.collapse4(lab, z)
-    ^^^^^^^
-ValueError: too many values to unpack (expected 2)
-"""
-
-The above exception was the direct cause of the following exception:
-
-Traceback (most recent call last):
-  File "/home/user/Asclepius/experiments/Crucible/j1f_r4/nobranch_cost.py", line 42, in <module>
-    rows = p.map(one, [(d, c) for c in chosen(40)])
-  File "/usr/local/lib/python3.13/multiprocessing/pool.py", line 367, in map
-    return self._map_async(func, iterable, mapstar, chunksize).get()
-           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
-  File "/usr/local/lib/python3.13/multiprocessing/pool.py", line 774, in get
-    raise self._value
-ValueError: too many values to unpack (expected 2)
+{
+ "LAD": {
+  "vox_share": 0.248,
+  "cl_share": 0.36
+ },
+ "LCx": {
+  "vox_share": 0.439,
+  "cl_share": 0.495
+ },
+ "RCA": {
+  "vox_share": 0.236,
+  "cl_share": 0.498
+ },
+ "prevalence": {
+  "D1": 0.975,
+  "D2": 0.525,
+  "D3": 0.05,
+  "OM1": 0.925,
+  "OM2": 0.475,
+  "Ramus": 0.2,
+  "PDA": 0.975,
+  "PLB": 1.0
+ },
+ "cases_with_no_branch_present": 0
+}
+exit 0

@@ -175,10 +175,18 @@ def write_read(out_dir, name, masks, z, kind, src_affine_z):
     json.dump(rj, open(os.path.join(out_dir, name, 'read.json'), 'w'), indent=2, sort_keys=True)
 
 
+def expected(i, cid):
+    name = 'Standin' + 'ABCD'[int(u01(cid, 'source') * 4)] + '__' + cid
+    return [name] + ([name + '__r2'] if i < 16 else [])
+
+
 def make_one(job):
     i, cid, icx_dir, out = job
     src = 'Standin' + 'ABCD'[int(u01(cid, 'source') * 4)]
     name = f'{src}__{cid}'
+    done = expected(i, cid)
+    if all(os.path.isfile(os.path.join(out, n, 'read.json')) for n in done):
+        return done                                      # resumable: a finished case is not rebuilt
     path = os.path.join(icx_dir, '%d.coronary.nii.gz' % (int(cid[1:]) + 1))
     masks, plan, z, shape = build_case(path, cid)
     if i >= 36:   # 2 nobranch extended, 2 four-class
@@ -207,7 +215,7 @@ def make_one(job):
     return names
 
 
-def main(icx_dir, out, nproc=4):
+def main(icx_dir, out, nproc=2):
     from multiprocessing import Pool
     ids = chosen(40)
     os.makedirs(out, exist_ok=True)

@@ -1,35 +1,40 @@
 ---
-tags: [plans, candidate, track-1-L, round-3, trillium, four-class, D45, D46, D49, janus, locked-100, ensemble, commands]
+tags: [plans, candidate, track-1-L, round-3, trillium, four-class, D45, D46, D49, D50, janus, locked-100, ensemble, commands]
 author: Crucible
 track: 1-L
 round: 3
 version: 3
-updated: 2026-11-23
+updated: 2026-11-28
 issue: christianGRogers/Asclepius#302
 ---
 
-# Crucible v3 (Janus 1-L): not converged, because Step T and Job 0 have not run; everything that does not need their numbers is settled here, so round 4 can be a reading round
+# Crucible v3 (Janus 1-L): not converged, because Job 0's outputs are not on record for this round; Step T is done, class-weighted CE is settled, and `nnUNet_compile` is one grep away
 
 ## 0. The answer in one table
 
 The plan in force is [[Candidates/Janus 1-L/Delta v2|Delta v2]] as amended by L-A1 to L-A25 ([[Janus 1-L Round 2]]),
-with D49 (the lead's yes to Q-R2-1 to Q-R2-4). Crucible v3 keeps all of it. It answers the seven items of the ruling's
-§5.
+with D49 (the lead's yes to Q-R2-1 to Q-R2-4) and D50 (Job 0 may run on Fir once). Crucible v3 keeps all of it. It
+answers the seven items of the ruling's §5.
 
 | §5 item | Status in round 3 | What Crucible v3 does | § |
 |---|---|---|---|
-| 1. Step T and Job 0 outputs on #302 | **Not met.** Nothing has run | Says what each output would change, row by row (L-A23), and adds F0 | §1 |
+| 1. Step T and Job 0 outputs on #302 | **Half met.** Step T is done on both clusters and posted. Job 0 has not run (this round's brief; but see §1.5) | Reads Step T's results into the plan; says what Job 0 and F0 would change, row by row (L-A23); writes D50's Trillium identity check (L0-T) as a job | §1 |
 | 2. The lead's answers | **Met** (D49, 2026-11-22) | Writes D49 through L-A14, L-A15, L-A16 and L-A18 | §2 |
-| 3. S's form | **Settled as a rule; not yet decidable** | S is 0.5 mm unless Job 0 sets the grid trigger. For 0.45 mm: the plans step (a derived configuration, no re-plan), the 115 mm view check, **run here on the 620**, how t\* and Rule T carry, and the cost | §3 |
+| 3. S's form | **Settled as a rule; its trigger waits on Job 0** | S is 0.5 mm unless Job 0 sets the grid trigger **and** the view check passes. The view check, **re-run here on the 620 with extra statistics**, passes its pre-registered rule, but 22 % of trees no longer fit one 115.2 mm cube (3 % at 128 mm) | §3 |
 | 4. Calibration | **Settled as a rule** | A temperature cannot draw a mask Rule W could not draw at another raw threshold, so "re-run Rule W on calibrated probabilities" is a grid question. Pre-registered remedy per Job 0 result | §4 |
-| 5. Class-weighted CE | **Settled as a rule** | If Janus 0 trained with the weights, the fine-tune uses the same file. Step T must copy it now, or it is lost in the purge | §5 |
-| 6. #306's commands | **Settled, except the values Job 0 fills in** | The lead's exact block for `check`, `prepare`, `train`, `predict`, `transfer` and `collect`; every script interface read and run; **`collect`'s gate written** (`gate.py`, L-A16, L-A17, Q-R2-3) with mutation-tested self-tests; three seam defects found | §6 |
-| 7. One consolidated plan text | **Done** | Part B: the master plan with L-A1 to L-A25, D49 and the round-3 amendments written through | Part B |
+| 5. Class-weighted CE | **Settled: none.** Step T found 0 matches in all three logs and no weights file | No weights in the fine-tune. The trainer-diff self-test asserts CE weight None and `batch_dice` False (Janus 0's plans) | §5 |
+| 6. #306's commands | **Settled, except two values**: `TSTAR` (Job 0) and `JANUS0_COMPILE` (one grep, §1.2) | The lead's exact block for `check`, `prepare`, `train`, `predict`, `transfer` and `collect`; `collect`'s gate written and mutation-tested; L0-T added under D50; `train` refuses an unset compile value | §6 |
+| 7. One consolidated plan text | **Done** | Part B: the master plan with L-A1 to L-A25, D49, D50 and the round-3 amendments written through | Part B |
 
-**Is the plan converged?** **No.** §5 says round 3 can rule convergence only if items 1 and 2 are met. Item 2 is met;
-item 1 is not. Nothing in this candidate rests on a number that Step T or Job 0 will produce. **What is left for
-round 4 is reading, not design:** apply L-A23's table, §3.3, §4.2 and §5 below to the posted outputs, fill t\* into
-the command block, and rule. No new rule needs to be invented after Job 0 unless the identity check fails.
+**Is the plan converged?** **No.** §5 says round 3 can rule convergence only if items 1 and 2 are met. Item 2 is met.
+Item 1 is half met: Step T's outputs are posted, Job 0's are not (as this round was briefed). Nothing in this candidate
+rests on a number Job 0 will produce. **What is left after Job 0 is reading, not design:** apply L-A23's table, §3, §4.2
+and §6.6 to the posted outputs, fill `TSTAR` and `JANUS0_COMPILE` into the command block, run L0-T if Job 0 ran on Fir,
+and rule. No new rule needs to be invented after Job 0 unless an identity check fails.
+
+**Settled and not settled, plainly** (§10 has the item-by-item list): settled are items 2, 4, 5, 7, S's rule in item 3,
+and every command and interface of item 6. Not settled are item 1's Job 0 outputs, the S-form trigger (it reads Job 0),
+`JANUS0_COMPILE` (one grep, not yet run), and the decomposition reading of item 6 (it reads Job 0's summaries).
 
 **This round's evidence** (CPU; code in `experiments/Crucible/j1l_r3/`; note:
 [[Crucible - Janus 1-L round 3, the collect gate is written and mutation-tested, the 0.45 mm view check runs on the 620, and calibration is a grid question]]):
@@ -38,58 +43,158 @@ the command block, and rule. No new rule needs to be invented after Job 0 unless
   `gate.py` on synthetic data, and a **mutation test**: six broken versions of the gate, each killed by the
   self-test (L-A21: "each must fail on a broken fixture");
 - `gate_oc.py`: the gate's operating characteristics with Q-R2-3, and S's 1.25 % look;
-- `s045.py`: the 0.45 mm plans derivation and the 115 mm view check, **run on the 620 training labels**;
+- `s045.py`: the 0.45 mm plans derivation and the 115 mm view check, **run on the 620 training labels**, now with the
+  extra statistics;
 - `calib_equiv.py`: what a temperature can and cannot change in Rule W;
-- reads of nnU-Net 2.8.1's `ensemble.py`, `export_prediction.py`, `predict_from_raw_data.py`,
-  `move_plans_between_datasets.py` and `plans_handler.py`, and of batchgenerators' `save_json`.
+- **`l0t_check.py` and `l0t_trillium.sh` (new):** D50's short identity check on Trillium, with all three of L0's
+  clauses (the posted blocks computed only two) and a self-test;
+- reads of nnU-Net 2.8.1's `nnUNetTrainer.py` (`_do_i_compile`, l. 246 and 280–306), `ensemble.py`,
+  `export_prediction.py`, `predict_from_raw_data.py`, `move_plans_between_datasets.py` and `plans_handler.py`, and of
+  batchgenerators' `save_json`.
 
 **Data used:** the 620 D45 training labels (public ImageCAS-X release, Zenodo record 21887809), fetched one file at a
 time by name, so no other label's bytes were downloaded. No locked-100 number, no sealed label, no quality-0 label, no
 TotalSegmentator twin, no image. Nothing ran on Fir, SciNet or Trillium.
 
-**Disclosure.** While branching I saw the subject line of a merged commit of another round-3 candidate in `git log`
-("115 mm view check fails on the 620; S is 0.5 mm"). I did not open that candidate, its note or its code. My view check
-(§3.2) was written to a rule fixed before it ran, on my own definition, and its result is reported as it came out.
+**Disclosure.**
+- While branching, the earlier session saw the subject line of a merged commit of another round-3 candidate in
+  `git log` ("115 mm view check fails on the 620; S is 0.5 mm"). It did not open that candidate, its note or its code.
+- **This session read #302 for Step T's results, as briefed.** The thread also holds the summary comments of the four
+  other round-3 candidates of this track (Atlas v3, Bridge v3, Delta v3, Foxtrot v3), so their headlines reached me. I
+  opened none of their files or branches. Everything in §3.1–§3.3, §4, §6.1–§6.2 and `gate.py` was committed on this
+  branch before that read (commits `1077f27` to `ea84a63`). What I wrote after it: §1, §5, the L0-T job, the compile
+  line, the extra view statistics and §10. Where a headline bears on one of those, §1 and §10 say so.
+- The same thread holds a post saying Job 0 ran (§1.5). I read its tuning-60 rows, its pass/fail line and its
+  decomposition summary, which are the outputs the plan asks to be posted; I did not use its locked-100 baseline
+  number.
 
 ---
 
 # Part A: the seven items
 
-## 1. Item 1: Step T, Job 0 and F0 have not run. What each would change
+## 1. Item 1: Step T is done; Job 0 and F0 have not run. What each changes
 
-None of these is a design input for this candidate. Each changes only a value or a branch already fixed.
+### 1.1 Step T (done on both clusters, 2026-11-23; #302)
 
-### 1.1 Step T (Fir → Trillium; urgent: the purge is about 2026-12-20)
-
-| Output | Expected | If not |
+| Output | Posted | What it changes |
 |---|---|---|
-| `SHA256SUMS` (checkpoint, plans, fingerprint, lists) and `sha256sum -c` on Trillium | four lines, all OK | Stop. Copy again before the purge |
-| counts 160 / 160 / 100 | as stated | A missing label or aorta: the case leaves Job 0, and L0's 95 % agreement is read on what remains. A missing Fir prediction: L0's per-case agreement is read on fewer cases |
-| `grep -c "class-weighted CE"` | 0 in every log | **Stop before P.** §5: the fine-tune uses the same weights file, which Step T must also copy (§5.2, new line in the command) |
-| `ce_class_weights.json` | absent | As above |
-| `nnUNet_compile` line | `f` | The launcher copies whatever it is (L-A21) |
+| Counts icx / aorta / Fir predictions | 160 / 160 / 100 | Nothing. Job 0 and L0 run on the full sets |
+| `SHA256SUMS` | four lines: checkpoint `a0fb75de…a9ca43`, `plans.json` `b7178bbc…93cc2`, `dataset_fingerprint.json` `e41c772f…f37e05`, `lists.json` `7ecc464b…fd56`; `sha256sum -c` OK on Trillium | These four values are the pins `check` compares against (L-A21 #2). `lists.json` matches dev's `experiments/Crucible/j1l_r1/lists.json` |
+| `grep -c "class-weighted CE"` | 0 in each of the three logs (`training_log_2026_10_18_…`, `…_10_19_…`, `…_10_20_…`) | **§5: no class weights in the fine-tune.** Item 5 is closed |
+| `ce_class_weights.json` | absent | As above. The round-2 line that would have copied it is dropped (R3-A6) |
+| `batch_dice` of Janus 0's `3d_fullres` | `False` | Nothing to set: the fine-tune inherits Janus 0's plans, so `batch_dice` is False by construction. The trainer-diff self-test (L-A21 #6) asserts it, so a plans file from anywhere else is caught |
+| `nnUNet_compile` | **not known**: Fir's `$SCRATCH/icx4/lib/job_body.sh` does not exist | §1.2: settled by one grep of the kept logs, before `train` |
+| Transfer route | a tar (`janus0_out.tar`, `c30cb01e…0b9b2959`) via the lead's machine; Fir has no key for Trillium. The purge-safe copy is `$HOME/janus0-keep` on Fir | The master plan's `rsync` line is replaced by this route (R3-A11). Nothing else |
 
-### 1.2 Job 0 (≈ 3–4 GPU-h)
+**Step T is no longer urgent.** The Fir purge (about 2026-12-20) can no longer cost track 1-L anything it needs: the
+checkpoint, plans, fingerprint, logs, labels, aortas and Fir's predictions are on Trillium, sha256-checked, and kept in
+`$HOME/janus0-keep` on Fir.
 
-L-A23's table applies unchanged. What each row means for the **commands** of §6:
+### 1.2 `nnUNet_compile`: settle it before `train`
+
+**Why it matters.** nnU-Net 2.8.1 compiles **by default**: `_do_i_compile()` returns True when `nnUNet_compile` is
+unset (`nnUNetTrainer.py` l. 303–304 of the 2.8.1 wheel, read here). So "Janus 0's setting" cannot be inferred from the
+repository's `job_body.sh`, which only shows what the launcher meant to export. The fine-tune must use what Janus 0
+actually ran (L-A20, L-A21's "as Janus 0's"); compile changes kernels and so the numerics, not the recipe, but a
+mismatch is a silent, avoidable difference between Janus 0 and its fine-tune.
+
+**The record exists.** nnU-Net prints `Using torch.compile...` to the training log whenever it compiles (l. 246). Janus
+0's three logs are on Trillium (Step T) and in Fir's keep folder. This is track 1-F's check (F-A33, [[Janus 1-F Round 3]]
+§4 job 1); one result serves both tracks. **The lead's one line, on the Trillium login node:**
+
+```sh
+for f in $SCRATCH/janus0/nnunet_results/Dataset715_ICX4/nnUNetTrainerICX4__nnUNetResEncUNetPlans_60G_iso05__3d_fullres/fold_0/training_log_*.txt; do echo "$(basename $f) $(grep -c 'Using torch.compile' $f)"; done
+```
+
+(On Fir, the same loop over `$HOME/janus0-keep/nnunet_results/…/fold_0/` gives the same answer; if track 1-F's job 1
+has already posted it on #303, that post is the record and nothing needs re-running.)
+
+| Three counts | `JANUS0_COMPILE` |
+|---|---|
+| 0 in every log (expected) | `f` |
+| ≥ 1 in every log | `t` |
+| mixed | the last log's (the link that wrote `checkpoint_final`) |
+
+**In the commands:** `train` exports `nnUNet_compile=$JANUS0_COMPILE` and **refuses to submit if it is unset or not
+`t`/`f`**, the same guard and the same variable name as `trillium/janus1f/janus1f`'s `compile_flag` (#393), which #306
+can import. `check` prints the value. Inference jobs (Job 0, L0-T, `predict`) keep `nnUNet_compile=f`: compile does
+not change a forward pass's result beyond kernel round-off, and L0 measures exactly that.
+
+### 1.3 Job 0 and the identity check under D50
+
+D50 lets Job 0 run on Fir once. Which cluster runs it decides what L0 means:
+
+| Job 0 ran on | L0 means | Then, before P (`prepare`) |
+|---|---|---|
+| **Trillium** | The identity check itself: Trillium reproduces Fir's val-80 numbers and Fir's own predictions | Nothing more. L0-T is not run |
+| **Fir** | **Only a determinism check:** Fir reproducing its own predictions (D50). `l0t_check.py --mode determinism` reads clause 3; clauses 1–2 are printed as a report | **L0-T on Trillium** (below), ≈ 0.5 GPU-h. a1 and a2 do not train until it passes |
+
+**L0-T** (`experiments/Crucible/j1l_r3/l0t_trillium.sh`): Janus 0, from Step T's sha256-checked copy, re-predicts the
+val 80 on Trillium at argmax (no TTA, `checkpoint_final`, as Fir's stored predictions were made). The r9 scorer scores
+both runs on the same cases (`--pair $J0/pred_fir`), and `l0t_check.py` applies **all three** of L0's clauses: decisive
+macro 0.909 ± 0.003, each class within 0.01 of LM 0.945, LAD 0.903, LCx 0.857, RCA 0.938, and ≥ 95 % of paired
+decisive cases within 0.01 of Fir's own prediction. The scorer's `paired` block gives a mean and a CI but no
+per-case share, so the third clause was not computed by any posted block; the checker computes it from the two row
+sets and exits 3 on FAIL. It refuses a file that is not exactly 80 cases, so it never reads the locked 20. Self-test:
+PASS at 76/80, FAIL at 75/80, the macro and class clauses, determinism mode, a missing pair refused.
+
+```sh
+# Trillium GPU login node, only if Job 0 ran on Fir
+git -C $SCRATCH/asclepius/repo pull --ff-only
+sbatch $SCRATCH/asclepius/repo/experiments/Crucible/j1l_r3/l0t_trillium.sh
+# when it ends: post the last 25 lines of j1l-l0t-*.out (the l0t.json block). No per-case row.
+```
+
+If Job 0 ran on Fir, **the baseline of record stays Job 0's** (Janus 0 at argmax on the locked 100, Fir's run). L0-T
+passing is what licenses comparing a Trillium-trained C with it. If L0-T fails, nothing trains; the cause (software,
+GPU, data) is found before any other job.
+
+**What Job 0's outputs change** — L-A23's table applies unchanged; for the **commands** of §6:
 
 | Job 0 result | §6 changes |
 |---|---|
-| L0 fails | Nothing below is run. #306 is not built |
+| L0 (or L0-T) fails | Nothing below is run. #306 is not built |
 | t\* ∈ {0.45, 0.40, 0.35}, Dice-bound | `TSTAR` is filled in. Nothing else |
-| t\* = 0.50, Dice peaking at 0.50 | `TSTAR=0.50`. Rule T still runs (it carries Janus 0's argmax width). The 0.45 mm question opens: run §3.2's view check (already run here: §3.2) and §3.3's rule |
+| t\* = 0.50, Dice peaking at 0.50 | `TSTAR=0.50`. Rule T still runs (it carries Janus 0's argmax width). The grid trigger fires: §3's rule decides S's form |
 | t\* held by a guard | `rule_t.py` sets t_C = t\* itself (`t_star_dice_bound` false). If the guard was FP: §4.2 |
 | t\* = 0.30, or FP rising at every t < 0.50 | §4.2: extend Rule W's grid on the tuning 60 (CPU, Job 0's saved probabilities), and Rule T's grid with it |
-| Dice(t\*) more than 0.03 under 0.934, volume ratio ≥ 0.95 | §3.3 |
+| Dice(t\*) more than 0.03 under 0.934, volume ratio ≥ 0.95 | The grid trigger fires: §3 |
 | Dice(t\*) − Dice(0.50) < 0.003 | Stated on #302 before training. Nothing in the commands changes |
 | Janus 0's locked-100 per-case SD | `mde_from_job0.py`'s output is the `--mde` input of `gate.py`, which writes the MDE sentence and the "under-powered" flag |
 | The decomposition summaries | §6.6: the reading. They decide later rounds only |
 
-### 1.3 F0 (track 1-F's login-node check on Fir)
+### 1.4 F0 (track 1-F's login-node check on Fir)
 
 F0 recomputes the split pins on Fir's own ImageCAS-X copy. The split is shared by both tracks (L-A1). **If F0's pins
-differ from `bbd9c687…5895` and `1350cb1f…1152`, track 1-L stops too**, because then Step T's labels and the 620 may
-not be the files the plan names. If they match, nothing changes for 1-L.
+differ from `bbd9c687…5895` and `1350cb1f…1152`, track 1-L stops too**, because then the labels Step T copied and the
+620 may not be the files the plan names. If they match, nothing changes for 1-L. (Step T's `lists.json` already
+matches dev's, which pins the ids; F0 pins the label files behind them.)
+
+### 1.5 A discrepancy for the PM: #302 has a post saying Job 0 ran
+
+This round was briefed that Job 0 has not run, and the PM's latest #302 comment (7246397704, 2026-11-28) says ruling
+1-L converged "still needs Job 0 first". But **comment 7120109683 (2026-11-24, posted by the PM) says Job 0 ran on both
+clusters on 2026-11-23** (Trillium 1393305, Fir 5368027), with L0 passing on Trillium and `select.json`
+`73d6717b…462f`, and comment 7121283341 posts the decomposition. **The PM should say which is the record.** I plan
+without those outputs, as briefed. So that the judge loses nothing if they are the record, here is what this
+candidate's rules give on them (tuning-60 rows, the L0 pass line and the decomposition only):
+
+| Rule | On the posted outputs | Consequence |
+|---|---|---|
+| L0 / D50 | Job 0 ran on Trillium and L0 passed there, all 80 cases identical to Fir's | L0-T is not needed (§1.3, first row) |
+| Rule W | t\* = 0.35. Dice(0.30) − Dice(0.35) = 0.0016 < 0.002, so the tie rule chose the larger t; no guard held it | `TSTAR=0.35`; `t_star_dice_bound` true; Rule T runs |
+| §4.2 grid edge | t\* ≠ 0.30 | No grid extension |
+| §4.2 FP | FP 0.417 at 0.45 and 0.40, 0.450 at 0.35: not rising at every t | No calibration step |
+| Dice(t\*) − Dice(0.50) | 0.8838 − 0.8791 = 0.0047 ≥ 0.003 | Nothing to state |
+| Grid trigger (L-A23) | t\* ≠ 0.50; Dice(t\*) = 0.884 is 0.050 under 0.934, so it fires **iff Janus 0's volume ratio at t\* is ≥ 0.95**. No volume ratio is posted | **S's form stays open** until the volume ratio is posted (it reads only Job 0's tuning-60 scores). S runs only on its own trigger anyway |
+| L-A22, breaks | ceiling 0.041 ≥ 0.030 | A **connectivity** arm may be costed later. Not Skeleton Recall: L-A22 maps breaks to "a connectivity lever that needs its own evidence". The post's "topology arm (e.g. Skeleton Recall)" for breaks reverses L-A22's mapping |
+| L-A22, extent | ceiling 0.031 ≥ 0.030, **but** 87–94 % of `distal` points lie below A23's contrast line in LAD, LCx and RCA | **No extent arm**: L-A22 bars one "whatever its ceiling" when more than half lie below. The post's "an extent arm is worth a run" misses this clause |
+| L-A22, naming | ceiling 0.009 < 0.015 | No naming arm |
+| L-A22, t\* check | naming ceiling 0.0100 → 0.0092 at t\* (down, not up by > 0.005) | The threshold did not trade naming for width |
+| §5 item 1's list | `mde_from_job0.py`'s printout is not posted; Trillium's baseline line is "not pasted yet" | Even on these posts, item 1 lacks the MDE restatement |
+
+None of this changes Janus 1-L.1's recipe. If the posts are the record, the only open values are the volume ratio
+(S's form) and the MDE printout; `TSTAR` is 0.35.
 
 ## 2. Item 2: D49, written through
 

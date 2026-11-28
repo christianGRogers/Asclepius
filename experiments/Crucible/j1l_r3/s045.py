@@ -122,6 +122,14 @@ def read_rule(rows):
                 share_cover_below_095_115=round(float((c115 < 0.95).mean()), 3),
                 min_cover_128=round(float(c128.min()), 4), min_cover_115=round(float(c115.min()), 4),
                 mean_cover_128=round(float(c128.mean()), 4), mean_cover_115=round(float(c115.mean()), 4),
+                # extra statistics (report only; the PASS rule above is unchanged):
+                share_whole_tree_in_one_cube_128=round(float((c128 >= 0.9999).mean()), 3),
+                share_whole_tree_in_one_cube_115=round(float((c115 >= 0.9999).mean()), 3),
+                p5_cover_128=round(float(np.percentile(c128, 5)), 4), p5_cover_115=round(float(np.percentile(c115, 5)), 4),
+                p25_cover_115=round(float(np.percentile(c115, 25)), 4),
+                share_cover_below_090_115=round(float((c115 < 0.90).mean()), 3),
+                median_loss_where_split_115=round(float(np.median((c128 - c115)[c115 < 0.9999])), 4)
+                if (c115 < 0.9999).any() else 0.0,
                 view_check='PASS' if passed else 'FAIL')
 
 

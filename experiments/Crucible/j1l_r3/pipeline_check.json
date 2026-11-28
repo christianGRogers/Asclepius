@@ -9,7 +9,7 @@
  },
  "S2 Rule T needs its whole grid": {
   "passed": true,
-  "detail": "with Rule W's grid only, rule_t.py stops: FileNotFoundError(\"No such file or no access: '/tmp/tmpk5mq6mdl/E_thr_wgrid/t0.60/c0005.ni"
+  "detail": "with Rule W's grid only, rule_t.py stops: FileNotFoundError(\"No such file or no access: '/tmp/tmp8xrltgib/E_thr_wgrid/t0.60/c0005.ni"
  },
  "S4 Rule T on E": {
   "passed": true,

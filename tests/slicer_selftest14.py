@@ -21,8 +21,18 @@ with the four vessels as before; turning "Extended classes" on adds the 17 empty
 with their pinned label values, grouped under their parents; a branch moved from
 LAD into D1 and a painted plaque are submitted, opened by a reviewer and revised
 with all 21 classes whole; a 0.17.x four-class draft reopens intact (with the 17
-empty extras when the toggle is on); and turning the toggle off removes only the
-empty extended classes.
+empty extras when the toggle is on); and turning the toggle off removes nothing
+(D53).
+
+D53 (0.25.6, ``run_d53``), the toggle only hides: through the panel, D1 painted, D2
+cut with Inverse cut and OM2 trimmed from its seed copy keep every voxel over three
+off-and-on toggles; off hides the classes, their rows in the editor's list and the
+group rows, and on shows them with the eyes they had; no dialog is raised by the
+toggle or by submit; a draft saved with the toggle off resumes with the work; the
+export is 21 channels with the work in them when any extended class holds work,
+toggle off or on, and the four when they are all empty or untouched seed copies;
+a Complete tick with no voxels and a flagged case with nothing drawn are 21 (D47
+stands); and a reviewer's panel toggles the same way and revises all 21.
 
 D47 (#322, ``run_d47``): a case flagged for extended mode opens with the extended
 classes; the three branch-group "complete" tick-boxes start unticked, are saved
@@ -41,6 +51,19 @@ case carries a "Defect" badge with who, when and why; "Defect only" and the
 Mark/Unmark button are hidden on an older server; marking asks first, saying how
 many annotators hold the case, with an optional reason; unmarking asks; a refusal
 is the server's sentence; the benchmark's button is disabled.
+
+0.25.4 (``run_overlap``, D52, D39, D44): a material painted inside an artery keeps both
+classes. "Calcified plaque" goes inside a trimmed LAD through Paint, Draw, Scissors
+(fill inside), Threshold, Draw tube (when installed), Islands, Logical operators
+(copy, add) and Inverse cut, on an own case and as a reviewer editing a submission,
+and the LAD keeps every voxel; Slicer's own Segment Editor module, a node made after
+a scene clear and the panel all start at "Allow overlap"; a mode the annotator
+picks is kept until the next case; the export has two overlapping channels. D52:
+on a seeded case the 17 start with 0 voxels and a branch selected in the panel becomes
+the seed (that class only);
+plaque painted inside the LAD is submitted as plaque, overlapping it; selecting a
+hidden class (own case and reviewer) shows it and only it, with no "segment is
+hidden" question, and the first paint stroke on it lands.
 
 With ``SEGQUEUE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
 from that installed folder instead of the checkout.
@@ -127,6 +150,21 @@ def _counts(slicer, labels, segmentationNode, volume, segmentId):
         for spec in labels.segment_specs()}
 
 
+def _layerOf(segmentationNode, segmentId):
+    """The labelmap layer (a vtkOrientedImageData) a segment's voxels live in."""
+    segment = segmentationNode.GetSegmentation().GetSegment(segmentId)
+    return segment.GetRepresentation("Binary labelmap") if segment is not None else None
+
+
+def _classLayers(segmentationNode, segmentId, labels):
+    """``{class: voxels in the labelmap layer holding it}`` for the four classes."""
+    found = {}
+    for spec in labels.segment_specs():
+        layer = _layerOf(segmentationNode, segmentId(spec.name))
+        found[spec.name] = int(layer.GetNumberOfPoints()) if layer is not None else 0
+    return found
+
+
 def run():
     import numpy as np
 
@@ -182,6 +220,20 @@ def run():
     copies = _counts(slicer, labels, logic.segmentationNode, volume, logic.segmentIdFor)
     check("every class starts as the whole seed", filled == 4 and all(
         n == nSeed for n in copies.values()), copies)
+
+    # 0.25.5: each copy is written in place, in a labelmap layer the seed's size --
+    # not one the CT's size per class (about 315M voxels at open on a real CT).
+    # Each class still in a layer of its own, so trimming one leaves the others.
+    ks, js, iz = np.nonzero(seed)
+    seedBox = ((ks.max() - ks.min() + 1) * (js.max() - js.min() + 1)
+               * (iz.max() - iz.min() + 1))
+    classLayers = _classLayers(logic.segmentationNode, logic.segmentIdFor, labels)
+    check("the seed copies are not full-CT labelmap layers (0.25.5)", all(
+        0 < n <= seedBox < int(np.prod(SHAPE)) for n in classLayers.values()),
+        (classLayers, int(seedBox), int(np.prod(SHAPE))))
+    check("each seed copy is in a labelmap layer of its own",
+          len({_layerOf(logic.segmentationNode, logic.segmentIdFor(n))
+               for n in classLayers}) == 4)
 
     draft = os.path.join(tmp, "draft.seg.nrrd")
     slicer.util.saveNode(logic.segmentationNode, draft)
@@ -483,8 +535,12 @@ def _seededCase(slicer, np, module, labels, tmp, name, seed, extended):
                                   segments=labels.segment_specs())
     logic.extendedClasses = extended
     logic.volumeNode = volume
+    assignment = _Assignment(assignment_id=name, case_name=name, attempt=1,
+                             has_seed=True, has_prelabel=False)
+    logic.assignment = assignment
     logic._loadOrCreateSegmentation({})
     os.makedirs(logic.cache.caseDir(name), exist_ok=True)
+    logic.cache.writeManifest(name, {"assignmentId": name})
     seedNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLabelMapVolumeNode", name + "-seed")
     slicer.util.updateVolumeFromArray(seedNode, seed)
     seedNode.CopyOrientation(volume)
@@ -492,10 +548,10 @@ def _seededCase(slicer, np, module, labels, tmp, name, seed, extended):
     slicer.util.saveNode(seedNode, seedPath)
     slicer.mrmlScene.RemoveNode(seedNode)
     logic.seedSegmentId = logic._importHelper(seedPath, SEED_NAME, (0.95, 0.85, 0.2), 0.25)
-    assignment = _Assignment(assignment_id=name, case_name=name, attempt=1,
-                             has_seed=True, has_prelabel=False)
     logic._prefillClassesFromSeed(assignment)
-    logic.assignment = assignment
+    # D52: as openCase does, the extended classes added at open stay empty; a
+    # branch gets its seed copy when first selected (seedOnFirstSelection).
+    logic._restoreFirstSelected({})
     logic._sessionStart = time.time()
     return logic, volume
 
@@ -640,37 +696,514 @@ def run_extended():
             "on: the 17 added, empty" if on else "off"), got == expected, got)
         path = os.path.join(tmp, "resumed-{}.seg.nrrd".format(on))
         resumed.exportSubmission(path)
-        check("  and exports {} classes".format(21 if on else 4),
-              labelfile.read_class_stack(path)["names"]
-              == (labels.ALL_NAMES if on else labels.NAMES))
+        # D53: the 17 empty extras are not work, so the read is the four either way.
+        check("  and exports 4 classes ({})".format(
+            "the 17 hold no work" if on else "no extended classes"),
+              labelfile.read_class_stack(path)["names"] == labels.NAMES)
         if on:
-            # 6. Off again: the empty extended classes go, a painted one stays.
+            # 6. Off again (D53): every extended class stays, hidden; a painted one
+            # keeps the read at 21 channels.
             d1 = np.zeros(SHAPE, np.uint8)
             d1[5:7, 20:23, 20:23] = 1
             slicer.util.updateSegmentBinaryLabelmapFromArray(
                 d1, resumed.segmentationNode, segIn(resumed.segmentationNode, "D1"), volume)
             resumed.extendedClasses = False
-            removed, kept = resumed.removeEmptyExtendedClasses()
-            check("toggling off removes only the empty extended classes",
-                  kept == ["D1"] and len(removed) == 16, (removed, kept))
-            check("  so the read keeps all 21 channels while D1 has voxels",
-                  [s.name for s in resumed.classSpecs()] == labels.ALL_NAMES)
+            resumed.setExtendedShown(False)
+            check("toggling off keeps every extended class (D53)",
+                  all(segIn(resumed.segmentationNode, n) for n in labels.EXTRA_NAMES)
+                  and _countsOf(slicer, resumed.segmentationNode, volume, ["D1"], segIn)
+                  == {"D1": 18})
+            path = os.path.join(tmp, "resumed-off.seg.nrrd")
+            resumed.exportSubmission(path)
+            check("  and the read is sent with all 21 channels while D1 has work",
+                  labelfile.read_class_stack(path)["names"] == labels.ALL_NAMES)
         slicer.mrmlScene.RemoveNode(resumed.segmentationNode)
 
-    # 7. Toggle on from the start: the seed fills the four only; the 17 start empty.
+    # 7. Toggle on from the start: the seed fills the four (D26); the 17 start
+    # empty, a branch filled only when first selected (D52).
     fresh, volume2 = _seededCase(slicer, np, module, labels, tmp, "fresh", seed, True)
     got = _countsOf(slicer, fresh.segmentationNode, volume2, labels.ALL_NAMES, segIn)
-    check("with the toggle on a seeded case opens with the four seeded and 17 empty",
-          got == dict({n: 0 for n in labels.EXTRA_NAMES}, **{n: nSeed for n in labels.NAMES}),
-          got)
+    check("with the toggle on a seeded case opens with the four seeded and the 17 "
+          "extended classes empty (D52)",
+          got == {n: 0 if n in labels.EXTRA_NAMES else nSeed for n in labels.ALL_NAMES}, got)
+
+
+def run_d51():
+    """D51: Inverse cut is registered and listed by the editor, and cuts. D51/D52:
+    toggle-on adds the extended classes with no seed voxels; on an own case a branch
+    becomes the seed on its first selection, exactly that class, once; materials and
+    a reviewer's classes stay empty; export sends untouched seed copies empty; the
+    toggle off keeps them (D53); a first selection keeps every other 3D surface."""
+    import numpy as np
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+
+    from segqueue14 import labelfile, labels
+
+    say("--- D51: inverse cut, seeded extended classes")
+    tmp = tempfile.mkdtemp()
+    seed = np.zeros(SHAPE, np.uint8)
+    for lo, hi in TUBES.values():
+        seed[5:35, lo:hi, lo:hi] = 1
+    nSeed = int(seed.sum())
+    segIn = module._segmentIdIn
+
+    # 1. The effect: registered, with its icon, and listed by an embedded editor.
+    check("Inverse cut is registered", module.registerInverseCutEffect())
+    factory = slicer.qSlicerSegmentEditorEffectFactory.instance()
+    names = [effect.name for effect in factory.registeredEffects()]
+    check("  in the effect factory, once", names.count("Inverse cut") == 1, names)
+    editor = slicer.qMRMLSegmentEditorWidget()
+    editor.setMRMLScene(slicer.mrmlScene)
+    editorNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
+    editor.setMRMLSegmentEditorNode(editorNode)
+    effect = editor.effectByName("Inverse cut")
+    check("  and listed by an embedded Segment Editor", effect is not None)
+    try:
+        # PythonQt does not wrap the C++ icon(); the scripted effect's icon() is
+        # the Python one, which is what the editor's button shows.
+        check("  with its own icon", not effect.self().icon().isNull())
+    except Exception:
+        check("  with its own icon", False, traceback.format_exc())
+
+    # 2. Own seeded case, toggle on (D52): the 17 added with no seed voxels; the
+    # first selection of a branch fills exactly that one, from the seed.
+    logic, volume = _seededCase(slicer, np, module, labels, tmp, "own", seed, True)
+    node = logic.segmentationNode
+    got = _countsOf(slicer, node, volume, labels.EXTRA_NAMES, segIn)
+    check("toggle-on adds the 17 extended classes with no seed voxels (D52)",
+          got == {n: 0 for n in labels.EXTRA_NAMES}, got)
+    check("  the first selection of a branch fills it from the seed",
+          logic.seedOnFirstSelection(segIn(node, "D2")) is True)
+    got = _countsOf(slicer, node, volume, labels.EXTRA_NAMES, segIn)
+    check("  exactly that one class",
+          got == {n: nSeed if n == "D2" else 0 for n in labels.EXTRA_NAMES}, got)
+    check("  and it is recorded for the draft",
+          logic.seedFirstSelected == {"D2"}
+          and logic.cache.manifest("own").get("seedFirstSelected") == ["D2"],
+          (logic.seedFirstSelected, logic.cache.manifest("own")))
+    for name in labels.EXTRA_NAMES:
+        logic.seedOnFirstSelection(segIn(node, name))
+    got = _countsOf(slicer, node, volume, labels.EXTRA_NAMES, segIn)
+    check("selecting each one: the branches become the seed, the materials stay empty",
+          got == {n: 0 if n in labels.MATERIALS else nSeed for n in labels.EXTRA_NAMES}, got)
+    emptied = np.zeros(SHAPE, np.uint8)
+    slicer.util.updateSegmentBinaryLabelmapFromArray(emptied, node, segIn(node, "D3"), volume)
+    check("a branch emptied on purpose is not refilled when selected again",
+          logic.seedOnFirstSelection(segIn(node, "D3")) is False
+          and _countsOf(slicer, node, volume, ["D3"], segIn) == {"D3": 0})
+    slicer.util.updateSegmentBinaryLabelmapFromArray(seed, node, segIn(node, "D3"), volume)
+
+    # 3. Inverse cut through the real path (0.25.1): a real Red slice view and 3D
+    # view, an oblique CT, and the mouse driven through the views' interactors.
+    try:
+        _inverseCutInRealViews(slicer, np, editor, editorNode)
+    except Exception:
+        check("inverse cut runs in real views", False, traceback.format_exc())
+    finally:
+        editor.setActiveEffectByName("")
+
+    # 4. Export: untouched seed copies go empty, D1 cut down as it is.
+    d1 = slicer.util.arrayFromSegmentBinaryLabelmap(node, segIn(node, "D1"), volume).copy()
+    d1[5:10] = 0
+    slicer.util.updateSegmentBinaryLabelmapFromArray(d1, node, segIn(node, "D1"), volume)
+    path = os.path.join(tmp, "d51.seg.nrrd")
+    counts, _, _ = logic.exportSubmission(path)
+    stored = labelfile.read_class_stack(path)
+    written = labelfile.voxel_counts(stored["masks"], stored["names"])
+    want = dict({n: 0 for n in labels.EXTRA_NAMES}, **{n: nSeed for n in labels.NAMES})
+    want["D1"] = int(d1.sum())
+    check("export sends untouched seed copies empty, the four and D1 as they are",
+          written == want and counts == want
+          and len(logic.seedCopiesBlanked) == 13
+          and not set(logic.seedCopiesBlanked) & set(labels.MATERIALS),
+          (written, logic.seedCopiesBlanked))
+
+    # 5. Toggle off: untouched seed copies and the empty materials go, a trimmed
+    # D1 stays. With the classes shown in 3D (Show in 3D), the toggle keeps them.
+    logic.showPrelabelIn3d()
+
+    def inThreeD(name):
+        surface = _closedSurface(slicer, node, segIn(node, name))
+        return surface is not None and surface.GetNumberOfPoints() > 0
+
+    # D53: off only hides -- the untouched copies stay copies, D1 stays trimmed.
+    kept = _countsOf(slicer, node, volume, labels.EXTRA_NAMES, segIn)
+    logic.extendedClasses = False
+    logic.setExtendedShown(False)
+    check("toggling off removes nothing and changes no voxel (D53)",
+          _countsOf(slicer, node, volume, labels.EXTRA_NAMES, segIn) == kept, kept)
+    check("  and the classes stay in the 3D view",
+          inThreeD("LAD") and inThreeD("D1"), (inThreeD("LAD"), inThreeD("D1")))
+
+    # On again: nothing to add, nothing refilled, the 3D view keeps every class.
+    logic.extendedClasses = True
+    check("toggling on again adds nothing and keeps every class as it was",
+          logic.addExtendedClasses() == 0 and logic.setExtendedShown(True) == 17
+          and _countsOf(slicer, node, volume, labels.EXTRA_NAMES, segIn) == kept)
+    check("  a branch already selected in this read is not refilled",
+          logic.seedOnFirstSelection(segIn(node, "PDA")) is False
+          and _countsOf(slicer, node, volume, ["PDA"], segIn) == {"PDA": nSeed})
+    check("  and the 3D view keeps the classes without Show in 3D",
+          inThreeD("LAD") and inThreeD("D1"), (inThreeD("LAD"), inThreeD("D1")))
+
+    # A first selection with the classes shown in 3D: only that class's surface is
+    # built, and every other class keeps its own (D52, in place).
+    for name in labels.EXTRA_NAMES:
+        node.GetSegmentation().RemoveSegment(segIn(node, name))
+    logic.seedFirstSelected = set()
+    logic.addExtendedClasses()
+    logic.showPrelabelIn3d()
+    check("a first selection with surfaces shown builds that class's surface, keeping "
+          "the others'", logic.seedOnFirstSelection(segIn(node, "PDA")) is True
+          and inThreeD("PDA") and inThreeD("LAD") and inThreeD("RCA"),
+          (inThreeD("PDA"), inThreeD("LAD"), inThreeD("RCA")))
+
+    # 6. A reviewer's added classes stay empty, seed in the scene or not.
+    logic.assignment = None
+    for name in labels.EXTRA_NAMES:
+        node.GetSegmentation().RemoveSegment(segIn(node, name))
+    logic.seedFirstSelected = set()
+    logic.addExtendedClasses()
+    for name in labels.EXTRA_NAMES:
+        logic.seedOnFirstSelection(segIn(node, name))
+    check("a reviewer's extended classes stay empty, also when selected",
+          _countsOf(slicer, node, volume, labels.EXTRA_NAMES, segIn)
+          == {n: 0 for n in labels.EXTRA_NAMES})
+
+
+
+# --------------------------------------------------------------------- D51 views
+
+#: Inverse cut's test CT: not aligned with slice XY. Spacing, origin, and a 20
+#: degree turn about S, so a raw event position is nowhere near a voxel index.
+_IC_SHAPE = (40, 50, 60)
+_IC_SPACING = (0.7, 0.8, 1.5)
+_IC_ORIGIN = (-30.0, 12.0, 40.0)
+#: The selected segment, ``[k, j, i]``, and the part an outline keeps of it.
+_IC_SEGMENT = (slice(5, 35), slice(10, 40), slice(10, 50))
+_IC_KEEP = (slice(5, 35), slice(20, 31), slice(20, 31))
+
+
+def _matrixOf(np, vtkMatrix):
+    return np.array([[vtkMatrix.GetElement(r, c) for c in range(4)] for r in range(4)])
+
+
+def _closedSurface(slicer, node, segmentId):
+    """The segment's closed-surface polydata as the 3D view has it, or None."""
+    segment = node.GetSegmentation().GetSegment(segmentId)
+    name = slicer.vtkSegmentationConverter.GetSegmentationClosedSurfaceRepresentationName()
+    return None if segment is None else segment.GetRepresentation(name)
+
+
+def _rasBox(np, rasOf, keep):
+    """Min and max RAS corner of the voxels ``keep`` (k, j, i slices), to their faces."""
+    k, j, i = keep
+    corners = [rasOf @ [x, y, z, 1]
+               for x in (i.start - 0.5, i.stop - 0.5)
+               for y in (j.start - 0.5, j.stop - 0.5)
+               for z in (k.start - 0.5, k.stop - 0.5)]
+    corners = np.array(corners)[:, :3]
+    return corners.min(axis=0), corners.max(axis=0)
+
+
+def _ensureLayout(slicer, qt):
+    """The application's layout manager; one of our own under --no-main-window,
+    where the Segment Editor would otherwise have no views to observe."""
+    if slicer.app.layoutManager() is not None:
+        return slicer.app.layoutManager(), None
+    viewport = qt.QWidget()
+    viewport.resize(900, 700)
+    layoutManager = slicer.qSlicerLayoutManager(viewport)
+    layoutManager.setMRMLScene(slicer.mrmlScene)
+    slicer.app.setLayoutManager(layoutManager)
+    viewport.show()
+    return layoutManager, viewport
+
+
+def _drag(vtk, interactor, points):
+    """Press at the first point, move through the rest and back, release: what a
+    mouse does, as the view's interactor reports it to the Segment Editor."""
+    interactor.SetEventPosition(int(round(points[0][0])), int(round(points[0][1])))
+    interactor.InvokeEvent(vtk.vtkCommand.LeftButtonPressEvent)
+    for x, y in list(points[1:]) + [points[0]]:
+        interactor.SetEventPosition(int(round(x)), int(round(y)))
+        interactor.InvokeEvent(vtk.vtkCommand.MouseMoveEvent)
+    interactor.InvokeEvent(vtk.vtkCommand.LeftButtonReleaseEvent)
+
+
+def _qtDrag(slicer, qt, widget, points):
+    """The same drag as Qt mouse events on the view's OpenGL widget, so it goes
+    through VTK's Qt adapter (device-pixel-ratio scaling, y flip) too."""
+    ratio = widget.devicePixelRatioF() if hasattr(widget, "devicePixelRatioF") else 1.0
+    height = widget.height
+
+    def send(kind, point, button, buttons):
+        position = qt.QPointF(point[0] / ratio, height - 1 - point[1] / ratio)
+        slicer.app.sendEvent(widget, qt.QMouseEvent(kind, position, button, buttons,
+                                                    qt.Qt.NoModifier))
+
+    send(qt.QEvent.MouseMove, points[0], qt.Qt.NoButton, qt.Qt.NoButton)
+    send(qt.QEvent.MouseButtonPress, points[0], qt.Qt.LeftButton, qt.Qt.LeftButton)
+    for point in list(points[1:]) + [points[0]]:
+        send(qt.QEvent.MouseMove, point, qt.Qt.NoButton, qt.Qt.LeftButton)
+    send(qt.QEvent.MouseButtonRelease, points[0], qt.Qt.LeftButton, qt.Qt.NoButton)
+    slicer.app.processEvents()
+
+
+def _iconCursor(np, qt, view):
+    """Whether ``view`` shows a bitmap cursor with the icon's yellow in it."""
+    cursor = view.cursor
+    if cursor.shape() != qt.Qt.BitmapCursor or cursor.pixmap().isNull():
+        return False
+    image = cursor.pixmap().toImage()
+    for y in range(image.height()):
+        for x in range(image.width()):
+            colour = qt.QColor(image.pixel(x, y))
+            if colour.red() > 200 and colour.green() > 170 and colour.blue() < 110:
+                return True
+    return False
+
+
+def _inverseCutInRealViews(slicer, np, editor, editorNode):
+    import qt
+    import vtk
+
+    layoutManager, viewport = _ensureLayout(slicer, qt)
+    scene = slicer.mrmlScene
+    volume = scene.AddNewNodeByClass("vtkMRMLScalarVolumeNode", "inverse cut CT")
+    slicer.util.updateVolumeFromArray(volume, np.zeros(_IC_SHAPE, np.int16))
+    volume.SetSpacing(*_IC_SPACING)
+    volume.SetOrigin(*_IC_ORIGIN)
+    turn = np.radians(20)
+    direction = vtk.vtkMatrix4x4()
+    for r, row in enumerate([[np.cos(turn), -np.sin(turn), 0],
+                             [np.sin(turn), np.cos(turn), 0], [0, 0, 1]]):
+        for c, value in enumerate(row):
+            direction.SetElement(r, c, value)
+    volume.SetIJKToRASDirectionMatrix(direction)
+    node = scene.AddNewNodeByClass("vtkMRMLSegmentationNode", "inverse cut")
+    node.CreateDefaultDisplayNodes()
+    node.SetReferenceImageGeometryParameterFromVolumeNode(volume)
+    lad = node.GetSegmentation().AddEmptySegment("LAD")
+    other = node.GetSegmentation().AddEmptySegment("LCx")
+    start = np.zeros(_IC_SHAPE, np.uint8)
+    start[_IC_SEGMENT] = 1
+    slicer.util.updateSegmentBinaryLabelmapFromArray(start, node, lad, volume)
+    slicer.util.updateSegmentBinaryLabelmapFromArray(start, node, other, volume)
+    want = np.zeros(_IC_SHAPE, bool)
+    want[_IC_KEEP] = True
+
+    def voxels(segmentId):
+        return slicer.util.arrayFromSegmentBinaryLabelmap(node, segmentId, volume) > 0
+
+    def reset():
+        slicer.util.updateSegmentBinaryLabelmapFromArray(start, node, lad, volume)
+        # The writes above drop every segment's surface; put the 3D view back the
+        # way the annotator had it (Show in 3D) before the next cut.
+        node.CreateClosedSurfaceRepresentation()
+
+    # The classes shown in 3D, as the module's Show in 3D leaves them.
+    node.CreateClosedSurfaceRepresentation()
+    node.GetDisplayNode().SetVisibility3D(True)
+    rasOfIjk = vtk.vtkMatrix4x4()
+    volume.GetIJKToRASMatrix(rasOfIjk)
+
+    def surfaceInside(segmentId, keep, label):
+        """Check the segment still has a closed surface after a cut, with no Show
+        in 3D: non-empty, and inside the RAS box of the voxels ``keep`` (k, j, i
+        slices) -- the cut's shape, not the segment it was cut from."""
+        surface = _closedSurface(slicer, node, segmentId)
+        points = 0 if surface is None else surface.GetNumberOfPoints()
+        bounds = None if not points else surface.GetBounds()
+        box = _rasBox(np, _matrixOf(np, rasOfIjk), keep)
+        # A voxel's slack: the surface overshoots the voxel faces a little (0.5 mm
+        # along the 1.5 mm axis in 5.8); the uncut segment is ~9 mm wider.
+        slack = max(_IC_SPACING)
+        inside = bounds is not None and all(
+            box[0][a] - slack <= bounds[2 * a] and bounds[2 * a + 1] <= box[1][a] + slack
+            for a in range(3))
+        check(label, points > 0 and inside, (points, bounds, box))
+
+    slicer.util.setSliceViewerLayers(background=volume, fit=True)
+    layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUpRedSliceView)
+    slicer.app.processEvents()
+    red = layoutManager.sliceWidget("Red")
+    sliceNode = red.mrmlSliceNode()
+    red.sliceLogic().FitSliceToAll()
+    ijkToRas = vtk.vtkMatrix4x4()
+    volume.GetIJKToRASMatrix(ijkToRas)
+    rasOf = _matrixOf(np, ijkToRas)
+    sliceNode.JumpSliceByCentering(*(rasOf @ [25, 25, 20, 1])[:3])
+    slicer.app.processEvents()
+
+    editor.setSegmentationNode(node)
+    editor.setSourceVolumeNode(volume)
+    editorNode.SetSelectedSegmentID(lad)
+    editor.show()
+    editor.setActiveEffectByName("Inverse cut")
+    slicer.app.processEvents()
+
+    # The cursor: the effect's icon, over the slice view and (as Scissors) the 3D view.
+    check("Inverse cut's cursor over the Red view is its icon",
+          _iconCursor(np, qt, red.sliceView()), red.sliceView().cursor.shape())
+
+    # The outline: the kept box's corners (half a voxel out), mapped to screen
+    # through the slice node, the way the mouse would have to go round it.
+    corners = [(19.5, 19.5), (30.5, 19.5), (30.5, 30.5), (19.5, 30.5)]
+
+    def onScreen(i, j):
+        xy = np.linalg.inv(_matrixOf(np, sliceNode.GetXYToRAS())) @ (rasOf @ [i, j, 20, 1])
+        return xy[0], xy[1]
+
+    lasso = [onScreen(i, j) for i, j in corners]
+    interactor = red.sliceView().interactor()
+    _drag(vtk, interactor, lasso)
+    slicer.app.processEvents()
+    got = voxels(lad)
+    check("inverse cut in a real Red view keeps what the outline goes round, "
+          "every slice", np.array_equal(got, want),
+          (int(got.sum()), int(want.sum())))
+    check("  and leaves the other class alone",
+          np.array_equal(voxels(other), start > 0))
+    surfaceInside(lad, _IC_KEEP, "  and it is still in the 3D view, cut, without Show in 3D")
+    surfaceInside(other, _IC_SEGMENT, "  and so is the other class, whole")
+    editor.undo()
+    check("  one undo puts it back", np.array_equal(voxels(lad), start > 0))
+    undoButton = editor.findChild(qt.QToolButton, "UndoButton")
+    if undoButton is not None:
+        check("  in a single undo step", not undoButton.enabled)
+    else:
+        say("SKIP the undo-depth check: no UndoButton in this Slicer's editor")
+
+    # The fail-safe: an outline beside the segment changes nothing.
+    beside = [onScreen(i, j) for i, j in
+              [(52.5, 41.5), (58.5, 41.5), (58.5, 48.5), (52.5, 48.5)]]
+    _drag(vtk, interactor, beside)
+    slicer.app.processEvents()
+    check("an outline that holds none of the segment leaves it unchanged",
+          np.array_equal(voxels(lad), start > 0), int(voxels(lad).sum()))
+
+    reset()
+    # The same drag as Qt mouse events, through VTK's Qt adapter.
+    glWidgets = [w for w in red.sliceView().findChildren(qt.QWidget)
+                 if "OpenGL" in w.className()]
+    if glWidgets:
+        _qtDrag(slicer, qt, glWidgets[0], lasso)
+        got = voxels(lad)
+        check("  and the same from Qt mouse events", np.array_equal(got, want),
+              int(got.sum()))
+        reset()
+    else:
+        say("SKIP the Qt-event drag: no OpenGL widget under the Red view")
+
+    reset()
+    # A lightbox: four panes, the outline drawn in the top-right one. 0.25.0 read
+    # the event position as slice XY and wiped the segment here. Slicer 5.8 has
+    # this lightbox (the slice node's layout grid); later Slicers ignore the grid.
+    sliceNode.SetLayoutGrid(2, 2)
+    slicer.app.processEvents()
+    if sliceNode.GetLayoutGridRows() == 2 and sliceNode.GetLayoutGridColumns() == 2:
+        width, height = red.sliceView().renderWindow().GetSize()
+        paneWidth, paneHeight = width / 2.0, height / 2.0
+        lightbox = [(x + paneWidth, y + paneHeight) for x, y in
+                    [onScreen(i, j) for i, j in corners]]
+        xyz = [0.0, 0.0, 0.0]
+        slicer.vtkMRMLAbstractSliceViewDisplayableManager.ConvertDeviceToXYZ(
+            interactor, sliceNode, int(round(lightbox[0][0])), int(round(lightbox[0][1])),
+            xyz)
+        _drag(vtk, interactor, lightbox)
+        slicer.app.processEvents()
+        got = voxels(lad)
+        check("inverse cut in a lightbox pane keeps what the outline goes round",
+              np.array_equal(got, want), (int(got.sum()), xyz))
+        reset()
+        sliceNode.SetLayoutGrid(1, 1)
+        slicer.app.processEvents()
+    else:
+        say("SKIP the lightbox drag: this Slicer has no slice-node layout grid")
+
+    # The 3D view, against VTK's own world-to-display conversion.
+    layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUp3DView)
+    slicer.app.processEvents()
+    threeD = layoutManager.threeDWidget(0).threeDView()
+    threeD.resetFocalPoint()
+    renderer = threeD.renderWindow().GetRenderers().GetFirstRenderer()
+    camera = renderer.GetActiveCamera()
+    camera.Azimuth(35)
+    camera.Elevation(20)
+    camera.OrthogonalizeViewUp()
+    renderer.ResetCameraClippingRange()
+    threeD.forceRender()
+    slicer.app.processEvents()
+    check("Inverse cut's cursor over the 3D view is its icon",
+          _iconCursor(np, qt, threeD), threeD.cursor.shape())
+
+    def display(ras):
+        coordinate = vtk.vtkCoordinate()
+        coordinate.SetCoordinateSystemToWorld()
+        coordinate.SetValue(*ras)
+        return coordinate.GetComputedDoubleDisplayValue(renderer)
+
+    centre = display((rasOf @ [30, 25, 20, 1])[:3])
+    box = (centre[0] - 25, centre[1] - 20, centre[0] + 25, centre[1] + 20)
+    _drag(vtk, threeD.interactor(),
+          [(box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])])
+    slicer.app.processEvents()
+    got = voxels(lad)
+    k, j, i = np.nonzero(start)
+    ras = (np.stack([i, j, k, np.ones_like(i)], axis=1) @ rasOf.T)[:, :3]
+    wrong = 0
+    for n in range(len(k)):
+        x, y = display(ras[n])
+        margin = min(x - box[0], box[2] - x, y - box[1], box[3] - y)
+        if abs(margin) > 1.0 and (margin > 0) != bool(got[k[n], j[n], i[n]]):
+            wrong += 1
+    check("inverse cut in the 3D view keeps what projects inside the outline",
+          0 < int(got.sum()) < int(start.sum()) and wrong == 0,
+          (int(got.sum()), wrong))
+    kk, jj, ii = np.nonzero(got)
+    kept = (slice(kk.min(), kk.max() + 1), slice(jj.min(), jj.max() + 1),
+            slice(ii.min(), ii.max() + 1)) if len(kk) else _IC_KEEP
+    surfaceInside(lad, kept, "  and the cut class is still in the 3D view, as cut")
+    reset()
+
+    # An empty class takes the seed inside the outline (D51 a), in 3D too.
+    seedId = node.GetSegmentation().AddEmptySegment("seed", SEED_NAME)
+    slicer.util.updateSegmentBinaryLabelmapFromArray(start, node, seedId, volume)
+    empty = node.GetSegmentation().AddEmptySegment("RCA", "RCA")
+    node.CreateClosedSurfaceRepresentation()
+    editorNode.SetSelectedSegmentID(empty)
+    layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUpRedSliceView)
+    slicer.app.processEvents()
+    _drag(vtk, interactor, lasso)
+    slicer.app.processEvents()
+    got = voxels(empty)
+    check("an empty class takes the seed inside the outline",
+          np.array_equal(got, want), int(got.sum()))
+    surfaceInside(empty, _IC_KEEP, "  and shows in 3D without Show in 3D")
+    check("  the seed is left whole", np.array_equal(voxels(seedId), start > 0))
+
+    editor.setActiveEffectByName("")
+    scene.RemoveNode(node)
+    scene.RemoveNode(volume)
+    if viewport is not None:
+        layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUpRedSliceView)
+        viewport.hide()
 
 
 def run_d47():
-    """D47 (#322): a flagged case opens with the extended classes; the branch-group
-    tick-boxes are saved with the draft, written in the class-stack header on
-    submit, shown to a reviewer and kept by a revision; a PDA moved out of the LCx
-    collapses into the LCx."""
+    """D47 (#322): a flagged case opens with the extended classes; branch-group
+    ticks a draft already has are kept with it, written in the class-stack header
+    on submit and kept by a revision; a PDA moved out of the LCx collapses into the
+    LCx. D54: the panel has no tick-boxes, so the ticks are carried, never set."""
     import numpy as np
+    import qt
 
     import slicer
 
@@ -731,19 +1264,19 @@ def run_d47():
           labelfile.COMPLETE_KEY not in labelfile.read_header(path))
     slicer.mrmlScene.RemoveNode(plain.segmentationNode)
 
-    # 2. Ticks start off and are saved with the draft.
-    check("the branch groups start unticked", logic.completeGroups == set())
-    logic.setCompleteGroup(labels.GROUP_RCA, True)
-    logic.setCompleteGroup(labels.GROUP_LAD, True)
-    logic.setCompleteGroup(labels.GROUP_LAD, False)
-    logic.setCompleteGroup(labels.GROUP_LCX, True)
+    # 2. A new read has no ticks (D54); a draft from before D54 keeps its own.
+    check("a new read has no complete groups", logic.completeGroups == set())
     ticked = [labels.GROUP_LCX, labels.GROUP_RCA]
-    check("  ticked ones are saved with the case",
-          logic.cache.manifest("x1").get("completeGroups") == ticked,
+    logic.cache.update("x1", completeGroups=ticked)
+    logic._applyCaseFlags(flagged, logic.cache.manifest("x1"))
+    check("  a resumed draft holding ticks keeps them",
+          logic.completeGroups == set(ticked)
+          and logic.cache.manifest("x1").get("completeGroups") == ticked,
           logic.cache.manifest("x1"))
     again = module.SegQueue14Logic(cacheRoot=os.path.join(tmp, "cache"))
     again._applyCaseFlags(flagged, again.cache.manifest("x1"))
-    check("  and come back when the case is reopened", again.completeGroups == set(ticked))
+    check("  and they come back when the case is reopened",
+          again.completeGroups == set(ticked))
 
     # 3. The tick-boxes in the panel.
     try:
@@ -751,16 +1284,11 @@ def run_d47():
         widget.setup()
         widget.logic = logic
         widget._updateExtendedBox()
-        boxes = widget.completeChecks
-        check("the panel has one complete tick-box per branch group",
-              list(boxes) == list(labels.COMPLETE_GROUPS), list(boxes))
-        check("  showing the open read's ticks",
-              [boxes[g].checked for g in labels.COMPLETE_GROUPS] == [False, True, True])
-        boxes[labels.GROUP_LAD].setChecked(True)
-        boxes[labels.GROUP_LCX].setChecked(False)
-        ticked = [labels.GROUP_LAD, labels.GROUP_RCA]
-        check("  ticking one updates the read", logic.completeGroups == set(ticked),
-              logic.completeGroups)
+        check("the panel has no Complete tick-boxes (D54), and does not drop the ticks",
+              not hasattr(widget, "completeChecks")
+              and not any(label.text == "Complete:"
+                          for label in widget.extendedBox.findChildren(qt.QLabel))
+              and logic.completeGroups == set(ticked), logic.completeGroups)
         check("  the extended-mode note shows on a flagged case, and the toggle is on",
               not widget.extendedModeLabel.isHidden() and widget.extendedCheck.checked)
         widget.logic = plain
@@ -773,10 +1301,7 @@ def run_d47():
         except Exception:
             pass
     except Exception:
-        check("the panel builds with the tick-boxes", False, traceback.format_exc())
-        logic.setCompleteGroup(labels.GROUP_LAD, True)
-        logic.setCompleteGroup(labels.GROUP_LCX, False)
-        ticked = [labels.GROUP_LAD, labels.GROUP_RCA]
+        check("the panel builds without the tick-boxes", False, traceback.format_exc())
 
     # 4. A PDA moved out of the LCx (left-dominant), submitted with the ticks.
     node = logic.segmentationNode
@@ -815,7 +1340,8 @@ def run_d47():
     review.segmentationNode = slicer.util.loadSegmentation(uploaded)
     review.applyProjectNames()
     review.setCompleteGroups(labelfile.complete_groups(labelfile.read_header(uploaded)))
-    check("a reviewer sees the annotator's ticks", review.completeGroups == set(ticked))
+    check("a reviewer's read keeps the annotator's ticks, unshown",
+          review.completeGroups == set(ticked))
     review.client = _RecordingClient()
     review.reviseSubmission("s47")
     revised = labelfile.read_class_stack(review.client.kept[0])
@@ -1192,6 +1718,8 @@ def run_my_submissions():
 def run_defect_cases():
     """Protocol 21: search and defect cases in the reviewer's case list. Saves a
     screenshot of the panel beside the report."""
+    import qt
+
     import slicer
 
     if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
@@ -1279,6 +1807,18 @@ def run_defect_cases():
             widget._selectCase(caseId)
             slicer.app.processEvents()
 
+        # 0.25.8: the note box, Image only, Take & segment and the history
+        # caption are gone; the open row is Open submission alone.
+        check("the reviewer panel has no note box, Image only or Take & segment",
+              not any(hasattr(widget, n) for n in
+                      ("verdictComment", "openCaseButton", "takeCaseButton"))
+              and not any(b.text in ("Image only", "Take && segment")
+                          for b in widget.reviewBox.findChildren(qt.QPushButton))
+              and not any(isinstance(w, qt.QLineEdit)
+                          and w.placeholderText == "optional note for the case thread"
+                          for w in widget.reviewBox.findChildren(qt.QLineEdit))
+              and not any("Every submission against" in label.text
+                          for label in widget.reviewBox.findChildren(qt.QLabel)))
         check("the search box sits above the list, empty, and shows on any server",
               not widget.reviewSearch.isHidden() and widget.reviewSearch.text == ""
               and widget.reviewSearch.placeholderText == "Search cases by name")
@@ -1424,8 +1964,853 @@ def run_defect_cases():
         slicer.util.confirmYesNoDisplay = realConfirm
 
 
-for part in (run, run_extended, run_d47, run_compare, run_my_submissions,
-             run_defect_cases):
+def run_overlap():
+    """0.25.4 (D52, D39, D44): a material painted inside an artery keeps both classes.
+
+    Through the module's own panel, in a real Red view and 3D-free effects: Paint,
+    Draw, Scissors (fill inside), Threshold, Draw tube (when installed), Islands,
+    Logical operators (copy, add) and Inverse cut each put "Calcified plaque"
+    inside a trimmed LAD and leave every LAD voxel. The same as a reviewer editing
+    an opened submission. Slicer's own Segment Editor module, which edits the same
+    case and used to start at "Overwrite all", starts at "Allow overlap"; so does
+    a node made after a scene clear. A deliberate choice in the Masking panel is
+    kept until the next case. A painted plaque is exported as two overlapping
+    channels.
+
+    D52: the seeded case's materials start empty and its branches as the seed;
+    the plaque painted inside the LAD is submitted as plaque; selecting a hidden
+    class shows it (and nothing else), and the first stroke on it lands, with no
+    "segment is hidden" question -- on the own case and as a reviewer.
+    """
+    import shutil
+
+    import numpy as np
+    import qt
+    import vtk
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+    from SegQueue14Lib import overlap
+
+    from segqueue.protocol import ProjectConfig
+    from segqueue14 import labelfile, labels
+
+    say("--- 0.25.4: a material inside an artery keeps both (D52, D39, D44)")
+    E = slicer.vtkMRMLSegmentEditorNode
+    ALLOW = overlap.allow_overlap_mode(E)
+    check("'Allow overlap' is OverwriteNone in this Slicer",
+          ALLOW is not None and ALLOW == E.OverwriteNone, ALLOW)
+    PLAQUE = "Calcified plaque"
+
+    # A modal dialog would stop the run for good: answer it, and say what it was.
+    dialogs = []
+
+    def closeModals():
+        dialog = slicer.app.activeModalWidget()
+        if dialog is not None:
+            text = repr(getattr(dialog, "text", ""))[:200]
+            dialogs.append(text)
+            say("  (answered a dialog:", dialog.windowTitle, text, ")")
+            dialog.accept()
+
+    modalTimer = qt.QTimer()
+    modalTimer.setInterval(300)
+    modalTimer.timeout.connect(closeModals)
+    modalTimer.start()
+    realError = slicer.util.errorDisplay
+    slicer.util.errorDisplay = lambda *a, **k: say("  (error shown:", a[:1], ")")
+    layoutManager, viewport = _ensureLayout(slicer, qt)
+    tmp = tempfile.mkdtemp()
+    try:
+        widget = module.SegQueue14Widget()
+        widget.setup()
+        fresh = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
+        check("once the panel is built, a new Segment Editor node starts at Allow overlap",
+              fresh.GetOverwriteMode() == ALLOW, fresh.GetOverwriteMode())
+        slicer.mrmlScene.RemoveNode(fresh)
+
+        # Slicer's own Segment Editor module, if it can be built here, left at
+        # "Overwrite all" before the case opens, as an earlier session would.
+        seEditor = None
+        try:
+            seEditor = slicer.modules.segmenteditor.widgetRepresentation().self().editor
+        except Exception:
+            say("SKIP the Segment Editor module: not available here", traceback.format_exc()[-200:])
+        if seEditor is not None:
+            check("  the Segment Editor module's node starts at Allow overlap",
+                  seEditor.mrmlSegmentEditorNode().GetOverwriteMode() == ALLOW,
+                  seEditor.mrmlSegmentEditorNode().GetOverwriteMode())
+            seEditor.mrmlSegmentEditorNode().SetOverwriteMode(E.OverwriteAllSegments)
+
+        # An own seeded case through the panel's normal path, extended classes on.
+        logic = widget.logic
+        logic.project = ProjectConfig(name="selftest", instructions=labels.INSTRUCTIONS,
+                                      segments=labels.segment_specs())
+        logic.extendedClasses = True
+        seed = np.zeros(SHAPE, np.uint8)
+        for lo, hi in TUBES.values():
+            seed[5:35, lo:hi, lo:hi] = 1
+
+        def openCase(assignment, progress=None):
+            fresh, volume = _seededCase(slicer, np, module, labels, tmp, "overlap", seed, True)
+            for name in ("volumeNode", "segmentationNode", "seedSegmentId",
+                         "seedFirstSelected", "lastAddedExtended", "_sessionStart",
+                         "cache"):
+                setattr(logic, name, getattr(fresh, name))
+            logic.assignment = assignment
+            slicer.util.setSliceViewerLayers(background=volume, fit=True)
+            # As openCase does on a seeded case (D26): every class starts hidden.
+            logic.setClassesVisible(False)
+
+        logic.openCase = openCase
+        widget._openAssignment(_Assignment(
+            assignment_id="overlap", case_name="overlap", attempt=1, has_seed=True,
+            has_prelabel=False, reviewer_comment="", deadline=None))
+        editor, editorNode = widget.editorWidget, widget.editorNode
+        check("an own case opens with the panel at Allow overlap",
+              editorNode.GetOverwriteMode() == ALLOW and editorNode.GetMaskMode() == 0,
+              (editorNode.GetOverwriteMode(), editorNode.GetMaskMode()))
+        if seEditor is not None:
+            check("  and the Segment Editor module's node too",
+                  seEditor.mrmlSegmentEditorNode().GetOverwriteMode() == ALLOW,
+                  seEditor.mrmlSegmentEditorNode().GetOverwriteMode())
+
+        # D52: on a seeded case the 17 open with no seed voxels -- materials always,
+        # branches until their first selection.
+        segIn = module._segmentIdIn
+        nSeed = int(seed.sum())
+        got = _countsOf(slicer, logic.segmentationNode, logic.volumeNode,
+                        labels.EXTRA_NAMES, segIn)
+        check("D52: on a seeded case the materials start with 0 voxels",
+              {n: got[n] for n in labels.MATERIALS} == {n: 0 for n in labels.MATERIALS}, got)
+        check("  and so do the branches, before their first selection",
+              got == {n: 0 for n in labels.EXTRA_NAMES}, got)
+        # D52: binding shows the class the editor selected, and only that one.
+        display = logic.segmentationNode.GetDisplayNode()
+        selected = editorNode.GetSelectedSegmentID()
+        shown = [n for n in labels.ALL_NAMES
+                 if display.GetSegmentVisibility(logic.segmentIdFor(n))]
+        if selected:
+            check("D52: the class the editor selected on opening is shown, the others "
+                  "stay hidden", shown == [n for n in labels.ALL_NAMES
+                                           if logic.segmentIdFor(n) == selected],
+                  (selected, shown))
+        else:
+            check("D52: with nothing selected on opening, every class stays hidden",
+                  shown == [], shown)
+        # D52: selecting a branch in the panel's editor, as a click in the segment
+        # list does: it becomes the seed -- that class only -- and is shown.
+        node = logic.segmentationNode
+        editorNode.SetSelectedSegmentID(logic.segmentIdFor("OM1"))
+        slicer.app.processEvents()
+        got = _countsOf(slicer, node, logic.volumeNode, labels.EXTRA_NAMES, segIn)
+        check("D52: selecting a branch in the panel fills exactly that class from the seed",
+              got == {n: nSeed if n == "OM1" else 0 for n in labels.EXTRA_NAMES}, got)
+        check("  and shows it",
+              bool(display.GetSegmentVisibility(logic.segmentIdFor("OM1"))))
+        for name in [n for n in labels.EXTRA_NAMES if n not in labels.MATERIALS]:
+            editorNode.SetSelectedSegmentID(logic.segmentIdFor(name))
+        editorNode.SetSelectedSegmentID(logic.segmentIdFor("LM"))
+        slicer.app.processEvents()
+        got = _countsOf(slicer, node, logic.volumeNode, labels.EXTRA_NAMES, segIn)
+        check("  each branch selected once is the seed; the materials stay empty",
+              got == {n: 0 if n in labels.MATERIALS else nSeed for n in labels.EXTRA_NAMES},
+              got)
+        _selectHiddenAndPaint(slicer, np, vtk, layoutManager, logic, editor, editorNode,
+                              PLAQUE, dialogs, "own case")
+
+        results = _materialInsideArtery(slicer, np, vtk, qt, layoutManager, widget,
+                                        logic, editor, editorNode, PLAQUE, ALLOW, "own case")
+
+        # The Segment Editor module on the same case: Threshold over the tree.
+        if seEditor is not None:
+            node, volume = logic.segmentationNode, logic.volumeNode
+            _resetClasses(slicer, np, logic, PLAQUE)
+            seEditor.setSegmentationNode(node)
+            seEditor.setSourceVolumeNode(volume)
+            seEditor.mrmlSegmentEditorNode().SetSelectedSegmentID(logic.segmentIdFor(PLAQUE))
+            seEditor.setActiveEffectByName("Threshold")
+            effect = seEditor.activeEffect()
+            effect.setParameter("MinimumThreshold", "300")
+            effect.setParameter("MaximumThreshold", "500")
+            effect.self().onApply()
+            seEditor.setActiveEffectByName("")
+            lad, plaque = _voxels(slicer, logic, "LAD"), _voxels(slicer, logic, PLAQUE)
+            check("  Threshold in Slicer's Segment Editor module keeps the LAD whole",
+                  int(lad.sum()) == TUBE_VOXELS and (plaque & lad).sum() == TUBE_VOXELS,
+                  (int(lad.sum()), int((plaque & lad).sum())))
+            seEditor.setSegmentationNode(None)
+
+        # A deliberate choice in the Masking panel is the annotator's until the next case.
+        editorNode.SetOverwriteMode(E.OverwriteVisibleSegments)
+        widget.onToggleExtended(False)
+        widget.onToggleExtended(True)
+        editor.setActiveEffectByName("Paint")
+        editor.setActiveEffectByName("")
+        check("a mode chosen in the Masking panel is kept (extended toggle, an effect)",
+              editorNode.GetOverwriteMode() == E.OverwriteVisibleSegments,
+              editorNode.GetOverwriteMode())
+        widget._bindEditor(logic.segmentationNode, logic.volumeNode)
+        check("  until the next case or submission is bound",
+              editorNode.GetOverwriteMode() == ALLOW, editorNode.GetOverwriteMode())
+
+        # Export: plaque painted inside the LAD is two overlapping channels.
+        _resetClasses(slicer, np, logic, PLAQUE)
+        _paintPlaque(slicer, np, vtk, layoutManager, logic, editor, editorNode, PLAQUE)
+        path = os.path.join(tmp, "overlap.seg.nrrd")
+        logic.exportSubmission(path)
+        data = labelfile.read_class_stack(path)
+        channels = dict(zip(data["names"], data["masks"]))
+        lad, plaque = channels["LAD"] != 0, channels[PLAQUE] != 0
+        check("the export has the LAD whole and the plaque inside it, overlapping",
+              int(lad.sum()) == TUBE_VOXELS and plaque.any()
+              and (plaque & lad).sum() == plaque.sum(),
+              (int(lad.sum()), int(plaque.sum()), int((plaque & lad).sum())))
+        volumePath = os.path.join(tmp, "overlap-ct.nrrd")
+        slicer.util.saveNode(logic.volumeNode, volumePath)
+
+        # D52: submitted as plaque -- it started empty, so it is no seed copy to
+        # blank (D51 d) -- in its own channel, overlapping the LAD's.
+        painted = int(plaque.sum())
+        logic.client = _RecordingClient()
+        logic.submit()
+        sent = labelfile.read_class_stack(logic.client.kept[0]) if logic.client.kept else None
+        sentChannels = dict(zip(sent["names"], sent["masks"])) if sent else {}
+        sentLad = sentChannels.get("LAD", np.zeros(1)) != 0
+        sentPlaque = sentChannels.get(PLAQUE, np.zeros(1)) != 0
+        check("D52: plaque painted inside the LAD on a seeded case is submitted as "
+              "plaque, overlapping the LAD",
+              sent is not None and int(sentPlaque.sum()) == painted > 0
+              and int((sentPlaque & sentLad).sum()) == painted
+              and int(sentLad.sum()) == TUBE_VOXELS
+              and PLAQUE not in logic.seedCopiesBlanked
+              and logic.client.calls[-1][1].get(PLAQUE) == painted,
+              (painted, logic.client.calls[-1:] if logic.client.calls else None,
+               logic.seedCopiesBlanked))
+
+        # A reviewer editing that submission: the scene is cleared and reloaded.
+        logic.assignment = None
+
+        class ReviewClient:
+            loggedIn = False
+
+            def downloadReviewFile(self, submissionId, kind, out):
+                shutil.copy(volumePath if kind == "volume" else path, out)
+
+        logic.client = ReviewClient()
+        entry = {"submissionId": "s-overlap", "caseId": "c-overlap", "caseName": "overlap",
+                 "volumeName": "overlap-ct.nrrd", "submissionName": "overlap.seg.nrrd",
+                 "extended": True, "annotator": {"login": "selftest"}}
+        widget._selectedSubmission = lambda: entry
+        widget.onRefreshNotes = lambda *a, **k: None
+        if seEditor is not None:
+            seEditor.mrmlSegmentEditorNode().SetOverwriteMode(E.OverwriteAllSegments)
+        widget.onOpenReview()
+        editorNode = widget.editorNode
+        check("a reviewer's submission opens with the panel at Allow overlap, after the clear",
+              logic.segmentationNode is not None and editorNode.GetScene() is not None
+              and editorNode.GetOverwriteMode() == ALLOW, editorNode.GetOverwriteMode())
+        if seEditor is not None:
+            node = slicer.mrmlScene.GetSingletonNode("SegmentEditor", "vtkMRMLSegmentEditorNode")
+            check("  and the Segment Editor module's node too",
+                  node is not None and node.GetOverwriteMode() == ALLOW,
+                  None if node is None else node.GetOverwriteMode())
+        _selectHiddenAndPaint(slicer, np, vtk, layoutManager, logic, widget.editorWidget,
+                              editorNode, PLAQUE, dialogs, "reviewer")
+        reviewed = _materialInsideArtery(slicer, np, vtk, qt, layoutManager, widget, logic,
+                                         widget.editorWidget, editorNode, PLAQUE, ALLOW,
+                                         "reviewer", effects=("Paint", "Threshold", "Logical copy"))
+        results.update(reviewed)
+
+        # After another scene clear, before anything is bound.
+        slicer.mrmlScene.Clear(False)
+        again = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
+        check("a Segment Editor node made after a scene clear starts at Allow overlap",
+              again.GetOverwriteMode() == ALLOW, again.GetOverwriteMode())
+        try:
+            widget.cleanup()
+        except Exception:
+            pass
+    except Exception:
+        check("the overlap section runs", False, traceback.format_exc())
+    finally:
+        modalTimer.stop()
+        slicer.util.errorDisplay = realError
+        if viewport is not None:
+            viewport.hide()
+
+
+def _voxels(slicer, logic, name):
+    return slicer.util.arrayFromSegmentBinaryLabelmap(
+        logic.segmentationNode, logic.segmentIdFor(name), logic.volumeNode) > 0
+
+
+def _resetClasses(slicer, np, logic, material):
+    """Each vessel class cut to its own tube; the material empty and shown."""
+    for name, (lo, hi) in TUBES.items():
+        keep = np.zeros(SHAPE, np.uint8)
+        keep[5:35, lo:hi, lo:hi] = 1
+        slicer.util.updateSegmentBinaryLabelmapFromArray(
+            keep, logic.segmentationNode, logic.segmentIdFor(name), logic.volumeNode)
+    slicer.util.updateSegmentBinaryLabelmapFromArray(
+        np.zeros(SHAPE, np.uint8), logic.segmentationNode, logic.segmentIdFor(material),
+        logic.volumeNode)
+    # Shown, as an annotator shows it before painting (the editor asks otherwise).
+    logic.segmentationNode.GetDisplayNode().SetSegmentVisibility(
+        logic.segmentIdFor(material), True)
+
+
+def _redView(slicer, np, vtk, layoutManager, volume):
+    """The Red view on the LAD at slice 20, and ``onScreen(i, j)`` for it."""
+    layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUpRedSliceView)
+    slicer.app.processEvents()
+    red = layoutManager.sliceWidget("Red")
+    sliceNode = red.mrmlSliceNode()
+    red.sliceLogic().FitSliceToAll()
+    ijkToRas = vtk.vtkMatrix4x4()
+    volume.GetIJKToRASMatrix(ijkToRas)
+    rasOf = _matrixOf(np, ijkToRas)
+    sliceNode.JumpSliceByCentering(*(rasOf @ [21, 21, 20, 1])[:3])
+    slicer.app.processEvents()
+
+    def onScreen(i, j):
+        xy = np.linalg.inv(_matrixOf(np, sliceNode.GetXYToRAS())) @ (rasOf @ [i, j, 20, 1])
+        return xy[0], xy[1]
+
+    return red.sliceView().interactor(), onScreen, rasOf
+
+
+def _paintPlaque(slicer, np, vtk, layoutManager, logic, editor, editorNode, material):
+    interactor, onScreen, _ = _redView(slicer, np, vtk, layoutManager, logic.volumeNode)
+    editorNode.SetSelectedSegmentID(logic.segmentIdFor(material))
+    editor.setActiveEffectByName("Paint")
+    effect = editor.activeEffect()
+    effect.setCommonParameter("BrushDiameterIsRelative", 0)
+    effect.setCommonParameter("BrushAbsoluteDiameter", 1.2)
+    effect.setCommonParameter("BrushSphere", 0)
+    centre = onScreen(21, 21)
+    _drag(vtk, interactor, [centre, (centre[0] + 1, centre[1])])
+    slicer.app.processEvents()
+    editor.setActiveEffectByName("")
+
+
+def _selectHiddenAndPaint(slicer, np, vtk, layoutManager, logic, editor, editorNode,
+                          material, dialogs, who):
+    """D52: selecting a hidden class shows it, and only it; the first stroke lands.
+
+    As the annotator does it: another class is selected, the material is hidden
+    and empty, then the material is clicked in the segment list (which sets the
+    editor node's selection) and painted at once.
+    """
+    _resetClasses(slicer, np, logic, material)
+    node = logic.segmentationNode
+    display = node.GetDisplayNode()
+    materialId = logic.segmentIdFor(material)
+    editorNode.SetSelectedSegmentID(logic.segmentIdFor("LM"))
+    slicer.app.processEvents()
+    display.SetSegmentVisibility(materialId, False)
+    others = {n: bool(display.GetSegmentVisibility(logic.segmentIdFor(n)))
+              for n in [spec.name for spec in logic.classSpecs()] if n != material}
+    del dialogs[:]
+    editorNode.SetSelectedSegmentID(materialId)
+    slicer.app.processEvents()
+    check("D52 {}: selecting a hidden class shows it".format(who),
+          bool(display.GetSegmentVisibility(materialId)))
+    after = {n: bool(display.GetSegmentVisibility(logic.segmentIdFor(n))) for n in others}
+    check("  and leaves every other class's visibility as it was", after == others,
+          [n for n in others if after[n] != others[n]])
+    _paintPlaque(slicer, np, vtk, layoutManager, logic, editor, editorNode, material)
+    painted = int(_voxels(slicer, logic, material).sum())
+    check("  and the first paint stroke on it lands, with no 'segment is hidden' question",
+          painted > 0 and not dialogs, (painted, list(dialogs)))
+
+
+_OVERLAP_EFFECTS = ("Paint", "Draw", "Scissors", "Threshold", "Draw tube", "Islands",
+                    "Logical copy", "Logical add", "Inverse cut")
+
+
+def _materialInsideArtery(slicer, np, vtk, qt, layoutManager, widget, logic, editor,
+                          editorNode, material, allow, who, effects=_OVERLAP_EFFECTS):
+    """Each effect puts ``material`` inside the trimmed LAD; the LAD keeps every voxel."""
+    volume = logic.volumeNode
+    interactor, onScreen, rasOf = _redView(slicer, np, vtk, layoutManager, volume)
+    square = [onScreen(i, j) for i, j in
+              [(19.6, 19.6), (22.4, 19.6), (22.4, 22.4), (19.6, 22.4)]]
+    seed = np.zeros(SHAPE, np.uint8)
+    for lo, hi in TUBES.values():
+        seed[5:35, lo:hi, lo:hi] = 1
+    node = logic.segmentationNode
+    materialId = logic.segmentIdFor(material)
+
+    def paint():
+        _paintPlaque(slicer, np, vtk, layoutManager, logic, editor, editorNode, material)
+
+    def draw():
+        editor.setActiveEffectByName("Draw")
+        _drag(vtk, interactor, square)
+        interactor.SetKeySym("a")                 # Draw's "apply" key
+        interactor.InvokeEvent(vtk.vtkCommand.KeyPressEvent)
+
+    def scissors():
+        editor.setActiveEffectByName("Scissors")
+        editor.activeEffect().setParameter("Operation", "FillInside")
+        editor.activeEffect().setParameter("Shape", "FreeForm")
+        _drag(vtk, interactor, square)
+
+    def threshold():
+        editor.setActiveEffectByName("Threshold")
+        editor.activeEffect().setParameter("MinimumThreshold", "300")
+        editor.activeEffect().setParameter("MaximumThreshold", "500")
+        editor.activeEffect().self().onApply()
+
+    def drawTube():
+        editor.setActiveEffectByName("Draw tube")
+        tube = editor.activeEffect().self()
+        if tube.segmentMarkupNode is None:
+            tube.createNewMarkupNode()
+        tube.logic.radius = 0.6
+        for k in (8, 15, 22):
+            tube.segmentMarkupNode.AddControlPoint(vtk.vtkVector3d(*(rasOf @ [21, 21, k, 1])[:3]))
+        slicer.app.processEvents()
+        tube.onApply()
+
+    def islands():
+        # A stroke left in two pieces inside the LAD: keep the larger.
+        pieces = np.zeros(SHAPE, np.uint8)
+        pieces[10:20, 20:23, 20:23] = 1
+        pieces[25:27, 20:23, 20:23] = 1
+        slicer.util.updateSegmentBinaryLabelmapFromArray(pieces, node, materialId, volume)
+        editor.setActiveEffectByName("Islands")
+        editor.activeEffect().setParameter("Operation", "KEEP_LARGEST_ISLAND")
+        editor.activeEffect().setParameter("MinimumSize", "1")
+        editor.activeEffect().self().onApply()
+
+    def logical(operation):
+        def apply():
+            editor.setActiveEffectByName("Logical operators")
+            editor.activeEffect().setParameter("Operation", operation)
+            editor.activeEffect().setParameter("ModifierSegmentID", logic.segmentIdFor("LAD"))
+            editor.activeEffect().self().onApply()
+        return apply
+
+    def inverseCut():
+        # The material starts empty (D52): Inverse cut gives it the seed inside the
+        # outline, which is the LAD there.
+        editor.setActiveEffectByName("Inverse cut")
+        _drag(vtk, interactor, square)
+
+    run = {"Paint": paint, "Draw": draw, "Scissors": scissors, "Threshold": threshold,
+           "Draw tube": drawTube, "Islands": islands, "Logical copy": logical("COPY"),
+           "Logical add": logical("UNION"), "Inverse cut": inverseCut}
+    results = {}
+    for name in effects:
+        effectName = {"Logical copy": "Logical operators", "Logical add": "Logical operators",
+                      "Scissors": "Scissors"}.get(name, name)
+        if editor.effectByName(effectName) is None:
+            say("SKIP", who, name, "-- not in this Slicer's editor")
+            continue
+        try:
+            _resetClasses(slicer, np, logic, material)
+            editorNode.SetSelectedSegmentID(materialId)
+            slicer.app.processEvents()
+            run[name]()
+            slicer.app.processEvents()
+            lad, plaque = _voxels(slicer, logic, "LAD"), _voxels(slicer, logic, material)
+            ok = int(lad.sum()) == TUBE_VOXELS and bool((plaque & lad).any())
+            results[name] = ok
+            check("{}: {} puts the plaque inside the LAD and keeps the LAD whole".format(
+                who, name), ok, (int(lad.sum()), int(plaque.sum()), int((plaque & lad).sum()),
+                                 editorNode.GetOverwriteMode()))
+            check("  and leaves the panel at Allow overlap",
+                  editorNode.GetOverwriteMode() == allow, editorNode.GetOverwriteMode())
+        except Exception:
+            results[name] = False
+            check("{}: {} runs".format(who, name), False, traceback.format_exc())
+        finally:
+            editor.setActiveEffectByName("")
+    return results
+
+
+# --------------------------------------------------------------------- D53
+
+
+def _paintAt(slicer, np, vtk, layoutManager, logic, editor, editorNode, name, i, j):
+    """One Paint stroke into class ``name`` at voxel (i, j) of slice 20, in the Red view."""
+    interactor, onScreen, _ = _redView(slicer, np, vtk, layoutManager, logic.volumeNode)
+    editorNode.SetSelectedSegmentID(logic.segmentIdFor(name))
+    slicer.app.processEvents()
+    editor.setActiveEffectByName("Paint")
+    effect = editor.activeEffect()
+    effect.setCommonParameter("BrushDiameterIsRelative", 0)
+    effect.setCommonParameter("BrushAbsoluteDiameter", 1.2)
+    effect.setCommonParameter("BrushSphere", 0)
+    centre = onScreen(i, j)
+    _drag(vtk, interactor, [centre, (centre[0] + 1, centre[1])])
+    slicer.app.processEvents()
+    editor.setActiveEffectByName("")
+
+
+def _inverseCutAround(slicer, np, vtk, layoutManager, logic, editor, editorNode, name):
+    """Inverse cut on class ``name``: an outline around the LAD at slice 20."""
+    interactor, onScreen, _ = _redView(slicer, np, vtk, layoutManager, logic.volumeNode)
+    editorNode.SetSelectedSegmentID(logic.segmentIdFor(name))
+    slicer.app.processEvents()
+    editor.setActiveEffectByName("Inverse cut")
+    _drag(vtk, interactor, [onScreen(i, j) for i, j in
+                            [(19.6, 19.6), (22.4, 19.6), (22.4, 22.4), (19.6, 22.4)]])
+    slicer.app.processEvents()
+    editor.setActiveEffectByName("")
+
+
+def _masksOf(slicer, np, node, volume, segmentIdIn, names):
+    """``{name: 0/1 array on the CT grid}``, None for a class not in ``node``."""
+    out = {}
+    for name in names:
+        segmentId = segmentIdIn(node, name)
+        out[name] = None if not segmentId else (slicer.util.arrayFromSegmentBinaryLabelmap(
+            node, segmentId, volume) > 0).astype(np.uint8)
+    return out
+
+
+def _sameMasks(np, a, b):
+    """The names whose masks differ between ``a`` and ``b`` (presence included)."""
+    return [n for n in a if (a[n] is None) != (b.get(n) is None)
+            or (a[n] is not None and not np.array_equal(a[n], b[n]))]
+
+
+def _tablesHiding(slicer, editor):
+    """``[ids hidden]`` for each segment list in the editor widget that shows the
+    case (an unbound one, with no segmentation, has nothing to filter)."""
+    return [list(t.hideSegments()) for t in
+            slicer.util.findChildren(editor, className="qMRMLSegmentsTableView")
+            if t.segmentationNode() is not None]
+
+
+def run_d53():
+    """D53 (0.25.6): the extended-classes toggle only hides; the export decides 4 or 21."""
+    import numpy as np
+    import qt
+    import vtk
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+
+    from segqueue.protocol import ProjectConfig
+    from segqueue14 import labelfile, labels
+
+    say("--- D53: the extended-classes toggle only hides")
+    segIn = module._segmentIdIn
+    seed = np.zeros(SHAPE, np.uint8)
+    for lo, hi in TUBES.values():
+        seed[5:35, lo:hi, lo:hi] = 1
+    nSeed = int(seed.sum())
+
+    # Every dialog the toggle or submit could raise is recorded (and answered).
+    dialogs = []
+
+    def closeModals():
+        dialog = slicer.app.activeModalWidget()
+        if dialog is not None:
+            dialogs.append(repr(getattr(dialog, "text", ""))[:200])
+            dialog.accept()
+
+    modalTimer = qt.QTimer()
+    modalTimer.setInterval(300)
+    modalTimer.timeout.connect(closeModals)
+    modalTimer.start()
+    patched = {}
+    for name in ("infoDisplay", "warningDisplay", "errorDisplay", "messageBox"):
+        patched[name] = getattr(slicer.util, name)
+        setattr(slicer.util, name,
+                lambda *a, _n=name, **k: dialogs.append((_n, str(a[:1])[:200])))
+    realConfirm = slicer.util.confirmYesNoDisplay
+    layoutManager, viewport = _ensureLayout(slicer, qt)
+    tmp = tempfile.mkdtemp()
+    try:
+        widget = module.SegQueue14Widget()
+        widget.setup()
+        logic = widget.logic
+        logic.project = ProjectConfig(name="selftest", instructions=labels.INSTRUCTIONS,
+                                      segments=labels.segment_specs())
+        logic.extendedClasses = True
+
+        def openCase(assignment, progress=None):
+            fresh, volume = _seededCase(slicer, np, module, labels, tmp, "d53", seed, True)
+            for name in ("volumeNode", "segmentationNode", "seedSegmentId",
+                         "seedFirstSelected", "lastAddedExtended", "_sessionStart",
+                         "cache"):
+                setattr(logic, name, getattr(fresh, name))
+            logic.assignment = assignment
+            slicer.util.setSliceViewerLayers(background=volume, fit=True)
+            logic.setClassesVisible(False)
+
+        logic.openCase = openCase
+        widget._openAssignment(_Assignment(
+            assignment_id="d53", case_name="d53", attempt=1, has_seed=True,
+            has_prelabel=False, reviewer_comment="", deadline=None))
+        editor, editorNode = widget.editorWidget, widget.editorNode
+        node, volume = logic.segmentationNode, logic.volumeNode
+        display = node.GetDisplayNode()
+        check("the panel opens a seeded case with the extended classes on",
+              widget.extendedCheck.checked and all(
+                  logic.segmentIdFor(n) for n in labels.EXTRA_NAMES))
+
+        # The edits: D1 painted (outside the seed), D2 cut with Inverse cut, OM2
+        # trimmed from its seed copy to the LCx, plaque painted inside the LAD, D3
+        # selected and left an untouched seed copy.
+        _paintAt(slicer, np, vtk, layoutManager, logic, editor, editorNode, "D1", 26, 26)
+        _inverseCutAround(slicer, np, vtk, layoutManager, logic, editor, editorNode, "D2")
+        editorNode.SetSelectedSegmentID(logic.segmentIdFor("OM2"))
+        slicer.app.processEvents()
+        om2 = slicer.util.arrayFromSegmentBinaryLabelmap(
+            node, logic.segmentIdFor("OM2"), volume).copy()
+        keep = np.zeros_like(om2)
+        keep[5:35, 30:33, 30:33] = 1
+        slicer.util.updateSegmentBinaryLabelmapFromArray(
+            om2 * keep, node, logic.segmentIdFor("OM2"), volume)
+        _paintAt(slicer, np, vtk, layoutManager, logic, editor, editorNode,
+                 "Calcified plaque", 21, 21)
+        editorNode.SetSelectedSegmentID(logic.segmentIdFor("D3"))
+        slicer.app.processEvents()
+        before = _masksOf(slicer, np, node, volume, segIn, labels.ALL_NAMES)
+        counts = {n: int(before[n].sum()) for n in ("D1", "D2", "OM2", "D3")}
+        check("D1 painted, D2 cut with Inverse cut, OM2 trimmed, D3 an untouched copy",
+              counts["D1"] > nSeed and 0 < counts["D2"] < nSeed
+              and counts["OM2"] == TUBE_VOXELS and counts["D3"] == nSeed
+              and before["Calcified plaque"].any(), counts)
+        display.SetSegmentVisibility(logic.segmentIdFor("S1"), False)   # hidden by its eye
+        eyes = {n: bool(display.GetSegmentVisibility(logic.segmentIdFor(n)))
+                for n in labels.ALL_NAMES}
+        ids = [logic.segmentIdFor(n) for n in labels.ALL_NAMES]
+        editorNode.SetSelectedSegmentID(logic.segmentIdFor("D1"))
+        slicer.app.processEvents()
+        del dialogs[:]
+
+        for cycle in range(1, 4):
+            widget.extendedCheck.setChecked(False)
+            slicer.app.processEvents()
+            off = _masksOf(slicer, np, node, volume, segIn, labels.ALL_NAMES)
+            check("toggle off #{}: every voxel unchanged, nothing removed".format(cycle),
+                  not _sameMasks(np, before, off), _sameMasks(np, before, off))
+            hiddenNow = [n for n in labels.EXTRA_NAMES
+                         if display.GetSegmentVisibility(logic.segmentIdFor(n))]
+            check("  the extended classes are hidden, the four as they were",
+                  not hiddenNow and all(
+                      bool(display.GetSegmentVisibility(logic.segmentIdFor(n))) == eyes[n]
+                      for n in labels.NAMES), hiddenNow)
+            extIds = set(logic.extendedSegmentIds())
+            tables = _tablesHiding(slicer, editor)
+            check("  their rows are hidden in the editor's list, and the group rows",
+                  tables and all(set(t) == extIds for t in tables)
+                  and not widget.extendedBox.isVisibleTo(widget.parent), tables)
+            check("  and no extended class is left selected for editing",
+                  editorNode.GetSelectedSegmentID() not in extIds,
+                  editorNode.GetSelectedSegmentID())
+            widget.extendedCheck.setChecked(True)
+            slicer.app.processEvents()
+            on = _masksOf(slicer, np, node, volume, segIn, labels.ALL_NAMES)
+            check("toggle on #{}: every voxel unchanged, nothing added".format(cycle),
+                  not _sameMasks(np, before, on)
+                  and [logic.segmentIdFor(n) for n in labels.ALL_NAMES] == ids,
+                  _sameMasks(np, before, on))
+            now = {n: bool(display.GetSegmentVisibility(logic.segmentIdFor(n)))
+                   for n in labels.ALL_NAMES}
+            check("  every class shown or hidden as it was", now == eyes,
+                  [n for n in now if now[n] != eyes[n]])
+            check("  and the rows are back",
+                  all(not t for t in _tablesHiding(slicer, editor))
+                  and widget.extendedBox.isVisibleTo(widget.parent))
+            # A branch selected again is never re-seeded or emptied (D52).
+            for name in ("D1", "D2", "OM2", "D3"):
+                editorNode.SetSelectedSegmentID(logic.segmentIdFor(name))
+                slicer.app.processEvents()
+            check("  selecting the branches again changes none of them",
+                  not _sameMasks(np, before, _masksOf(slicer, np, node, volume, segIn,
+                                                      labels.ALL_NAMES)))
+        check("no dialog is raised by the toggle", not dialogs, dialogs)
+
+        # A group hidden with its Show tick stays hidden, and its tick unticked.
+        widget.groupChecks[labels.GROUP_LAD].setChecked(False)
+        widget.extendedCheck.setChecked(False)
+        widget.extendedCheck.setChecked(True)
+        slicer.app.processEvents()
+        check("a group hidden by its Show tick stays hidden over a toggle, tick unticked",
+              not widget.groupChecks[labels.GROUP_LAD].checked
+              and not display.GetSegmentVisibility(logic.segmentIdFor("D1")))
+        widget.groupChecks[labels.GROUP_LAD].setChecked(True)
+
+        # Export with the toggle off and work present: all 21, the work in them.
+        widget.extendedCheck.setChecked(False)
+        slicer.app.processEvents()
+        path = os.path.join(tmp, "d53-off.seg.nrrd")
+        logic.exportSubmission(path)
+        stored = labelfile.read_class_stack(path)
+        written = dict(zip(stored["names"], stored["masks"]))
+        check("export with the toggle off and work present: 21 channels",
+              stored["names"] == labels.ALL_NAMES, stored["names"])
+        check("  with the work in them, voxel for voxel, D3 sent empty (D51 d)",
+              all(np.array_equal(written[n] > 0, before[n] > 0)
+                  for n in ("D1", "D2", "OM2", "Calcified plaque", "LAD"))
+              and not written["D3"].any() and logic.seedCopiesBlanked == ["D3"],
+              logic.seedCopiesBlanked)
+
+        # A draft saved with the toggle off resumes with the work, and shows it.
+        check("a draft saves with the toggle off", logic.autosave())
+        draft = logic.cache.manifest("d53").get("workPath")
+        resumed = module.SegQueue14Logic(cacheRoot=os.path.join(tmp, "d53-resume"))
+        resumed.project = logic.project
+        resumed.volumeNode = volume
+        resumed.extendedClasses = False
+        resumed.assignment = _Assignment(assignment_id="d53r")
+        resumed._loadOrCreateSegmentation({"workPath": draft})
+        resumed.seedSegmentId = resumed.segmentIdFor(SEED_NAME)
+        back = _masksOf(slicer, np, resumed.segmentationNode, volume, segIn, labels.ALL_NAMES)
+        check("  and resumes with every class, voxel for voxel",
+              not _sameMasks(np, before, back), _sameMasks(np, before, back))
+        check("  with the extended classes shown for it (they hold work)",
+              resumed.showExtendedIfWorked() and resumed.extendedOn()
+              and not resumed.extendedClasses)
+        path = os.path.join(tmp, "d53-resumed.seg.nrrd")
+        resumed.exportSubmission(path)
+        check("  and exports all 21",
+              labelfile.read_class_stack(path)["names"] == labels.ALL_NAMES)
+        slicer.mrmlScene.RemoveNode(resumed.segmentationNode)
+
+        # Submit through the panel with the toggle off: no dialog but the
+        # confirmation, and all 21 uploaded with the work.
+        logic.client = _RecordingClient()
+        logic.client.loggedIn = True
+        slicer.util.confirmYesNoDisplay = lambda *a, **k: True
+        del dialogs[:]
+        reviewCt = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode", "ct-d53")
+        slicer.util.updateVolumeFromArray(reviewCt, np.where(seed > 0, 400, -100).astype(np.int16))
+        reviewCt.SetSpacing(0.5, 0.5, 0.6)
+        reviewCt.SetOrigin(10, -20, 30)
+        widget.onSubmit()
+        slicer.app.processEvents()
+        check("no dialog is raised by submit", not dialogs, dialogs)
+        uploaded = logic.client.kept[0] if logic.client.kept else None
+        stored = labelfile.read_class_stack(uploaded) if uploaded else {"names": []}
+        check("submit with the toggle off uploads all 21 with the work",
+              stored["names"] == labels.ALL_NAMES and all(
+                  np.array_equal(dict(zip(stored["names"], stored["masks"]))[n] > 0,
+                                 before[n] > 0) for n in ("D1", "D2", "OM2")),
+              stored["names"])
+
+        # A reviewer's panel: the 21-class read opens whole, toggles the same way.
+        if uploaded:
+            widget._claimedSubmission = "s-d53"
+            logic.assignment = None
+            logic.volumeNode = reviewCt
+            logic.segmentationNode = slicer.util.loadSegmentation(uploaded)
+            logic.applyProjectNames()
+            logic.extendedView.reset()
+            logic.extendedClasses = False
+            # As onOpenReview does (D53), and checked first without it: a loaded
+            # read with no reference geometry still reads its classes' content.
+            check("reviewer: an extended class reads as having content on a loaded read",
+                  module._segmentHasContent(logic.segmentationNode, "D1"))
+            logic.segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(reviewCt)
+            logic.showExtendedIfWorked()
+            widget._bindEditor(logic.segmentationNode, reviewCt)
+            widget._updateExtendedBox()
+            widget._applyExtendedView()
+            rnode = logic.segmentationNode
+            review = _masksOf(slicer, np, rnode, reviewCt, segIn, labels.ALL_NAMES)
+            check("reviewer: a read with extended work opens with them on, toggle off "
+                  "for the login", widget.extendedCheck.checked and not logic.extendedClasses)
+            for _ in range(3):
+                widget.extendedCheck.setChecked(False)
+                widget.extendedCheck.setChecked(True)
+                slicer.app.processEvents()
+            again = _masksOf(slicer, np, rnode, reviewCt, segIn, labels.ALL_NAMES)
+            check("reviewer: three toggles change no voxel and raise no dialog",
+                  not _sameMasks(np, review, again) and not dialogs,
+                  (_sameMasks(np, review, again), dialogs))
+            widget.extendedCheck.setChecked(False)
+            logic.client = _RecordingClient()
+            logic.reviseSubmission("s-d53")
+            revised = labelfile.read_class_stack(logic.client.kept[0])
+            check("reviewer: a revision with the toggle off sends all 21 with the work",
+                  revised["names"] == labels.ALL_NAMES and all(
+                      np.array_equal(dict(zip(revised["names"], revised["masks"]))[n] > 0,
+                                     review[n] > 0) for n in ("D1", "D2", "OM2")))
+            widget._endReview()
+            slicer.mrmlScene.RemoveNode(rnode)
+
+        # Only empty classes and untouched seed copies: the four, toggle on or off.
+        for on in (True, False):
+            fresh, freshCt = _seededCase(slicer, np, module, labels, tmp,
+                                         "d53-none-{}".format(on), seed, True)
+            for name in ("D1", "OM2", "PDA"):
+                fresh.seedOnFirstSelection(fresh.segmentIdFor(name))
+            fresh.extendedClasses = on
+            fresh.setExtendedShown(on)
+            path = os.path.join(tmp, "d53-none-{}.seg.nrrd".format(on))
+            fresh.exportSubmission(path)
+            check("only empty classes and untouched copies (toggle {}): 4 channels".format(
+                "on" if on else "off"),
+                labelfile.read_class_stack(path)["names"] == labels.NAMES
+                and fresh.seedCopiesBlanked == [])
+            slicer.mrmlScene.RemoveNode(fresh.segmentationNode)
+
+        # D53 as amended (D47 stands): a Complete tick with no voxels (carried
+        # from a draft or read from before D54), and a case flagged for extended
+        # mode with nothing drawn, are sent as 21.
+        for on in (True, False):
+            fresh, freshCt = _seededCase(slicer, np, module, labels, tmp,
+                                         "d53-tick-{}".format(on), seed, True)
+            for name in ("D1", "OM2"):
+                fresh.seedOnFirstSelection(fresh.segmentIdFor(name))
+            fresh.setCompleteGroups([labels.COMPLETE_GROUPS[0]])
+            fresh.extendedClasses = on
+            fresh.setExtendedShown(on)
+            path = os.path.join(tmp, "d53-tick-{}.seg.nrrd".format(on))
+            fresh.exportSubmission(path)
+            stored = labelfile.read_class_stack(path)
+            ticks = labelfile.complete_groups(labelfile.read_header(path))
+            check("a carried Complete tick with no voxels (toggle {}): 21 channels "
+                  "and the tick".format("on" if on else "off"),
+                  stored["names"] == labels.ALL_NAMES
+                  and ticks == [labels.COMPLETE_GROUPS[0]]
+                  and not any(m.any() for n, m in zip(stored["names"], stored["masks"])
+                              if n in labels.EXTRA_NAMES), (stored["names"], ticks))
+            slicer.mrmlScene.RemoveNode(fresh.segmentationNode)
+        for on in (True, False):
+            fresh, freshCt = _seededCase(slicer, np, module, labels, tmp,
+                                         "d53-flag-{}".format(on), seed, on)
+            fresh.caseExtendedMode = fresh.caseFlaggedExtended = True
+            if not on:                      # the annotator turned the box off
+                fresh.caseExtendedMode = False
+                fresh.setExtendedShown(False)
+            path = os.path.join(tmp, "d53-flag-{}.seg.nrrd".format(on))
+            fresh.exportSubmission(path)
+            stored = labelfile.read_class_stack(path)
+            check("a flagged case with nothing drawn ({}): 21 channels".format(
+                "box on" if on else "box turned off, 17 never added"),
+                stored["names"] == labels.ALL_NAMES, stored["names"])
+            slicer.mrmlScene.RemoveNode(fresh.segmentationNode)
+    finally:
+        modalTimer.stop()
+        for name, function in patched.items():
+            setattr(slicer.util, name, function)
+        slicer.util.confirmYesNoDisplay = realConfirm
+
+
+#: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).
+_ONLY = [name for name in os.environ.get("SEGQUEUE_SELFTEST_ONLY", "").split(",") if name]
+for part in (run, run_extended, run_d47, run_d51, run_compare, run_my_submissions,
+             run_defect_cases, run_overlap, run_d53):
+    if _ONLY and part.__name__ not in _ONLY:
+        continue
     try:
         part()
     except Exception:

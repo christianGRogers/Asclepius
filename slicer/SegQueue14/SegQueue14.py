@@ -30,15 +30,46 @@ What an annotator sees:
 * **Extended classes** (D44, 0.18.0, protocol 18): an optional per-annotator
   toggle, off by default, adds 17 empty classes -- stent, calcified and
   non-calcified plaque, D1-D3, S1-S3, OM1-OM2, SN, conus, RMA, PDA, PLB and the
-  ramus -- grouped under their parent vessel. With it off, a case is the four
-  classes exactly as before; with any extended class in the scene, all 21 are
-  submitted. Turning it off removes only extended classes that are empty.
+  ramus -- grouped under their parent vessel. Turning it off only hides them
+  (D53, 0.25.6): nothing is removed, and on shows them as they were. A read whose
+  extended classes hold no work (empty, or untouched seed copies) is submitted
+  as the four classes exactly as before; one with work in any, as all 21,
+  whatever the toggle shows.
 * **Reopened cases** (#315, 0.19.0, protocol 19): a case the lead reopened for the
   annotator's own revision opens from their submitted read, every class whole
   (D39), instead of the prelabel or the seed. Submitting it unchanged is fine (D38).
 * **Compare reads** (#335, 0.21.0, reviewers): two or more annotators' reads of one
   case loaded together, read-only, each in its own colour, with an agreement map of
   any two (both / A only / B only per class, and the Dice, ``segqueue14.compare``).
+* **Inverse cut** (D51, 0.25.0): a Segment Editor effect of its own, with its own
+  icon beside Scissors in the embedded editor. The annotator outlines a region and
+  the selected class keeps only what is inside it; an empty class takes the vessel
+  seed inside it instead (``SegQueue14Lib/SegmentEditorInverseCutEffect.py``).
+  0.25.1: the outline is converted as Slicer's Scissors converts it (a lightbox
+  outline used to land elsewhere and wipe the class), a cut that would empty the
+  class changes nothing, and the icon is the cursor over the 3D view too.
+  0.25.2: the cut is written through the editor (``modifySelectedSegmentByLabelmap``)
+  so the 3D view keeps showing the classes; adding seeded extended classes keeps
+  them too (``SegQueue14Lib/surfaces.py``).
+* **Seeded extended classes** (D51, 0.25.0): on the annotator's own seeded case,
+  a branch class the panel adds starts as a hidden copy of the seed, as the four
+  do (D26). A reviewer's added classes stay empty. Turning the toggle off removes
+  untouched seed copies too, and an untouched seed copy is submitted as an empty
+  channel. 0.25.4 (D52): stent, calcified and non-calcified plaque always start
+  empty, also on a seeded case; the toggle adds every extended class empty, and a
+  branch becomes its copy of the seed when it is first selected for editing, one
+  class at a time (``seedOnFirstSelection``), not 14 at once.
+* **Selecting a class shows it** (D52, 0.25.4): the class selected for editing in
+  the panel's editor -- clicked in the segment list, or picked by the editor when a
+  case or submission is bound -- is made visible, so Slicer's "segment is hidden"
+  question never takes the first stroke (``SegQueue14Lib/selection.py``). Other
+  classes keep their visibility; a seeded case's classes still start hidden.
+* **Overlap while editing** (D39, D44, D52, 0.25.4): "Modify other segments: Allow
+  overlap" is the default for every Segment Editor node in the scene, Slicer's own
+  Segment Editor module's included, and is set on each case or submission opened,
+  so a stent or plaque painted inside an artery keeps the artery's voxels
+  (``SegQueue14Lib/overlap.py``). A different choice in the Masking panel is kept
+  until the next case opens.
 
 The server owns the protocol, local data is a lease, nothing the client says is
 trusted: those three decisions are the live module's and are kept unchanged.
@@ -117,11 +148,14 @@ from SegQueue14Lib import (
     updater,
 )
 from SegQueue14Lib import SegQueue14Client as SegQueueClient
+from SegQueue14Lib import inversecut, surfaces
+from SegQueue14Lib import extendedview
+from SegQueue14Lib import overlap, selection
 from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.23.0"
+__version__ = "0.25.8"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -214,6 +248,36 @@ def initialServerUrl(settingsValue):
                          settingsValue(_LIVE_SETTING_SERVER, DEFAULT_SERVER_URL))
 
 
+#: The Inverse cut Segment Editor effect (D51), shipped with the module.
+INVERSE_CUT_EFFECT_NAME = "Inverse cut"
+INVERSE_CUT_EFFECT_SOURCE = os.path.join(
+    _MODULE_DIR, "SegQueue14Lib", "SegmentEditorInverseCutEffect.py")
+
+
+def registerInverseCutEffect():
+    """Register the Inverse cut effect with Slicer's Segment Editor (D51), once.
+
+    Called when Slicer finishes starting up and again before the module's panel
+    builds its editor, so the effect is in the factory before any editor widget
+    lists its effects. Returns whether it is registered; never raises -- a Slicer
+    that refuses the effect still gets a working panel, without the one tool.
+    """
+    try:
+        factory = slicer.qSlicerSegmentEditorEffectFactory.instance()
+        if any(effect.name == INVERSE_CUT_EFFECT_NAME
+               for effect in factory.registeredEffects()):
+            return True
+        import qSlicerSegmentationsEditorEffectsPythonQt as effects
+
+        instance = effects.qSlicerSegmentEditorScriptedEffect(None)
+        instance.setPythonSource(INVERSE_CUT_EFFECT_SOURCE.replace("\\", "/"))
+        instance.self().register()
+        return True
+    except Exception:
+        traceback.print_exc()
+        return False
+
+
 class SegQueue14(ScriptedLoadableModule):
     def __init__(self, parent):
         ScriptedLoadableModule.__init__(self, parent)
@@ -228,6 +292,9 @@ class SegQueue14(ScriptedLoadableModule):
         _icon = os.path.join(_RESOURCES, "Icons", "SegQueue14.png")
         if os.path.isfile(_icon):
             self.parent.icon = qt.QIcon(_icon)
+        # D51: Inverse cut joins the Segment Editor's effects once Slicer is up
+        # (the effect factory and the editor's Python base classes exist by then).
+        slicer.app.connect("startupCompleted()", registerInverseCutEffect)
 
 
 # =============================================================================
@@ -258,14 +325,38 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         self.prelabelClasses = 0
         #: How many classes were filled with a copy of the seed on this open (D26).
         self.seedPrefilled = 0
+        #: The branch classes that have had their first selection in this read
+        #: (D52): given their copy of the seed then, or found already drawn. Never
+        #: filled again, so a class emptied on purpose stays empty. Kept in the
+        #: draft's manifest as ``seedFirstSelected``.
+        self.seedFirstSelected = set()
+        #: The extended classes the last ``addExtendedClasses`` created, by name.
+        self.lastAddedExtended = []
+        #: The extended classes the last export wrote as empty channels because
+        #: they were still an untouched copy of the seed (D51 d).
+        self.seedCopiesBlanked = []
         #: The annotator's "Extended classes" toggle (D44): new scenes get the 17
         #: extended classes, empty. Off by default; set from the per-login setting.
         self.extendedClasses = False
         #: The open case is flagged to be read in extended mode (D47 Q6): the
         #: extended classes are on for it, whatever the per-login toggle says.
         self.caseExtendedMode = False
+        #: The open case is flagged for extended mode (D47 Q6), kept apart from
+        #: ``caseExtendedMode`` because the toggle off clears that one (it only
+        #: decides what is shown). A flagged case is always submitted as 21
+        #: classes (D53, amended): see ``submitsExtended``.
+        self.caseFlaggedExtended = False
+        #: The read just opened (a draft, a reopened read, a reviewer's
+        #: submission) has work in its extended classes (D53): they are shown for
+        #: it, whatever the per-login toggle says, until it is turned off.
+        self.extendedWorkOpened = False
+        #: The toggle off hides the extended classes and remembers their eyes; on
+        #: shows them as they were (D53). Nothing is ever removed by it.
+        self.extendedView = extendedview.ExtendedView()
         #: The branch groups ticked complete on the open read (D47 Q3), a subset of
         #: ``labels.COMPLETE_GROUPS``. Saved in the class-stack header on submit.
+        #: D54: never set from the panel; only carried from a draft or a read
+        #: that already had them, so new reads have none.
         self.completeGroups = set()
         #: The reviewer's "Compare reads" scene (#335), or None: see
         #: ``loadComparison``. Read-only: nothing in it is ever uploaded.
@@ -401,15 +492,23 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         self._applyCaseFlags(assignment, manifest)
         self._loadOrCreateSegmentation(manifest)
         self._loadHelpers(assignment)
+        # D53: a draft or reopened read with work in its extended classes opens
+        # with them on (the toggle shows them; whatever is missing is added empty,
+        # and is new to _restoreFirstSelected).
+        if self.showExtendedIfWorked():
+            self.addExtendedClasses()
         # A fresh case starts from the model's prediction; a reopened draft is
         # the annotator's own correction and is left alone.
         self.prelabelClasses = 0
         self.seedPrefilled = 0
+        self._restoreFirstSelected(manifest)
         if not self.resumedDraft and assignment.has_prelabel:
             self.prelabelClasses = self._loadPrelabel(assignment)
         elif not self.resumedDraft and assignment.has_seed:
             # D26: every class starts as the whole seed, for the annotator to cut
-            # down to that class.
+            # down to that class. The extended classes the toggle added stay
+            # empty: a branch gets its copy of the seed when it is first
+            # selected (D52, ``seedOnFirstSelection``); materials never do.
             self.seedPrefilled = self._prefillClassesFromSeed(assignment)
         slicer.util.setSliceViewerLayers(background=self.volumeNode, fit=True)
         self.applyViewPreset()
@@ -448,6 +547,7 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         """D47 for the case being opened: extended mode from the case's flag (Q6),
         and the branch-group ticks the draft or the reopened read had (Q3)."""
         self.caseExtendedMode = bool(getattr(assignment, "extended_mode", False))
+        self.caseFlaggedExtended = self.caseExtendedMode
         self.completeGroups = set(self._savedCompleteGroups(manifest))
         # Into the manifest now: the next autosave replaces the read they came from.
         self.cache.update(assignment.assignment_id,
@@ -595,32 +695,42 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             return 0
 
     def copySegmentIntoEveryClass(self, sourceSegmentId):
-        """Put a full copy of one segment's voxels into every project segment.
+        """Put a full copy of one segment's voxels into every project segment."""
+        if self.project is None:
+            return 0
+        return self.copySegmentIntoClasses(
+            sourceSegmentId,
+            sorted(self.project.segments, key=lambda spec: int(spec.label)))
 
-        Written per class with ``updateSegmentBinaryLabelmapFromArray`` against
-        the CT, which keeps the copies as overlapping segments in separate
-        labelmap layers; trimming one leaves the others whole. (Importing one
-        label volume into several target segments does not: only the first gets
-        the voxels -- checked in Slicer 5.8.) Returns how many classes have voxels.
+    def copySegmentIntoClasses(self, sourceSegmentId, specs):
+        """Put a full copy of one segment's voxels into each class of ``specs``.
+
+        One in-place write per class (``copySegmentInto``, the
+        ``SetBinaryLabelmapToSegment`` write D52 uses for a branch's copy), so
+        each copy's labelmap layer covers the seed's own extent, not the CT's.
+        0.25.5: these four copies used to be written through
+        ``updateSegmentBinaryLabelmapFromArray`` against the CT, which put each in a
+        layer the size of the whole CT -- about 315M voxels at open and 1.5 GB peak
+        on a 512 x 512 x 300 CT -- for the same voxels. The copies stay overlapping
+        segments in separate layers either way: trimming one leaves the others
+        whole. (Importing one label volume into several target segments does not:
+        only the first gets the voxels -- checked in Slicer 5.8.) Returns how many
+        classes have voxels.
         """
         if (not sourceSegmentId or self.segmentationNode is None
                 or self.volumeNode is None or self.project is None):
             return 0
-        mask = slicer.util.arrayFromSegmentBinaryLabelmap(
-            self.segmentationNode, sourceSegmentId, self.volumeNode)
-        if mask is None or not mask.size or not mask.any():
-            return 0
-        mask = (mask > 0).astype("uint8")
         filled = 0
-        for spec in sorted(self.project.segments, key=lambda spec: int(spec.label)):
-            segmentId = self.segmentIdFor(spec.name)
-            if segmentId is None:
-                segmentId = self.segmentationNode.GetSegmentation().AddEmptySegment(
-                    spec.name, spec.name, list(spec.color))
-            slicer.util.updateSegmentBinaryLabelmapFromArray(
-                mask, self.segmentationNode, segmentId, self.volumeNode)
-            if _segmentHasContent(self.segmentationNode, spec.name):
-                filled += 1
+        # An in-place write keeps the other segments' closed surfaces; the guard
+        # stays so a Slicer that drops them still has them rebuilt (0.25.2).
+        with surfaces.keeping_closed_surface(self.segmentationNode):
+            for spec in specs:
+                segmentId = self.segmentIdFor(spec.name)
+                if segmentId is None:
+                    segmentId = self.segmentationNode.GetSegmentation().AddEmptySegment(
+                        spec.name, spec.name, list(spec.color))
+                if self.copySegmentInto(sourceSegmentId, segmentId):
+                    filled += 1
         return filled
 
     # ----------------------------------------------------- extended classes
@@ -640,9 +750,10 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         """Every class the open read has, in label order: the project's four,
         plus all 17 extended ones when the toggle is on or any is in the scene.
 
-        This is what is exported, hidden, checked for overlap and named: an
-        extended read always carries all 21 channels (``labels.ALL_NAMES``), so
-        which classes a read has never depends on which ones were painted.
+        This is what is hidden, checked for overlap and named. The export starts
+        from it and keeps the 17 only when one holds work (D53,
+        ``exportSubmission``): an extended read always carries all 21 channels
+        (``labels.ALL_NAMES``), never a subset of the painted ones.
         """
         if self.project is None:
             return []
@@ -653,47 +764,101 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         return specs
 
     def extendedOn(self):
-        """Whether new scenes get the extended classes: the annotator's toggle, or
-        a case flagged for extended mode (D47 Q6)."""
-        return bool(self.extendedClasses or self.caseExtendedMode)
+        """Whether the extended classes are on for the open read: the annotator's
+        toggle, a case flagged for extended mode (D47 Q6), or a read that opened
+        with work in them (D53)."""
+        return bool(self.extendedClasses or self.caseExtendedMode
+                    or self.extendedWorkOpened)
 
-    def setCompleteGroup(self, group, on):
-        """Tick or untick one branch group as complete (D47 Q3).
+    def extendedWork(self, seed=None):
+        """The extended classes that hold an annotator's work, in label order (D53).
 
-        Kept with the case's draft (the cache manifest), so it survives a restart
-        like the segmentation does. Returns the ticked groups, in panel order.
+        Work is any voxel in an extended class, except a class that is still an
+        untouched copy of the seed (D51 d): empty classes and untouched copies are
+        not work. This alone decides whether a read is submitted with four classes
+        or 21 -- never the toggle, which only shows or hides them.
         """
-        if group not in labels.COMPLETE_GROUPS:
-            raise ValueError("not a branch group: {!r}".format(group))
-        if on:
-            self.completeGroups.add(group)
-        else:
-            self.completeGroups.discard(group)
-        ticked = labels.clean_complete_groups(self.completeGroups)
-        if self.assignment is not None:
-            self.cache.update(self.assignment.assignment_id, completeGroups=ticked)
-        return ticked
+        node = self.segmentationNode
+        if node is None:
+            return []
+        if seed is None:
+            seed = self.seedMask()
+        return [name for name in labels.EXTRA_NAMES
+                if _segmentHasContent(node, name)
+                and not (seed is not None and self.isUntouchedSeedCopy(name, seed))]
+
+    def submitsExtended(self, work):
+        """Whether the read is submitted with all 21 classes (D53, amended so
+        D47 stands): when an extended class holds work (``work``), when a branch
+        group is ticked complete (D47 Q3: a ticked group with no branches is
+        information), or when the case is flagged for extended mode (D47 Q6),
+        whatever was drawn. Otherwise the four, exactly as before. Never the
+        toggle."""
+        return bool(work or labels.clean_complete_groups(self.completeGroups)
+                    or self.caseFlaggedExtended)
+
+    def showExtendedIfWorked(self):
+        """At open (D53): a read with work in its extended classes has them on for
+        it, so nobody opens their own work hidden. Not saved to the login's toggle.
+        Returns whether it turned them on."""
+        if self.extendedOn() or not self.hasExtendedSegments():
+            return False
+        if not (self.extendedWork() or labels.clean_complete_groups(self.completeGroups)):
+            return False
+        self.extendedWorkOpened = True
+        return True
+
+    def extendedSegmentIds(self):
+        """Segment ids of the extended classes in the open segmentation."""
+        node = self.segmentationNode
+        if node is None:
+            return []
+        return [s for s in (_segmentIdIn(node, n) for n in labels.EXTRA_NAMES) if s]
+
+    def setExtendedShown(self, shown):
+        """Show or hide the extended classes, and nothing else (D53).
+
+        Hiding remembers each class's eye; showing gives it back, so the classes
+        come back exactly as they were. No segment is added, removed, emptied,
+        refilled or re-seeded here. Returns how many segments changed.
+        """
+        node = self.segmentationNode
+        display = node.GetDisplayNode() if node is not None else None
+        if shown:
+            return self.extendedView.show(display, self.extendedSegmentIds())
+        return self.extendedView.hide(display, self.extendedSegmentIds())
 
     def setCompleteGroups(self, groups):
-        """Replace the ticks (a read opened for review or revision). Not saved."""
+        """Replace the ticks (a read opened for review or revision). Not saved.
+
+        D54: the panel no longer shows or sets ticks. Those a read or a draft
+        already has are kept here, out of sight, so a revision or a resubmitted
+        draft carries them through unchanged."""
         self.completeGroups = set(labels.clean_complete_groups(groups or ()))
 
-    def completeGroupsForExport(self):
+    def completeGroupsForExport(self, names=None):
         """What goes in the class-stack header (D47 Q3): the ticked groups for a
         read with the extended classes ([] when none is ticked), ``None`` for a
-        four-class read, which has no branch classes to be complete about."""
-        names = [spec.name for spec in self.classSpecs()]
+        four-class read, which has no branch classes to be complete about.
+        ``names`` are the classes being written (default: ``classSpecs``)."""
+        if names is None:
+            names = [spec.name for spec in self.classSpecs()]
         if not labels.is_extended(names):
             return None
         return labels.clean_complete_groups(self.completeGroups)
 
     def addExtendedClasses(self, segmentationNode=None):
-        """Add whichever of the 17 extended classes are missing, empty (D44).
+        """Add whichever of the 17 extended classes are missing (D44).
 
         Each new segment gets its pinned label value (``labels.ALL_LABEL_VALUES``)
         and colour once, on creation; an existing one is never re-pinned (#270).
-        Returns how many were added.
+        They are added empty, always (D52): no seed voxels are written here, so
+        turning the toggle on is quick. On the annotator's own seeded case a
+        branch gets its copy of the seed when it is first selected
+        (``seedOnFirstSelection``); the materials stay empty. Returns how many
+        were added; ``lastAddedExtended`` names them.
         """
+        self.lastAddedExtended = []
         node = segmentationNode or self.segmentationNode
         if node is None:
             return 0
@@ -708,31 +873,142 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
                 segment.SetLabelValue(int(spec.label))
             except AttributeError:  # pragma: no cover - old Slicer
                 pass
+            self.lastAddedExtended.append(spec.name)
             added += 1
         self.orderSegments(node)
         return added
 
-    def removeEmptyExtendedClasses(self, segmentationNode=None):
-        """Remove the extended classes that hold nothing. Returns ``(removed, kept)``.
+    def seedOnFirstSelection(self, segmentId):
+        """Give a branch class its copy of the seed on its first selection (D52).
 
-        An extended class with voxels is kept, whatever the toggle says: turning
-        the classes off must never throw away work.
+        D51 starts each branch class as a copy of the seed, as D26 does for the
+        four; D52 makes the copy when the class is first selected for editing,
+        one class at a time, instead of 14 at once when the toggle is turned on
+        (which lagged: 14 full copies, each in a labelmap layer of its own, and
+        every 3D surface rebuilt).
+
+        Only a branch (``labels.MATERIALS`` -- stent and plaque -- always start
+        empty), only on the annotator's own case (a reviewer's never, D51 b),
+        only with the seed in the scene, and only the *first* time in this read:
+        the class is then recorded in ``seedFirstSelected``, filled or not, so a
+        class that already has voxels is left as drawn, and one emptied on
+        purpose afterwards is never refilled. The record is kept in the draft.
+        Returns whether the class was filled; never raises -- a class left
+        empty is a worse start, not a blocked one.
         """
-        node = segmentationNode or self.segmentationNode
-        if node is None:
-            return [], []
-        removed, kept = [], []
-        segmentation = node.GetSegmentation()
-        for name in labels.EXTRA_NAMES:
-            segmentId = _segmentIdIn(node, name)
+        if (self.assignment is None or self.segmentationNode is None
+                or not segmentId):
+            return False
+        segment = self.segmentationNode.GetSegmentation().GetSegment(segmentId)
+        name = segment.GetName() if segment is not None else None
+        if name not in labels.PARENT or name in self.seedFirstSelected:
+            return False
+        self.seedFirstSelected.add(name)
+        self._saveFirstSelected()
+        if _segmentHasContent(self.segmentationNode, name):
+            return False
+        seedId = self._seedIdInScene()
+        if not seedId:
+            return False
+        try:
+            return self.copySegmentInto(seedId, segmentId)
+        except Exception:
+            return False
+
+    def copySegmentInto(self, sourceSegmentId, segmentId):
+        """Copy one segment's voxels into one other segment, in place (D52).
+
+        Through ``SetBinaryLabelmapToSegment``, the segment-level write the
+        Segment Editor's effects use, from the source's own labelmap: no array
+        round trip over the CT, the other segments untouched, and only this
+        segment's 3D surface built, and only if the segmentation shows surfaces
+        (``copySegmentIntoClasses`` re-imports through ``slicer.util``, which
+        drops every segment's surface; in Slicer 5.8.1 and 5.12.4 alike).
+        Returns whether the segment has voxels afterwards.
+        """
+        node = self.segmentationNode
+        if node is None or not sourceSegmentId or not segmentId:
+            return False
+        module = slicer.vtkSlicerSegmentationsModuleLogic
+        source = slicer.vtkOrientedImageData()
+        if not module.GetSegmentBinaryLabelmapRepresentation(node, sourceSegmentId, source):
+            return False
+        module.SetBinaryLabelmapToSegment(source, node, segmentId, module.MODE_REPLACE)
+        name = node.GetSegmentation().GetSegment(segmentId).GetName()
+        return _segmentHasContent(node, name)
+
+    def _saveFirstSelected(self):
+        if self.assignment is not None:
+            self.cache.update(self.assignment.assignment_id,
+                              seedFirstSelected=sorted(self.seedFirstSelected))
+
+    def _restoreFirstSelected(self, manifest):
+        """``seedFirstSelected`` for the read being opened (D52).
+
+        A fresh case starts with none. A draft has its own. A draft saved before
+        0.25.4 -- or a submitted read reopened for revision -- has no record: every
+        extended class already in it counts as selected, so what the annotator
+        left empty there is not refilled.
+        """
+        saved = (manifest or {}).get("seedFirstSelected")
+        if saved is not None:
+            self.seedFirstSelected = {n for n in saved if n in labels.PARENT}
+        elif self.resumedDraft and self.segmentationNode is not None:
+            # Not those the toggle added to it just now, at open: they are new.
+            new = set(self.lastAddedExtended)
+            self.seedFirstSelected = {
+                n for n in labels.PARENT
+                if n not in new and _segmentIdIn(self.segmentationNode, n)}
+        else:
+            self.seedFirstSelected = set()
+        self._saveFirstSelected()
+
+    def _seedIdInScene(self):
+        """The vessel seed's segment id, if it is in the open segmentation."""
+        if not self.seedSegmentId or self.segmentationNode is None:
+            return None
+        if self.segmentationNode.GetSegmentation().GetSegment(self.seedSegmentId) is None:
+            return None
+        return self.seedSegmentId
+
+    def seedMask(self):
+        """The seed as a 0/1 array on the CT grid, or None (no seed, or empty)."""
+        seedId = self._seedIdInScene()
+        if not seedId or self.volumeNode is None:
+            return None
+        shape = slicer.util.arrayFromVolume(self.volumeNode).shape
+        mask = self._segmentMask(seedId, shape, "the vessel seed")
+        return mask if mask.any() else None
+
+    def isUntouchedSeedCopy(self, name, seed=None, mask=None):
+        """Whether class ``name`` is still exactly the seed, voxel for voxel (D51).
+
+        The one test behind D51 d (it is submitted as an empty channel) and D53
+        (it is not work, so it alone never makes a read extended). Exact, on the CT grid
+        (``inversecut.is_untouched_copy``); ``seed`` and ``mask`` are passed in
+        when the caller already has them. Without ``mask``, a class whose stored
+        voxel count differs from the seed's is answered without reading it whole.
+        """
+        import numpy as np
+
+        if seed is None:
+            seed = self.seedMask()
+        if seed is None:
+            return False
+        if mask is None:
+            segmentId = self.segmentIdFor(name)
             if not segmentId:
-                continue
-            if _segmentHasContent(node, name):
-                kept.append(name)
-            else:
-                segmentation.RemoveSegment(segmentId)
-                removed.append(name)
-        return removed, kept
+                return False
+            try:
+                stored = slicer.util.arrayFromSegmentBinaryLabelmap(
+                    self.segmentationNode, segmentId)
+            except Exception:
+                stored = None
+            if stored is not None and int(np.count_nonzero(stored)) != int(
+                    np.count_nonzero(seed)):
+                return False
+            mask = self._classMask(name, seed.shape)
+        return inversecut.is_untouched_copy(mask, seed)
 
     def orderSegments(self, segmentationNode=None):
         """Put the classes in panel order: each vessel followed by its branches,
@@ -1256,9 +1532,12 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             except AttributeError:  # pragma: no cover - old Slicer
                 pass
 
-        # D44: the 17 extended classes, empty, when the annotator has turned them
-        # on. A draft that already has them keeps them as they are (never
-        # re-pinned), toggle or not; one from 0.17.x gets them added, empty.
+        # D44: the 17 extended classes when the annotator has turned them on. A
+        # draft that already has them keeps them as they are (never re-pinned),
+        # toggle or not; one from 0.17.x gets them added, empty. They are added
+        # empty here: the seed is not in the scene yet, and openCase fills the
+        # ones added now from it on a fresh seeded case (D51).
+        self.lastAddedExtended = []
         if self.extendedOn():
             self.addExtendedClasses()
         else:
@@ -1278,7 +1557,11 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         self.assignment = None
         self._sessionStart = None
         self.caseExtendedMode = False
+        self.caseFlaggedExtended = False
+        self.extendedWorkOpened = False
+        self.extendedView.reset()
         self.completeGroups = set()
+        self.seedFirstSelected = set()
 
     # ---------------------------------------------------------------- time
 
@@ -1346,6 +1629,14 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             return []
         return self.client.caseNotes(self.assignment.case_id, limit=limit)
 
+    def caseNotesFor(self, caseId, limit=None):
+        """The thread on any case by id: the one a reviewer has open for review,
+        who holds no assignment of their own. Read-only; posting stays with
+        ``addCaseNote``, which needs an assignment."""
+        if not caseId or not self.loggedIn:
+            return []
+        return self.client.caseNotes(caseId, limit=limit)
+
     def addCaseNote(self, text):
         if self.assignment is None:
             raise SegQueueError("There is no case open to add a note to.")
@@ -1381,10 +1672,22 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         drawn them; only the project's own classes are read, by name -- which
         excludes the helpers structurally, not by convention.
 
-        **Four classes or 21** (D44): ``classSpecs``. With no extended class in the
-        scene the file is the four, exactly as 0.17.x writes it; with any, all 21
-        in label order, the empty ones as empty channels, and the branch groups
-        ticked complete in the header (D47 Q3, ``completeGroupsForExport``).
+        **Four classes or 21** (D53, amending D44; ``submitsExtended``): decided
+        here, never by the toggle. All 21 in label order -- the empty ones as
+        empty channels, the branch groups ticked complete in the header (D47 Q3,
+        ``completeGroupsForExport``) -- when an extended class holds an
+        annotator's work, when any group is ticked complete, or when the case is
+        flagged for extended mode (D47 Q6), toggle on or off. Otherwise the file
+        is the four, exactly as 0.17.x writes it.
+
+        **An untouched seed copy is not a read** (D51 d): an extended class still
+        exactly the seed (``isUntouchedSeedCopy``) is written as an empty channel,
+        and named in ``seedCopiesBlanked``, and is not work (D53): a read whose
+        extended classes are all empty or untouched copies is sent as the four.
+        Only branches start as seed copies (D52); the test stays on every
+        extended class, so a material left as the seed by a 0.25.0-0.25.3 draft
+        is never submitted as the whole tree. The four classes are written as
+        they are, seed copies or not (D26, D38).
 
         Returns ``(voxelCounts, sourceGeometry, segmentationGeometry)``; the
         counts are per class, each counted whole, from the masks written.
@@ -1394,11 +1697,32 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         if self.volumeNode is None or self.project is None:
             raise RuntimeError("There is no case open to export.")
         shape = slicer.util.arrayFromVolume(self.volumeNode).shape
-        # The four, or all 21 once any extended class is in the scene (D44).
+        # Every class the scene has; then the four alone unless an extended class
+        # holds work (D53). The toggle does not enter into it.
         specs = self.classSpecs()
-        masks = []
+        extra = set(labels.EXTRA_NAMES)
+        if self.caseFlaggedExtended or labels.clean_complete_groups(self.completeGroups):
+            # Sent as 21 whatever is in the scene (a flagged case or a tick):
+            # classes not in it go as empty channels.
+            have = {spec.name for spec in specs}
+            specs = specs + [spec for spec in self.extraSpecs() if spec.name not in have]
+        seed = self.seedMask() if any(s.name in extra for s in specs) else None
+        masks, blanked, work = [], [], False
         for spec in specs:
-            masks.append(self._classMask(spec.name, shape))
+            mask = self._classMask(spec.name, shape)
+            if spec.name in extra:
+                if seed is not None and self.isUntouchedSeedCopy(spec.name, seed, mask):
+                    mask = np.zeros(shape, np.uint8)
+                    blanked.append(spec.name)
+                elif mask.any():
+                    work = True
+            masks.append(mask)
+        if not self.submitsExtended(work):
+            kept = [i for i, spec in enumerate(specs) if spec.name not in extra]
+            specs = [specs[i] for i in kept]
+            masks = [masks[i] for i in kept]
+            blanked = []
+        self.seedCopiesBlanked = blanked
 
         matrix = vtk.vtkMatrix4x4()
         self.volumeNode.GetIJKToRASMatrix(matrix)
@@ -1409,7 +1733,7 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
                 path, masks, names, labelfile.ras_to_lps(ijkToRas),
                 colors=[tuple(spec.color) for spec in specs],
                 # D47 Q3: the branch groups ticked complete, for an extended read.
-                complete_groups=self.completeGroupsForExport())
+                complete_groups=self.completeGroupsForExport(names))
         except (OSError, ValueError) as exc:
             raise RuntimeError(
                 "Could not write the segmentation to {}: {}".format(path, exc)) from exc
@@ -1419,9 +1743,12 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
 
     def _classMask(self, name, shape):
         """One class as a 0/1 uint8 array on the CT grid; zeros if it has none."""
+        return self._segmentMask(self.segmentIdFor(name), shape, name)
+
+    def _segmentMask(self, segmentId, shape, name):
+        """One segment as a 0/1 uint8 array on the CT grid; zeros if it has none."""
         import numpy as np
 
-        segmentId = self.segmentIdFor(name)
         mask = None
         if segmentId:
             mask = slicer.util.arrayFromSegmentBinaryLabelmap(
@@ -1821,7 +2148,26 @@ def _segmentHasContent(segmentationNode, name):
     try:
         array = slicer.util.arrayFromSegmentBinaryLabelmap(segmentationNode, segmentId)
     except Exception:
-        return False
+        # A segmentation loaded from a file (a reviewer's submission) has no
+        # reference geometry, and slicer.util refuses to read it without one.
+        # This used to answer "empty" there, and the toggle off then removed
+        # every extended class of the read, the annotator's work included (D53).
+        # Read the stored labelmap instead; if even that fails, say "has content":
+        # a class must never be taken for empty because it could not be read.
+        try:
+            from vtk.util import numpy_support
+
+            image = slicer.vtkOrientedImageData()
+            logic = slicer.vtkSlicerSegmentationsModuleLogic
+            if not logic.GetSegmentBinaryLabelmapRepresentation(
+                    segmentationNode, segmentId, image):
+                return True
+            scalars = image.GetPointData().GetScalars()
+            if scalars is None or not image.GetNumberOfPoints():
+                return False
+            return bool(numpy_support.vtk_to_numpy(scalars).any())
+        except Exception:
+            return True
     return array is not None and array.size > 0 and bool(array.any())
 
 
@@ -2052,6 +2398,10 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.logic = None
         self.editorWidget = None
         self.editorNode = None
+        #: D52: shows the class selected for editing (``SegQueue14Lib/selection.py``),
+        #: and the ``(node, observer tag)`` that drives it.
+        self._showSelected = selection.ShowSelected(self._onClassSelected)
+        self._selectionObservation = None
         self.autosaveTimer = None
         self.heartbeatTimer = None
         self.clockTimer = None
@@ -2061,6 +2411,12 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._annotators = []
         self._historyRows = []
         self._claimedSubmission = None
+        #: The case of the submission open for review (the row's ``caseId``), so
+        #: "Case notes" can show its thread; "" whenever nothing is open.
+        self._reviewCaseId = ""
+        #: The opened submission's own note from its annotator (``annotatorNote``),
+        #: shown in "Case notes" while it is open for review; "" when none.
+        self._reviewNote = ""
         self._reviewStart = None
         self._slicerLogo = None
         #: The reads in the open comparison (#335), and their panel rows.
@@ -2132,12 +2488,10 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             return
         blocks = []
         for note in notes:
-            when = ""
-            if note.created_at:
-                try:
-                    when = time.strftime("%d %b %H:%M", time.localtime(note.created_at))
-                except (ValueError, OSError):
-                    when = ""
+            # US Eastern, like every absolute time in the panel (0.25.8).
+            when = _easternTime(_epochIso(note.created_at)) if note.created_at else ""
+            if when == "--":
+                when = ""
             colour = "#6a6a6a" if note.system else "#1466D8"
             blocks.append(
                 "<p style='margin:0 0 8px 0'>"
@@ -2159,11 +2513,22 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         reason an annotator cannot get on with the case, so the timer swallows
         everything and only a deliberate press reports.
         """
-        if self.logic is None or self.logic.assignment is None:
+        if self.logic is None:
+            self._renderNotes([])
+            return
+        if self.logic.assignment is not None:
+            fetch = self.logic.caseNotes
+        elif self._claimedSubmission and self._reviewCaseId:
+            # A reviewer holds no assignment: the thread is the reviewed case's.
+            caseId = self._reviewCaseId
+
+            def fetch():
+                return self.logic.caseNotesFor(caseId)
+        else:
             self._renderNotes([])
             return
         try:
-            notes = self.logic.caseNotes()
+            notes = fetch()
         except SegQueueError as exc:
             if not quiet:
                 slicer.util.errorDisplay(str(exc))
@@ -2198,14 +2563,38 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.logic.saveNoteDraft("")
         self.onRefreshNotes()
 
+    def _showAnnotatorNote(self, note):
+        """Show the opened submission's note from its annotator in "Case notes",
+        labelled as theirs; nothing at all when there is none.
+
+        Plain text (the label's format is ``PlainText``): the note is whatever the
+        annotator typed, so it is never read as markup. Hidden again once nothing
+        is under review (``_updateEnabled``).
+        """
+        note = (note or "").strip() if isinstance(note, str) else ""
+        self._reviewNote = note
+        self.annotatorNoteLabel.setText("Annotator's note: " + note if note else "")
+        self.annotatorNoteLabel.setVisible(bool(note) and bool(self._claimedSubmission))
+
     def _clearNotes(self):
         """Empty the thread and the compose box when the case goes away."""
         self.noteInput.setText("")
         self._renderNotes([])
 
     def onNotesTimer(self):
-        if self.logic is not None and self.logic.assignment is not None:
+        if self.logic is None:
+            return
+        if self.logic.assignment is not None or (
+                self._claimedSubmission and self._reviewCaseId):
             self.onRefreshNotes()
+
+    def _endReview(self):
+        """Nothing is open for review any more: forget the submission and its
+        case, and empty the thread unless a case of one's own is showing it."""
+        self._claimedSubmission = None
+        self._reviewCaseId = ""
+        if self.logic is None or self.logic.assignment is None:
+            self._renderNotes([])
 
     def _saveNoteDraft(self):
         """Persist the unposted note. Cheap, and called wherever work is saved."""
@@ -2639,6 +3028,19 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         notesLayout.setContentsMargins(8, 6, 8, 6)
         notesLayout.setSpacing(6)
 
+        # The opened submission's note from its annotator, for the reviewer. A
+        # label of its own, not a block in the thread: the thread is re-rendered
+        # on every refresh, and this is set once, on opening the submission. Plain
+        # text, always: the note is the annotator's free text, never markup.
+        self.annotatorNoteLabel = qt.QLabel()
+        self.annotatorNoteLabel.setTextFormat(qt.Qt.PlainText)
+        self.annotatorNoteLabel.setWordWrap(True)
+        self.annotatorNoteLabel.setTextInteractionFlags(qt.Qt.TextSelectableByMouse)
+        self.annotatorNoteLabel.setToolTip(
+            "What the annotator wrote when they submitted this read.")
+        self.annotatorNoteLabel.setVisible(False)
+        notesLayout.addWidget(self.annotatorNoteLabel)
+
         self.notesBrowser = qt.QTextBrowser()
         self.notesBrowser.setMaximumHeight(150)
         self.notesBrowser.setOpenExternalLinks(True)
@@ -2817,6 +3219,8 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         # what every tutorial and every YouTube video shows.
         self._buildExtendedRow(layout)
 
+        # D51: before the editor is built, so Inverse cut is among its effects.
+        registerInverseCutEffect()
         self.editorWidget = slicer.qMRMLSegmentEditorWidget()
         self.editorWidget.setMRMLScene(slicer.mrmlScene)
         self.editorWidget.setSegmentationNodeSelectorVisible(False)
@@ -2824,18 +3228,26 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             self.editorWidget.setSourceVolumeNodeSelectorVisible(False)
         except AttributeError:  # pragma: no cover - Slicer < 5.2 naming
             self.editorWidget.setMasterVolumeNodeSelectorVisible(False)
+        # 0.25.4 (D39, D44, D52): every Segment Editor node the scene makes from now
+        # on -- this one, Slicer's own Segment Editor module's, one made again
+        # after a scene clear -- starts at "Allow overlap", not Slicer's
+        # "Overwrite all", so a material painted inside an artery keeps both.
+        overlap.allow_overlap_by_default(slicer.mrmlScene, slicer.vtkMRMLSegmentEditorNode)
         self.editorNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
+        overlap.allow_overlap(self.editorNode, slicer.vtkMRMLSegmentEditorNode)
         self.editorWidget.setMRMLSegmentEditorNode(self.editorNode)
+        self._watchSelection(self.editorNode)
         layout.addWidget(self.editorWidget)
 
     def _buildExtendedRow(self, layout):
         """The "Extended classes" toggle (D44), and per-group show/hide once on.
 
         Off by default and remembered per login: an annotator who does not use the
-        extended classes keeps the familiar four. The instructions and each class's
-        hint sit under the toggle, where the classes are. Under them, one
-        "complete" tick-box per branch group (D47 Q3); above the toggle, the
-        extended-mode note on a flagged case (D47 Q6).
+        extended classes keeps the familiar four. Under the toggle, the per-group
+        show/hide (each class's hint in its group's tooltip) and one "complete"
+        tick-box per branch group (D47 Q3); above it, the extended-mode note on a
+        flagged case (D47 Q6). No paragraph of instructions (0.24.0): the panel
+        stays short, and how to use the classes is in the annotator guide.
         """
         self.extendedModeLabel = qt.QLabel(labels.EXTENDED_MODE_NOTE)
         self.extendedModeLabel.setWordWrap(True)
@@ -2843,11 +3255,18 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.extendedModeLabel.setVisible(False)
         layout.addWidget(self.extendedModeLabel)
 
-        self.extendedCheck = qt.QCheckBox("Extended classes (optional)")
+        self.extendedCheck = qt.QCheckBox("Extended classes")
         self.extendedCheck.setToolTip(
-            "Adds 17 optional classes, empty: stent, calcified and non-calcified "
-            "plaque, D1-D3, S1-S3, OM1-OM2, SN, conus, RMA, PDA, PLB and the ramus. "
-            "Leave any of them empty. Turning this off removes only the empty ones.")
+            "Adds 17 optional classes: stent, calcified and non-calcified plaque, "
+            "D1-D3, S1-S3, OM1-OM2, SN, conus, RMA, PDA, PLB and the ramus. The "
+            "stent and plaque classes start empty. On a case with a vessel seed "
+            "a branch becomes a copy of the seed the first time you select it, "
+            "like the four; otherwise it stays empty. A branch left as an "
+            "untouched seed copy is submitted empty. Turning this off only "
+            "hides the classes: nothing is deleted, and turning it on shows them "
+            "as they were. Your read is sent with all 21 classes if any of them "
+            "has your work in it, a Complete box is ticked or the case asks for "
+            "them, whether this is on or off.")
         self.extendedCheck.toggled.connect(self.onToggleExtended)
         layout.addWidget(self.extendedCheck)
 
@@ -2855,10 +3274,6 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         boxLayout = qt.QVBoxLayout(self.extendedBox)
         boxLayout.setContentsMargins(0, 0, 0, 0)
         boxLayout.setSpacing(4)
-        self.extendedHelp = _muted(qt.QLabel(labels.EXTENDED_INSTRUCTIONS))
-        self.extendedHelp.setWordWrap(True)
-        boxLayout.addWidget(self.extendedHelp)
-
         row = qt.QHBoxLayout()
         row.addWidget(_muted(qt.QLabel("Show:")))
         self.groupChecks = {}
@@ -2877,24 +3292,6 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         row.addStretch(1)
         boxLayout.addLayout(row)
 
-        # D47 Q3: "I looked for every branch of this group, so an empty class here
-        # means absent". Unticked by default; nothing is required at submit (D38).
-        row = qt.QHBoxLayout()
-        row.addWidget(_muted(qt.QLabel("Complete:")))
-        self.completeChecks = {}
-        for group in labels.COMPLETE_GROUPS:
-            check = qt.QCheckBox(group)
-            check.setChecked(False)
-            check.setToolTip(
-                "Tick when you have looked for every branch of this group ({}), so "
-                "an empty class here means the branch is absent, not that you did "
-                "not look. Optional.".format(", ".join(labels.group_members(group))))
-            check.toggled.connect(
-                lambda on, group=group: self.onToggleComplete(group, on))
-            row.addWidget(check)
-            self.completeChecks[group] = check
-        row.addStretch(1)
-        boxLayout.addLayout(row)
         self.extendedBox.setVisible(False)
         layout.addWidget(self.extendedBox)
 
@@ -2908,32 +3305,31 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.logic.extendedClasses = on
         self._updateExtendedBox()
 
-    def _updateExtendedBox(self):
-        """Show the group row and instructions when the scene has extended classes;
-        the extended-mode note on a flagged case (D47 Q6); the ticks of the open
-        read (D47 Q3)."""
+    def _updateExtendedBox(self, resetShowTicks=True):
+        """Show the group rows while the extended classes are on (D53: off hides
+        them, and their rows); the extended-mode note on a flagged case (D47 Q6).
+        The "Show" ticks are reset only for a
+        newly opened read, never by the toggle, so they keep matching the classes
+        they hid."""
         flagged = bool(self.logic.caseExtendedMode)
         self.extendedModeLabel.setVisible(flagged)
         self.extendedCheck.blockSignals(True)
         self.extendedCheck.setChecked(bool(self.logic.extendedOn()))
         self.extendedCheck.blockSignals(False)
-        shown = self.logic.extendedOn() or self.logic.hasExtendedSegments()
-        self.extendedBox.setVisible(shown)
-        for check in self.groupChecks.values():
+        self.extendedBox.setVisible(bool(self.logic.extendedOn()))
+        for check in self.groupChecks.values() if resetShowTicks else ():
             check.blockSignals(True)
             check.setChecked(True)
             check.blockSignals(False)
-        for group, check in self.completeChecks.items():
-            check.blockSignals(True)
-            check.setChecked(group in self.logic.completeGroups)
-            check.blockSignals(False)
-
-    def onToggleComplete(self, group, on):
-        """Tick or untick a branch group as complete (D47 Q3), for the open read."""
-        self.logic.setCompleteGroup(group, on)
 
     def onToggleExtended(self, on):
-        """Turn the extended classes on or off, for this login and the open scene.
+        """Show or hide the extended classes, for this login and the open scene.
+
+        D53: off only hides them -- the classes, their rows in the Segment
+        Editor's list and the group rows here. It never removes, empties, refills
+        or re-seeds a segment, and raises nothing. On adds whichever are missing
+        (empty, D52) and shows the rest exactly as they were. What is submitted is
+        decided at export by the work in them (``exportSubmission``), not here.
 
         On a case flagged for extended mode (D47 Q6) turning them off is still
         allowed: it is a request, not a rule (D38).
@@ -2942,19 +3338,64 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.logic.extendedClasses = bool(on)
         if not on:
             self.logic.caseExtendedMode = False
+            self.logic.extendedWorkOpened = False
         if self.logic.segmentationNode is not None and (
                 self.logic.assignment is not None or self._claimedSubmission):
             if on:
+                # Added empty, always (D52): quick. On the annotator's own seeded
+                # case a branch gets its copy of the seed on its first selection
+                # (_onClassSelected); materials and a reviewer's never (D51 b).
+                # An existing class is never touched (addExtendedClasses skips it).
                 self.logic.addExtendedClasses()
+                self.logic.setExtendedShown(True)
             else:
-                _removed, kept = self.logic.removeEmptyExtendedClasses()
-                if kept:
-                    slicer.util.infoDisplay(
-                        "Kept {} because they have voxels in them. Erase a class "
-                        "first if you want it gone; the read is submitted with all "
-                        "21 classes while any of them is in the scene.".format(
-                            ", ".join(kept)))
-        self._updateExtendedBox()
+                self._deselectExtended()
+                self.logic.setExtendedShown(False)
+            self._applyExtendedRows()
+        self._updateExtendedBox(resetShowTicks=False)
+
+    def _deselectExtended(self):
+        """Before the extended classes are hidden: an extended class selected for
+        editing is deselected, so no stroke lands in a class that is not shown."""
+        node = getattr(self, "editorNode", None)
+        if node is None:
+            return
+        try:
+            selected = node.GetSelectedSegmentID()
+        except Exception:
+            return
+        if selected and selected in self.logic.extendedSegmentIds():
+            node.SetSelectedSegmentID("")
+
+    def _applyExtendedRows(self):
+        """Hide the extended classes' rows in the Segment Editor's segment lists
+        while the classes are off (D53), and show them while on. Rows only: the
+        segments and their voxels stay in the scene."""
+        editor = getattr(self, "editorWidget", None)
+        if editor is None:
+            return
+        hidden = ([] if self.logic.extendedOn() or self.logic.segmentationNode is None
+                  else self.logic.extendedSegmentIds())
+        try:
+            tables = slicer.util.findChildren(editor, className="qMRMLSegmentsTableView")
+        except Exception:
+            return
+        for table in tables:
+            try:
+                if table.segmentationNode() is None:
+                    continue        # not bound to a case: nothing to filter
+                table.setHideSegments(hidden)
+            except Exception:  # pragma: no cover - a Slicer without the filter
+                pass
+
+    def _applyExtendedView(self):
+        """For a read just opened (own case, draft, reviewer): with the extended
+        classes off, hide them and their rows (D53); with them on, show the rows.
+        Never changes a voxel."""
+        if not self.logic.extendedOn():
+            self._deselectExtended()
+            self.logic.setExtendedShown(False)
+        self._applyExtendedRows()
 
     def _buildSubmitSection(self):
         box = ctk.ctkCollapsibleButton()
@@ -3105,14 +3546,11 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         footer.addWidget(self.defectButton)
         layout.addLayout(footer)
 
-        layout.addWidget(_caption(
-            "Every submission against the selected case, oldest first. Nothing "
-            "is ever overwritten, so a superseded attempt is still here."))
         self.historyTable = qt.QTableWidget()
         self.historyTable.setColumnCount(5)
         self.historyTable.setHorizontalHeaderLabels(
-            ["When", "Author", "Role", "Attempt", "Dice"])
-        _tidyTable(self.historyTable, [112, 72, 62, 48, 50], 110)
+            ["When (ET)", "Author", "Role", "Attempt", "Dice"])
+        _tidyTable(self.historyTable, [124, 72, 62, 48, 50], 110)
         layout.addWidget(self.historyTable)
 
         openRow = qt.QHBoxLayout()
@@ -3124,21 +3562,6 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.openReviewButton.clicked.connect(self.onOpenReview)
         openRow.addWidget(self.openReviewButton, 1)
 
-        self.openCaseButton = qt.QPushButton("Image only")
-        self.openCaseButton.setToolTip(
-            "Loads the case's own volume and whatever masks ship with it. For a "
-            "case nobody has worked on there is no submission to open, and the "
-            "image is what says whether the scan is usable at all.")
-        self.openCaseButton.clicked.connect(self.onOpenCase)
-        openRow.addWidget(self.openCaseButton)
-
-        self.takeCaseButton = qt.QPushButton("Take && segment")
-        self.takeCaseButton.setToolTip(
-            "Assigns the selected case to you and opens it as an ordinary case, "
-            "so you can segment and submit it yourself. It becomes genuinely "
-            "yours: it shows in your queue and is reviewed like any other.")
-        self.takeCaseButton.clicked.connect(self.onTakeCase)
-        openRow.addWidget(self.takeCaseButton)
         layout.addLayout(openRow)
 
         self.referenceButton = qt.QPushButton("Show ImageCAS-X reference")
@@ -3157,19 +3580,14 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
 
         # -- deciding
         #
-        # Three verdict buttons, a comment box and the assignment controls
-        # used to run down the panel as one column of equally-weighted rows,
-        # which gave no clue that the first three act on the submission that
-        # is open and the last acts on the row that is selected. They are two
-        # groups, so they are drawn as two, each under what it operates on.
+        # Three verdict buttons and the assignment controls used to run down
+        # the panel as one column of equally-weighted rows, which gave no clue
+        # that the first three act on the submission that is open and the last
+        # acts on the row that is selected. They are two groups, so they are
+        # drawn as two, each under what it operates on.
         layout.addWidget(_separator())
         layout.addWidget(_caption(
             "What to do with the submission that is open."))
-
-        self.verdictComment = qt.QLineEdit()
-        self.verdictComment.setPlaceholderText(
-            "optional note for the case thread")
-        layout.addWidget(self.verdictComment)
 
         row = qt.QHBoxLayout()
         self.approveButton = qt.QPushButton("Approve")
@@ -3357,7 +3775,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
 
         # Read-only: nothing is open for review, so nothing can be revised or
         # approved from this scene by accident.
-        self._claimedSubmission = None
+        self._endReview()
         self._fillComparePanel(reads)
         self.reviewStatusLabel.setText(
             "Comparing {} reads of <b>{}</b>, read-only.".format(
@@ -3689,7 +4107,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         for index, entry in enumerate(self._historyRows):
             score = (entry.get("autoScore") or {}).get("mean_dice")
             cells = [
-                _shortTime(entry.get("created")),
+                _easternTime(entry.get("created")),
                 (entry.get("annotator") or {}).get("login", ""),
                 entry.get("authorRole", "annotator"),
                 str(entry.get("attempt", 1)),
@@ -3744,13 +4162,6 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         decided = state in REVIEW_DECIDED_STATES
 
         self.openReviewButton.setEnabled(hasSubmission)
-        # A case with no submission can still be opened and still be handed out.
-        self.openCaseButton.setEnabled(_case is not None)
-        # Taking a case needs a free hand: holding one already is what the
-        # concurrency limit exists to prevent.
-        self.takeCaseButton.setEnabled(
-            _case is not None and self.logic is not None
-            and self.logic.assignment is None)
         self.assignButton.setEnabled(
             _case is not None and self.annotatorCombo.count > 0)
         self.referenceButton.setEnabled(
@@ -3827,19 +4238,29 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             slicer.util.setSliceViewerLayers(background=volumeNode, fit=True)
             self.logic.volumeNode = volumeNode
             self.logic.segmentationNode = segmentationNode
+            # D53: the CT as the read's reference geometry, as an own case has it, so
+            # every per-class read (``_segmentHasContent``) works on a reviewer's
+            # panel too; without one Slicer refuses them.
+            segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)
             # A class stack (0.17.0 on, D39) loads as the four named classes,
             # each whole, overlaps visible. An older labelmap submission comes
             # back as Segment_1, Segment_2 ... in colours Slicer chose; its label
             # values are the protocol's, which is enough to put the names back.
             self.logic.applyProjectNames()
-            # D47: the read's ticks (shown and kept on revise), and the case's
+            # D47: the read's ticks (kept on revise, not shown: D54), and the case's
             # extended-mode flag, from the server's row; the file's header if the
             # server is too old to send them.
             self.logic.setCompleteGroups(self._reviewCompleteGroups(entry, segPath))
             self.logic.caseExtendedMode = bool(entry.get("extendedMode"))
+            self.logic.caseFlaggedExtended = self.logic.caseExtendedMode
             # D44: an extended read loads with all its classes, whatever the toggle
             # says; with the toggle on (or a flagged case), a four-class read gets
-            # the 17, empty.
+            # the 17, empty -- never from the seed, in a reviewer's panel (D51 b).
+            # D53: a read with work in its extended classes shows them, toggle or
+            # not (it was always opened whole, D44); nothing is ever removed.
+            self.logic.extendedView.reset()
+            self.logic.extendedWorkOpened = False
+            self.logic.showExtendedIfWorked()
             if self.logic.extendedOn():
                 self.logic.addExtendedClasses()
             self.logic.applyViewPreset()
@@ -3853,10 +4274,17 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             self.logic.centre3d()
 
         self._claimedSubmission = submissionId
+        self._reviewCaseId = str(entry.get("caseId") or "")
+        self._showAnnotatorNote(entry.get("annotatorNote"))
+        # The case's whole thread, read-only: annotators who press Post leave
+        # their comments there, not in ``annotatorNote``. Quiet: a thread that
+        # cannot be fetched never stops the review.
+        self.onRefreshNotes()
         self._reviewStart = time.time()
         self._updateExtendedBox()
+        self._applyExtendedView()
         self.reviewStatusLabel.setText(
-            "Reviewing <b>{}</b> by {}{} — edit it in the Segment Editor if you "
+            "Reviewing <b>{}</b> by {}{}. Edit it in the Segment Editor if you "
             "want to correct it.".format(
                 _escape(entry.get("caseName", "")),
                 _escape((entry.get("annotator") or {}).get("login", "")),
@@ -3933,186 +4361,6 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         except Exception:
             return []
 
-    def onOpenCase(self):
-        """Load a case's own volume, for one with no submission to open.
-
-        A case nobody has worked on has nothing in the history table, so the
-        submission path has nothing to download. Looking at the image before
-        deciding who should get it is most of why a reviewer opens a case at
-        all, and it is the only way to tell a usable scan from a broken one.
-        """
-        case, _assignment = self._selectedReviewRow()
-        if case is None:
-            slicer.util.errorDisplay("Select a case first.")
-            return
-        if self.logic.assignment is not None:
-            slicer.util.errorDisplay(
-                "You have a case of your own open. Submit it or give it back "
-                "first -- opening a case clears the scene.")
-            return
-
-        directory = self.logic.reviewDir()
-        volumePath = os.path.join(
-            directory, _safeName(case.get("volumeName"), "case.nrrd"))
-
-        with _busy():
-            try:
-                self.logic.client.downloadCaseVolume(case["caseId"], volumePath)
-            except SegQueueError as exc:
-                slicer.util.errorDisplay(str(exc))
-                return
-            volumePath = self.logic.correctSuffix(volumePath)
-
-            self.logic.closeComparison()
-            slicer.mrmlScene.Clear(False)
-            try:
-                volumeNode = slicer.util.loadVolume(volumePath)
-            except Exception:
-                slicer.util.errorDisplay(
-                    "The case downloaded but Slicer could not open it:\n\n"
-                    + traceback.format_exc())
-                return
-
-            self.logic.volumeNode = volumeNode
-            self.logic.segmentationNode = None
-            slicer.util.setSliceViewerLayers(background=volumeNode, fit=True)
-            self.logic.applyViewPreset()
-
-            # The masks that ship with the case, when it has them. They are what
-            # makes the 3D view worth looking at before anyone has segmented
-            # anything -- and whether a case has a usable coronary mask is
-            # exactly what decides how long it will take whoever gets it.
-            self._loadCaseHelpers(case, directory)
-
-            slicer.app.layoutManager().setLayout(
-                slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
-            self.logic.centre3d()
-
-        self._claimedSubmission = None
-        self.reviewStatusLabel.setText(
-            "Viewing <b>{}</b> — no submission on it yet.".format(
-                _escape(case.get("caseName", ""))))
-        self._updateEnabled()
-        self._updateReviewEnabled()
-
-    def onTakeCase(self):
-        """Assign the selected case to yourself and open it as a case.
-
-        A reviewer looking at an unassigned case often wants to *do* it -- a
-        tricky one, a demonstration, or simply the last few nobody picked up.
-
-        Deliberately routed through an ordinary assignment rather than a
-        reviewer-only way to submit. Everything that makes a submission correct
-        hangs off having one: the project's segments created with the right names
-        and label values, the branches started from the coronary mask, the
-        autosave, the elapsed-time record, and the upload the
-        server will accept. A second path to submitting would have to reproduce
-        all of that, and would drift from it.
-
-        So the case becomes genuinely theirs -- it shows in their queue, counts
-        against their quota, and is submitted and reviewed like any other.
-        """
-        case, _assignment = self._selectedReviewRow()
-        if case is None:
-            slicer.util.errorDisplay("Select a case first.")
-            return
-        if self.logic.assignment is not None:
-            slicer.util.errorDisplay(
-                "Finish or give back the case you already have before taking "
-                "another one.")
-            return
-        if case.get("assignments"):
-            # Not a hard refusal: a case can want a second annotator. But taking
-            # one somebody is already working on is much more often a misclick
-            # than a decision, so it is worth one sentence.
-            if not slicer.util.confirmYesNoDisplay(
-                    "{} is already out with {}.\n\nTake it as well?".format(
-                        case.get("caseName", "This case"),
-                        ", ".join(sorted({a.get("annotator", "?")
-                                          for a in case["assignments"]})))):
-                return
-        elif not slicer.util.confirmYesNoDisplay(
-                "Take {} and start segmenting it yourself?".format(
-                    case.get("caseName", "this case"))):
-            return
-
-        with _busy():
-            try:
-                me = self.logic.client.whoami() or {}
-                myId = me.get("_id")
-                if not myId:
-                    slicer.util.errorDisplay("The server did not say who you are.")
-                    return
-                self.logic.client.assignCase(case["caseId"], myId)
-                assignment = next(
-                    (a for a in self.logic.outstanding()
-                     if a.case_id == case["caseId"]), None)
-            except SegQueueError as exc:
-                slicer.util.errorDisplay(str(exc))
-                return
-
-        if assignment is None:
-            slicer.util.errorDisplay(
-                "The case was assigned to you but did not come back in your "
-                "list. Press 'Get next case' to pick it up.")
-            self.onRefreshReview()
-            return
-
-        self.reviewStatusLabel.setText(
-            "Took <b>{}</b> — it is yours now, and submits like any other "
-            "case.".format(_escape(case.get("caseName", ""))))
-        self._openAssignment(assignment)
-        self.onRefreshReview()
-
-    def _loadCaseHelpers(self, case, directory):
-        """Bring in the case's heart mask and its prelabel, if it has them.
-
-        For a reviewer opening a case nobody has submitted: the prelabel is what
-        whoever gets the case will start from, which is most of what decides how
-        long it will take them.
-        """
-        if self.logic.segmentationNode is None:
-            self.logic.segmentationNode = slicer.mrmlScene.AddNewNodeByClass(
-                "vtkMRMLSegmentationNode", "Case masks")
-            self.logic.segmentationNode.CreateDefaultDisplayNodes()
-            self.logic.segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(
-                self.logic.volumeNode)
-
-        self.logic.seedSegmentId = None
-        path = os.path.join(directory, "case_seed.nii.gz")
-        try:
-            got = self.logic.client.downloadCaseAsset(
-                case["caseId"], protocol.ASSET_SEED, path)
-        except SegQueueError:
-            got = None
-        if got:
-            self.logic.seedSegmentId = self.logic._importHelper(
-                path, protocol.SEED_SEGMENT_NAME, SEED_COLOR, SEED_FILL)
-
-        self.logic.regionSegmentId = None
-        path = os.path.join(directory, "case_region.nii.gz")
-        try:
-            got = self.logic.client.downloadCaseAsset(
-                case["caseId"], protocol.ASSET_REGION, path)
-        except SegQueueError:
-            got = None
-        if got:
-            self.logic.regionSegmentId = self.logic._importHelper(
-                path, protocol.REGION_SEGMENT_NAME, REGION_COLOR, REGION_FILL)
-
-        path = os.path.join(directory, "case_prelabel.nii.gz")
-        try:
-            got = self.logic.client.downloadCaseAsset(
-                case["caseId"], protocol.ASSET_PRELABEL, path)
-        except SegQueueError:
-            got = None
-        if got:
-            try:
-                self.logic.importLabelsIntoProject(path)
-            except Exception:
-                pass
-        self.logic.showPrelabelIn3d(True)
-
     def onShowReference(self):
         """Load the ImageCAS-X reference for the open case, for comparison.
 
@@ -4152,17 +4400,17 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             "ImageCAS-X reference loaded as its own segmentation (outlines only).")
 
     def _prelabelText(self, assignment):
-        if not assignment.has_prelabel and assignment.has_seed:
-            if self.logic is not None and self.logic.resumedDraft:
-                return " · your draft"
-            return (" · <i>each class starts as the whole seed (hidden): show one "
-                    "at a time and cut it down</i>")
-        if not assignment.has_prelabel:
-            return " · <i>no prelabel: draw from scratch</i>"
-        filled = self.logic.prelabelClasses if self.logic else 0
+        """A short status after the deadline: a resumed draft, or the prelabel.
+
+        Status only (0.25.8): the instructions that used to follow (how a seeded
+        case's classes start, "draw from scratch") are gone from the header.
+        """
         if self.logic is not None and self.logic.resumedDraft:
-            return " · your draft"
-        return " · prelabel {} ({} classes)".format(
+            return "  |  your draft"
+        if not assignment.has_prelabel:
+            return ""
+        filled = self.logic.prelabelClasses if self.logic else 0
+        return "  |  prelabel {} ({} classes)".format(
             _escape(assignment.prelabel_version or "?"), filled)
 
     def onReviseSubmission(self):
@@ -4183,8 +4431,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         with _busy():
             try:
                 self.logic.reviseSubmission(
-                    self._claimedSubmission,
-                    note=self.verdictComment.text.strip(), seconds=seconds)
+                    self._claimedSubmission, seconds=seconds)
             except (SegQueueError, RuntimeError) as exc:
                 slicer.util.errorDisplay(str(exc))
                 return
@@ -4193,10 +4440,9 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                     "Could not save the revision:\n\n" + traceback.format_exc())
                 return
 
-        self._claimedSubmission = None
+        self._endReview()
         self.reviewStatusLabel.setText(
             "Saved your version and approved the case.")
-        self.verdictComment.setText("")
         self.onRefreshReview()
         self._updateEnabled()
 
@@ -4215,16 +4461,14 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
 
         with _busy():
             try:
-                self.logic.client.returnToPool(
-                    entry["submissionId"], reason=self.verdictComment.text.strip())
+                self.logic.client.returnToPool(entry["submissionId"])
             except SegQueueError as exc:
                 slicer.util.errorDisplay(str(exc))
                 return
 
         if self._claimedSubmission == entry["submissionId"]:
-            self._claimedSubmission = None
+            self._endReview()
         self.reviewStatusLabel.setText("Sent {} back to the pool.".format(case))
-        self.verdictComment.setText("")
         self.onRefreshReview()
         self._updateEnabled()
 
@@ -4238,19 +4482,16 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         with _busy():
             try:
                 self.logic.client.submitVerdict(
-                    entry["submissionId"], verdict,
-                    comment=self.verdictComment.text.strip(),
-                    secondsSpent=seconds)
+                    entry["submissionId"], verdict, secondsSpent=seconds)
             except SegQueueError as exc:
                 slicer.util.errorDisplay(str(exc))
                 return
 
         if self._claimedSubmission == entry["submissionId"]:
-            self._claimedSubmission = None
+            self._endReview()
         self._reviewStart = None
         self.reviewStatusLabel.setText("Approved {}.".format(
             _escape(entry.get("caseName", "the case"))))
-        self.verdictComment.setText("")
         self.onRefreshReview()
         self._updateEnabled()
 
@@ -4289,6 +4530,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._saveNoteDraft()
         if self.logic is not None:
             self.logic.autosave()
+        self._watchSelection(None)
         if self.editorWidget is not None:
             self.editorWidget.setMRMLScene(None)
         if self.editorNode is not None:
@@ -4353,6 +4595,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             self.logic.disconnect()
         self.statusLabel.setText("Not logged in.")
         self.caseLabel.setText("No case open.")
+        self._endReview()
         self._clearNotes()
         self.reworkLabel.setVisible(False)
         self.reviewBox.setVisible(False)
@@ -4432,7 +4675,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                 self.progressBar.setVisible(False)
 
         self.caseLabel.setText(
-            "<b>{}</b> — attempt {}{}{}".format(
+            "<b>{}</b>  |  attempt {}{}{}".format(
                 assignment.case_name, assignment.attempt,
                 _deadlineText(assignment.deadline),
                 self._prelabelText(assignment)))
@@ -4444,7 +4687,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.onRefreshNotes()
         self._bindEditor(self.logic.segmentationNode, self.logic.volumeNode)
         # Taking a case ends any review: the scene is this case now.
-        self._claimedSubmission = None
+        self._endReview()
         self._reviewStart = None
 
         slicer.app.layoutManager().setLayout(
@@ -4454,6 +4697,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.logic.showPrelabelIn3d(True)
         self.logic.centre3d()
         self._updateExtendedBox()
+        self._applyExtendedView()
 
         self.caseBox.collapsed = False
         # Left open on purpose: it is now the whole interface. Every effect, the
@@ -4488,9 +4732,47 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                 and slicer.mrmlScene.GetNodeByID(node.GetID()) is not None):
             return node
         self.editorWidget.setMRMLScene(slicer.mrmlScene)
+        overlap.allow_overlap_by_default(slicer.mrmlScene, slicer.vtkMRMLSegmentEditorNode)
         self.editorNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
+        overlap.allow_overlap(self.editorNode, slicer.vtkMRMLSegmentEditorNode)
         self.editorWidget.setMRMLSegmentEditorNode(self.editorNode)
+        self._watchSelection(self.editorNode)
         return self.editorNode
+
+    def _watchSelection(self, node):
+        """Show the class selected for editing whenever the selection changes (D52),
+        after giving a branch selected for the first time its seed copy.
+
+        Observes ``node`` (the panel's editor node; None stops watching). Classes
+        start hidden (D26, D51), and Slicer's editor asks "the selected segment is
+        hidden, make it visible?" at the first stroke and drops that stroke; a
+        class selected here is shown first, so it never asks. Other classes keep
+        their visibility.
+        """
+        # getattr: Slicer may run setup() from the base __init__, before ours.
+        if getattr(self, "_selectionObservation", None) is not None:
+            old, tag = self._selectionObservation
+            try:
+                old.RemoveObserver(tag)
+            except Exception:
+                pass
+            self._selectionObservation = None
+        self._showSelected = selection.ShowSelected(self._onClassSelected)
+        if node is None:
+            return
+        tag = node.AddObserver(vtk.vtkCommand.ModifiedEvent, self._onEditorNodeModified)
+        self._selectionObservation = (node, tag)
+
+    def _onEditorNodeModified(self, caller=None, event=None):
+        self._showSelected.update(self.editorNode)
+
+    def _onClassSelected(self, segmentationNode, segmentId):
+        """A class was just selected for editing, before it is shown (D52): a
+        branch selected for the first time in the annotator's own read gets its
+        copy of the seed now (``seedOnFirstSelection``)."""
+        logic = getattr(self, "logic", None)
+        if logic is not None and segmentationNode is logic.segmentationNode:
+            logic.seedOnFirstSelection(segmentId)
 
     def _bindEditor(self, segmentationNode, volumeNode):
         if self.editorWidget is None:
@@ -4504,12 +4786,22 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         except AttributeError:  # pragma: no cover - Slicer < 5.2 naming
             self.editorWidget.setMasterVolumeNode(volumeNode)
 
-        if segmentationNode is not None and self.editorNode is not None:
-            # Branches are disjoint anatomy, so painting one must never erase
-            # another. The default overwrites, and an annotator who finds their
-            # LAD half gone after working on the LCx has no way to know why.
-            self.editorNode.SetOverwriteMode(
-                slicer.vtkMRMLSegmentEditorNode.OverwriteNone)
+        if segmentationNode is not None:
+            # "Modify other segments: Allow overlap" (D39, D44): painting one class
+            # never erases another. Slicer's default is "Overwrite all", which took
+            # the LAD's voxels wherever plaque was painted inside it. Set here, once
+            # per case or submission opened -- own case, resumed draft, reopened or
+            # recalled read, a reviewer's submission, after a scene clear -- on this
+            # panel's node and on Slicer's own Segment Editor module's node, which
+            # edits the same case (before 0.25.4 that one was left at "Overwrite all").
+            # Not enforced afterwards: an annotator who picks another mode in the
+            # Masking panel keeps it until the next case opens.
+            overlap.allow_overlap_everywhere(
+                slicer.mrmlScene, slicer.vtkMRMLSegmentEditorNode, [self.editorNode])
+            # D52: the class the editor selected on binding is shown, so the first
+            # stroke on it lands; the other classes stay as the case opened them
+            # (hidden on a seeded case, D26/D51).
+            self._showSelected.update(self.editorNode, force=True)
 
     # -------------------------------------------------------------- actions
 
@@ -4565,7 +4857,12 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
 
         self._clearNotes()
         self.saveStatusLabel.setText("")
-        self.caseLabel.setText("Submitted. Press 'Get next case' when you are ready.")
+        blanked = self.logic.seedCopiesBlanked
+        self.caseLabel.setText(
+            "Submitted.{} Press 'Get next case' when you are ready.".format(
+                " {} branch class{} still an untouched copy of the seed went as "
+                "empty.".format(len(blanked), "" if len(blanked) == 1 else "es")
+                if blanked else ""))
         self.reworkLabel.setVisible(False)
         self._bindEditor(None, None)
         self._updateEnabled()
@@ -4619,7 +4916,12 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             button.setEnabled(hasCase)
         self._updateReleaseButton()
         self.editorBox.setEnabled(hasCase or reviewing)
-        self.notesBox.setEnabled(hasCase)
+        # Enabled while reviewing too, so the annotator's note is readable; the
+        # thread's own compose row still needs a case of one's own.
+        self.notesBox.setEnabled(hasCase or reviewing)
+        self.noteInput.setEnabled(hasCase)
+        self.postNoteButton.setEnabled(hasCase)
+        self.annotatorNoteLabel.setVisible(reviewing and bool(self._reviewNote))
 
     def _updateReleaseButton(self):
         """"Discard changes and close" while the open case is one recalled with
@@ -4839,22 +5141,6 @@ def _tidyTable(table, widths, minimumHeight):
     except AttributeError:  # pragma: no cover - a Qt without these accessors
         pass
     return table
-
-
-def _shortTime(value):
-    """An ISO timestamp as ``2026-09-27 15:04``, or ``--``.
-
-    Local time, seconds dropped. A reviewer comparing two attempts wants to know
-    which came first and roughly when, and a column of full ISO strings with
-    microseconds and an offset makes that harder rather than easier.
-    """
-    if not value:
-        return "--"
-    text = str(value).replace("T", " ")
-    for cut in ("+", "."):
-        if cut in text:
-            text = text.split(cut)[0]
-    return text[:16]
 
 
 def _escape(text):

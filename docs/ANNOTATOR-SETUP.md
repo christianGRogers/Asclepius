@@ -167,8 +167,10 @@ versions cannot show.
    | RCA | Right coronary artery | Yes |
 
    Each one starts as a hidden copy of the yellow outline.
-3. In the Segment Editor, show one vessel at a time (click the eye next to its
-   name) and erase everything that is not that vessel. Add any artery the outline
+3. In the Segment Editor, work on one vessel at a time: click its name to select
+   it, which also shows it (from SegQueue 0.25.4; the other classes stay as they
+   are, and the eye next to each name still hides or shows it). Erase everything
+   that is not that vessel. Add any artery the outline
    missed, remove anything that is not a coronary artery, and keep the outline on
    the bright, contrast-filled part of the vessel.
 4. Side branches belong to the vessel they come off. Diagonals and septals go with
@@ -178,14 +180,29 @@ versions cannot show.
 5. Click **Submit case**. Nothing checks what you drew before it is sent, so look
    over each vessel yourself first.
 
+### Inverse cut
+
+Next to Scissors in the Segment Editor there is an **Inverse cut** tool (yellow
+shape with scissors). Use it to keep a small part instead of erasing everything
+around it. Select a class, click Inverse cut, then hold the left mouse button and
+draw around the part you want. When you let go, the class keeps only what is inside
+your outline, through every slice, like Scissors does. If the class is empty, it
+gets the part of the yellow outline that is inside your shape instead. No other
+class changes. **Ctrl+Z** undoes it.
+
 ### Extended classes (optional)
 
-Above the Segment Editor there is a box called **Extended classes (optional)**. It
+Above the Segment Editor there is a box called **Extended classes**. It
 is off unless you turn it on, and SegQueue remembers your choice for your login.
 If you leave it off, everything above is the whole job.
 
-Turned on, it adds 17 more classes, all empty, listed under the vessel they belong
-to:
+Turned on, it adds 17 more classes, listed under the vessel they belong to. On a
+case with the yellow outline, a branch class becomes a copy of it the first time
+you select it, just like the four vessels start (from SegQueue 0.25.4; before that,
+all of them were copied when the box was turned on, which was slow). If you then
+erase it, it stays erased. Stent, calcified plaque and non-calcified plaque always
+start empty, on every case. On a case without the outline, every extended class
+starts empty:
 
 | Group | Classes |
 |---|---|
@@ -195,23 +212,28 @@ to:
 | RCA branches | SN (sinus node), Conus, RMA (right marginal), PDA, PLB (posterolateral) |
 | Materials | Stent, Calcified plaque, Non-calcified plaque |
 
-- Use only the ones you want. An empty class is fine.
+- Use only the ones you want. An empty class is fine. If you leave a branch class
+  as an untouched copy of the outline, it is sent empty.
 - To use a branch class, move that branch out of whichever vessel it leaves and
   into its class. For example, erase the first diagonal from LAD and paint it into
   D1. SN, PDA and PLB come out of the RCA or the LCx, whichever they come off: in
   a left-dominant heart the PDA and PLB come off the LCx.
 - Trace septals, SN, conus and RMA as far as you can see them, even where the
   vessel seed stops.
-- The **Complete** ticks (LAD branches, LCx branches, RCA branches) mean "I looked
-  for every branch in this group, so an empty class here means it is absent". Tick
-  them only when that is true. They are optional.
 - Some cases open with the box already on and a note asking you to use the
   extended classes. Please do.
-- Paint stent and plaque where you see them. They may overlap the vessel.
+- Paint stent and plaque where you see them, starting from an empty class. They
+  may overlap the vessel. From SegQueue 0.25.4 the editor keeps both: under **Masking**, *Modify other segments*
+  is **Allow overlap** whenever a case opens, also in Slicer's own Segment Editor
+  module. If you change it, it stays changed until the next case.
 - Hover over a group name in the box to see what goes in each class. The
   **Show** ticks hide or show a whole group.
-- Turning the box off removes only the extended classes you left empty. A class
-  you drew in stays.
+- Turning the box off only hides the extended classes. Nothing is deleted, and
+  turning it back on shows them exactly as they were (from SegQueue 0.25.6). You do
+  not need to turn it off before you submit: if any extended class has your work in
+  it, or the case asked for the extended classes,
+  it is sent with all 21 classes, whether the box is on or off. Otherwise (the
+  classes are empty, or untouched copies of the outline) it is sent with the four.
 
 Useful buttons:
 

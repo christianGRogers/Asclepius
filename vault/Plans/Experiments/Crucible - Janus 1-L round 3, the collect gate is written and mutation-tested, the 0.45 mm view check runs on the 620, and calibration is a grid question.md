@@ -1,17 +1,17 @@
 ---
-tags: [plans, experiment, janus-1-l, round-3, gate, commands, calibration, spacing, cpu]
+tags: [plans, experiment, janus-1-l, round-3, gate, commands, calibration, spacing, cpu, D50, identity-check, compile]
 author: Crucible
 track: 1-L
 round: 3
-updated: 2026-11-23
+updated: 2026-11-28
 issue: christianGRogers/Asclepius#302
 code: experiments/Crucible/j1l_r3/
 ---
 
 # Janus 1-L round 3: the collect gate is written and mutation-tested, the 0.45 mm view check runs on the 620, and calibration is a grid question
 
-For [[Candidates/Janus 1-L/Crucible v3|Crucible v3]], answering [[Janus 1-L Round 2]] §5 items 3, 4 and 6 without
-Step T or Job 0. CPU only. No locked-100 number, no sealed or quality-0 label, no image. Nothing ran on Fir, SciNet or
+For [[Candidates/Janus 1-L/Crucible v3|Crucible v3]], answering [[Janus 1-L Round 2]] §5 items 3, 4, 5 and 6. Step T's
+posted results are used (§4); Job 0's are not. CPU only. No locked-100 number, no sealed or quality-0 label, no image. Nothing ran on Fir, SciNet or
 Trillium.
 
 ## 1. The `collect` gate (`gate.py`, `pipeline_check.py`)
@@ -75,9 +75,36 @@ calibrated probabilities. Can a temperature give a mask Rule W could not already
 **What it changes.** No temperature step. If t\* lands at the grid's edge (0.30), extend Rule W's grid on the tuning
 60 (and Rule T's with it). FP rising at every t < 0.50 cannot be calibrated away; t\* = 0.50 stands (R3-A5).
 
-## 4. Limits
+## 4. Step T's results in the plan; `nnUNet_compile`; D50's identity check; the missing volume ratio
+
+**Question.** Step T is done (#302). What do its checks settle, what is still open before `train`, and what does D50
+need on Trillium if Job 0 runs on Fir?
+
+**Result.**
+- **Class-weighted CE: none.** 0 matches of `class-weighted CE` in each of the three logs and no
+  `ce_class_weights.json`. `icx4_trainers.py`'s `_build_loss` logs `ICX4: class-weighted CE from …` whenever it loads
+  the file at a link's start, so the logs are decisive even though the file could have come and gone. The fine-tune is
+  unweighted; the trainer-diff self-test asserts CE weight None and `batch_dice` False (Janus 0's plans, Step T).
+- **`nnUNet_compile` must be read, not assumed.** In the nnU-Net 2.8.1 wheel, `_do_i_compile()` returns True when the
+  variable is unset (l. 303–304), and l. 246 logs `Using torch.compile...` whenever it compiles. So the three logs are
+  the record: one `grep -c` loop (Crucible v3 §1.2, the same check as track 1-F's F-A33). `train` refuses an unset
+  `JANUS0_COMPILE`, as `trillium/janus1f`'s `compile_flag` does.
+- **L0-T** (`l0t_trillium.sh`, `l0t_check.py`): D50's Trillium identity check, ≈ 0.5 GPU-h, only if Job 0 ran on Fir.
+  The scorer's `paired` block has no per-case share, so L0's third clause (≥ 95 % of cases within 0.01) was in no
+  posted block; the checker computes all three clauses and exits 3 on FAIL. Self-test: PASS at 76/80, FAIL at 75/80,
+  each clause alone, determinism mode (clause 3 only), a non-80 file and a missing pair refused.
+- **No Job 0 output holds a volume ratio,** yet L-A23's grid row reads one ("volume ratio ≥ 0.95"). Neither the r9
+  scorer nor `decide.py` writes a volume (searched). `vol60.py` adds it on the tuning 60 only, from Job 0's exports and
+  the 620's labels; self-tested on a phantom (0.75) and refusing an incomplete set.
+- `'%.2f' % chosen_t` raises a TypeError on `select.json`'s string value (checked); `float(...)` fixes it.
+
+**What it changes.** §5 item 5 is closed. Two values remain before `train`: `TSTAR` (Job 0) and `JANUS0_COMPILE` (the
+grep). The grid trigger can only be read once `vol60.py` has run.
+
+## 5. Limits
 
 - The Dice SDs in the operating characteristics are assumed. No paired Δ Dice SD exists outside the locked 100.
 - The view check uses label extent, not image context: it measures how much tree one patch can see, not how much
   aorta or myocardium.
 - `nnUNetv2_ensemble` was emulated from its source, not run (no GPU stack here).
+- L0-T, `vol60.py` and the compile grep are written and self-tested here but have not run on Trillium.

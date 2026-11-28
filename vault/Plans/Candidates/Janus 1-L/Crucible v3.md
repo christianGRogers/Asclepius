@@ -81,7 +81,7 @@ TotalSegmentator twin, no image. Nothing ran on Fir, SciNet or Trillium.
 | Counts icx / aorta / Fir predictions | 160 / 160 / 100 | Nothing. Job 0 and L0 run on the full sets |
 | `SHA256SUMS` | four lines: checkpoint `a0fb75de…a9ca43`, `plans.json` `b7178bbc…93cc2`, `dataset_fingerprint.json` `e41c772f…f37e05`, `lists.json` `7ecc464b…fd56`; `sha256sum -c` OK on Trillium | These four values are the pins `check` compares against (L-A21 #2). `lists.json` matches dev's `experiments/Crucible/j1l_r1/lists.json` |
 | `grep -c "class-weighted CE"` | 0 in each of the three logs (`training_log_2026_10_18_…`, `…_10_19_…`, `…_10_20_…`) | **§5: no class weights in the fine-tune.** Item 5 is closed |
-| `ce_class_weights.json` | absent | As above. The round-2 line that would have copied it is dropped (R3-A6) |
+| `ce_class_weights.json` | absent | As above. The draft line that would have copied it is dropped (R3-A6) |
 | `batch_dice` of Janus 0's `3d_fullres` | `False` | Nothing to set: the fine-tune inherits Janus 0's plans, so `batch_dice` is False by construction. The trainer-diff self-test (L-A21 #6) asserts it, so a plans file from anywhere else is caught |
 | `nnUNet_compile` | **not known**: Fir's `$SCRATCH/icx4/lib/job_body.sh` does not exist | §1.2: settled by one grep of the kept logs, before `train` |
 | Transfer route | a tar (`janus0_out.tar`, `c30cb01e…0b9b2959`) via the lead's machine; Fir has no key for Trillium. The purge-safe copy is `$HOME/janus0-keep` on Fir | The master plan's `rsync` line is replaced by this route (R3-A11). Nothing else |
@@ -331,8 +331,10 @@ The temperature fit L-A23 names is therefore dropped: it would add a rule and a 
 
 **Step T's result:** `class-weighted CE` appears 0 times in each of Janus 0's three training logs, and
 `$SCRATCH/icx4/ce_class_weights.json` does not exist (#302, Step T part 1). `trillium/icx4/lib/icx4_trainers.py`
-l. 29–39 loads the file only if it exists and logs that line when it does, so both checks say the same thing: **Janus 0
-trained with unweighted DiceCE.**
+l. 28–41 (`_build_loss`) loads `$W/ce_class_weights.json` only if it exists when a chain link starts, and then logs
+`ICX4: class-weighted CE from …`. The file could have been added and removed between links, so the absent file alone
+would not settle it; **the logs do**, since every link writes its own log and none has the line. **Janus 0 trained
+with unweighted DiceCE.**
 
 **So the fine-tune uses no class weights,** which is the plan as already written (L-A2: Janus 0's loss). The round-2
 fork ("add the weights, or accept and name a recipe change") does not arise, and no recipe change is named.
@@ -343,7 +345,7 @@ What stays, as guards rather than choices:
 - `check` greps the new runs' first log for `class-weighted CE` and refuses on a match;
 - S, if it runs, uses `nnUNetTrainerICX4` with no weights file present, so it is unweighted too.
 
-The round-2 line that would have copied the file in Step T (old §5.2) is dropped: there is nothing to copy.
+The earlier draft's extra Step T line, which would have copied the file, is dropped: there is nothing to copy.
 
 ## 6. Item 6: #306's commands, final
 
@@ -573,9 +575,25 @@ None. D49 answered round 2's. R3-A3 is a reading of L-A18 for the judge, not a D
    run `vol60.py` (§1.3) and post its block, and post `mde_from_job0.py`'s printout; those are the two outputs still
    missing.
 
+## 10. Every §5 item: settled or not
+
+| # | §5 item | Settled? | Why, in one line |
+|---|---|---|---|
+| 1 | Step T and Job 0 outputs on #302 | **Not settled** | Step T: **settled** (all six checks posted; §1.1). Job 0: not run as briefed; if #302's 7120109683 is the record, its volume ratio and MDE printout are still missing (§1.5) |
+| 2 | The lead's answers to Q-R2-1 to Q-R2-4 | **Settled** | D49, written through (§2) |
+| 3 | S's form | **Rule settled; outcome not** | S is 0.5 mm unless the grid trigger fires and the view check passes. The view check is run and passes (§3.2). The trigger reads Job 0's Dice at t\* and the volume ratio, which no Job 0 output yet holds (`vol60.py` adds it) |
+| 4 | Calibration | **Settled** | A temperature is a re-gridding of Rule W (§4.1); the remedy per Job 0 result is fixed (§4.2); no temperature step |
+| 5 | Class-weighted CE | **Settled** | None in Janus 0's run; none in the fine-tune; guarded by the trainer diff (§5) |
+| 6 | #306's commands | **Settled except two values** | Every interface read and run; `gate.py`, L0-T and `vol60.py` written and self-tested. Open: `TSTAR` (Job 0) and `JANUS0_COMPILE` (one grep, §1.2). The decomposition reading (§6.6) is a fixed rule; on the posts of §1.5 it gives a connectivity arm later, no extent arm, no naming arm |
+| 7 | One consolidated plan text | **Settled** | Part B |
+
+**What would turn "not converged" into "converged" with no further design:** Job 0's outputs of record on #302
+(including `vol60.py`'s block and the MDE printout), L0 passed on Trillium (or L0-T, if Job 0 ran on Fir), and the
+compile grep's three counts.
+
 ---
 
-# Part B: the consolidated plan (L-A1 to L-A25, D49 and R3-A1 to R3-A7 written through)
+# Part B: the consolidated plan (L-A1 to L-A25, D49, D50 and R3-A1 to R3-A11 written through)
 
 This is the text the master plan would read if the judge adopts Part A. Every clause of L-A1 to L-A25 that is still in
 force is written in place; superseded clauses (L-A2's "fold val = the locked 100", L-A3's "a1 is the candidate",
@@ -584,7 +602,8 @@ clause is in brackets.
 
 ## B0. Binding decisions
 
-D45 (the split, Trillium, the lead runs every job); D46 (Q1–Q8); **D49** (Q-R2-1 to Q-R2-4: E may ship with a2 as a
+D45 (the split, Trillium, the lead runs every job); D46 (Q1–Q8); **D50** (Job 0 may run on Fir once; then L0 there
+is a determinism check and an identity check runs on Trillium before a1/a2); **D49** (Q-R2-1 to Q-R2-4: E may ship with a2 as a
 member; D60 label-free; Q4 needs Dice not shown worse; S runs on its trigger); D25 and D8 (four classes by territory,
 ImageCAS-X's lumen); D27/D32 (the seals); D35 (pool questions only); D34 (naming); D40 (overlaps become ignore, pool
 reads); D31 (no message to anyone outside the project). The main [[Master plan]] still governs pool work and the seal.
@@ -617,7 +636,7 @@ Pins: locked 100 `bbd9c687818956e2d5664b06fd8c8bd02ddb031e9b9d08036d59cc0e1a4d58
 #306. Labels: ImageCAS-X as drawn, collapsed by `trillium/icx4/lib/territory.py`, as dataset 715. F0's pins on Fir must
 match these [§1.3].
 
-## B3. Recipe [L-A2, L-A3, L-A14, L-A20, L-A21, R3-A4, R3-A6]
+## B3. Recipe [L-A2, L-A3, L-A14, L-A20, L-A21, R3-A4, R3-A6, R3-A9]
 
 | Item | Setting |
 |---|---|
@@ -625,10 +644,10 @@ match these [§1.3].
 | Trainer | `nnUNetTrainer_janus1l`, a thin subclass of `nnUNetTrainer_segtrain_finetune` whose `perform_actual_validation` returns at once |
 | Plans | Janus 0's `plans.json` placed as `$nnUNet_preprocessed/Dataset715_ICX4/nnUNetResEncUNetPlans_60G_iso05.json`; `mkdir -p` of dataset 718's preprocessed folder; `nnUNetv2_move_plans_between_datasets`; `nnUNetv2_preprocess` only. Janus 0's `dataset_fingerprint.json` placed in the new folder. **Check:** equal to Janus 0's once `dataset_name` and `image_reader_writer` are removed. No fingerprint step, no plan step |
 | Schedule | 2500-iteration linear warm-up to 1e-2, then poly; SGD, Nesterov 0.99; 250 epochs × 250 iterations |
-| Loss | DiceCE with deep supervision. **No class weights, unless Janus 0's logs show them, in which case the same `ce_class_weights.json`** (copied in Step T) |
+| Loss | DiceCE with deep supervision, **no class weights** (Step T: none in Janus 0's three logs, no weights file); `batch_dice` False, inherited from Janus 0's plans. The trainer-diff self-test asserts both |
 | Augmentation, sampling | nnU-Net default, mirroring off in training and inference; uniform over the 620 |
 | Validation | Fold val = the 10 lowest-id tuning cases. Final validation skipped. `checkpoint_best` never read |
-| Environment | `SEGTRAIN_FINETUNE_FROM`, `SEGTRAIN_CT_WINDOW=off`, `SEGTRAIN_SAVE_EVERY=10`, `SEGTRAIN_SAVE_PROBABILITIES=0`, `SEGTRAIN_MAX_SECONDS` = walltime − 30 min, `SEGTRAIN_SEALED_LIST`, `nnUNet_compile` as Janus 0's; `SEGTRAIN_ITERATIONS` and `SEGTRAIN_EPOCHS` unset; segtrain installed editable |
+| Environment | `SEGTRAIN_FINETUNE_FROM`, `SEGTRAIN_CT_WINDOW=off`, `SEGTRAIN_SAVE_EVERY=10`, `SEGTRAIN_SAVE_PROBABILITIES=0`, `SEGTRAIN_MAX_SECONDS` = walltime − 30 min, `SEGTRAIN_SEALED_LIST`, `nnUNet_compile=$JANUS0_COMPILE` (read from Janus 0's logs by `grep -c 'Using torch.compile'`; `train` refuses it unset); `SEGTRAIN_ITERATIONS` and `SEGTRAIN_EPOCHS` unset; segtrain installed editable |
 | Runs | a1 = fold 0, a2 = fold 1 of the same split entry, two concurrent jobs, each chain-resumable within two 23:50 jobs |
 | Candidate | **C = E at t_C**, E = `nnUNetv2_ensemble --save_npz` of the two folds' probabilities. If a2 has not completed within two chained jobs, C = a1 at t_C (Rule T run on a1). If a1 has not completed, nothing is scored |
 | Inference | `checkpoint_final`, `--disable_tta`, `--save_probabilities`, on the locked 100 and D60 |
@@ -654,9 +673,11 @@ Run on C's own probabilities; a1's and a2's dr are reports (opposite signs = see
 
 ## B4. The decision [L-A5 to L-A8, L-A14 to L-A18, D46 Q3/Q4, D49, R3-A1 to R3-A3]
 
-**L0 first:** Janus 0 re-predicted on Trillium reproduces Fir's val-80 decisive macro 0.909 ± 0.003, each class within
-0.01 of LM 0.945, LAD 0.903, LCx 0.857, RCA 0.938, and ≥ 95 % of cases within 0.01 of Fir's own predictions.
-Otherwise stop.
+**L0 first** [L-A21, D50, R3-A10]: Janus 0 re-predicted **on Trillium** reproduces Fir's val-80 decisive macro
+0.909 ± 0.003, each class within 0.01 of LM 0.945, LAD 0.903, LCx 0.857, RCA 0.938, and ≥ 95 % of cases within 0.01 of
+Fir's own predictions (`l0t_check.py`, all three clauses). If Job 0 ran on Trillium, its L0 is this check. If it ran on
+Fir (D50), L0 there is a determinism check (clause 3), and L0-T (`l0t_trillium.sh`, ≈ 0.5 GPU-h) must pass on
+Trillium before P. Otherwise stop. The baseline of record is Job 0's argmax on the locked 100 either way.
 
 **The comparison:** C against Janus 0 at argmax (Job 0), decisive tF1 @ 1.5 mm at A1c `24441cf8…5254` with Janus 0's
 A1 aortas, A1a/A1b applied to both rows of a pair, paired by case, bootstrap 10 000, one-sided 2.5 % bounds. **One look
@@ -716,16 +737,20 @@ Janus 1-L.1 = C; Janus 1-L.2 = S, if read; the adopted model is Janus 1-L; every
 
 | Job | Waits on | GPU-h |
 |---|---|---|
-| Step T (Fir → Trillium; with the fingerprint, the logs, the compile line and `ce_class_weights.json` if present) | now, before about 2026-12-20 | 0 |
+| Step T (Fir → Trillium by the posted tar route; kept in `$HOME/janus0-keep`) | **done** 2026-11-23 | 0 |
+| Compile grep (login node, §1.2) | Step T | 0 |
 | Job 0 | Step T | 3–4 |
+| L0-T (Trillium), only if Job 0 ran on Fir | Job 0 | ≈ 0.5 |
+| `vol60.py` (login node) | Job 0 | 0 |
 | Decomposition, MDE (login node) | Job 0, L0 passed | 0 |
-| P | #306, the converged round | ≈ 1 |
+| P | #306, the converged round, L0 (or L0-T) passed, `JANUS0_COMPILE` set | ≈ 1 |
 | a1, a2 | P | ≈ 25–27 |
 | predict | a1, a2 | ≈ 3 |
 | transfer, collect | predict | 0 |
-| **Total** | | **≈ 33–35** (ceiling ≈ 60) |
+| **Total** | | **≈ 33–35**, +0.5 if L0-T (ceiling ≈ 60) |
 | S | its trigger | +≈ 53 (0.45 mm ≈ 55) |
 
-Commands: Step T, Job 0 and the post-Job-0 CPU steps as in [[Master plan - Janus 1-L]] §5, with §5.2's extra line;
-the training-phase block as Part A §6.3. Open: only the values Job 0 posts (t\*, the L-A23 row, the MDE) and the
-round that reads them.
+Commands: Job 0 and the post-Job-0 CPU steps as in [[Master plan - Janus 1-L]] §5, with the `T=` line wrapped in
+`float(...)` and `vol60.py` added (Part A §1.3); L0-T as Part A §1.3; the training-phase block as Part A §6.3. Step T's
+`rsync` line is replaced by the tar route (R3-A11). Open: only the values Job 0 posts (t\*, the volume ratio, the
+L-A23 row, the MDE), `JANUS0_COMPILE`, and the round that reads them.

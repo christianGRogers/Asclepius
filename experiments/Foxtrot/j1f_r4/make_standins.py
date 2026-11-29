@@ -15,7 +15,7 @@ Each ImageCAS-X training case becomes one or two "reads" in the export layout (`
 Names are trainable SegQueue14 pool volumes (not sealed, not D35, not reserve; one patient each, spread over sources),
 so the freeze's guards run unmodified; 4 cases are written under D35 names and 2 under reserve names, and one ImageCHD
 name tests the D29 geometry exclusion. The labels are ImageCAS-X's: nothing here is a pool read.
-Usage: python make_standins.py <icx620_dir> <out_export_dir> [seed]
+Usage: python make_standins.py <icx620_dir> <out_export_dir> [seed] [n_proc]
 """
 import json
 import os
@@ -129,16 +129,11 @@ def write_read(out, name, lab, z, ch, extended, ticks=None):
               open(os.path.join(out, name, 'read.json'), 'w'), indent=1)
 
 
-def main(src, out, seed=4):
-    split = json.load(open(SPLIT))
-    train = set(split['train620'])
-    files = sorted(f for f in os.listdir(src) if f.endswith('.coronary.nii.gz'))
-    files = [f for f in files if 'c%04d' % (int(f.split('.')[0]) - 1) in train]
-    assert files and all('c%04d' % (int(f.split('.')[0]) - 1) in train for f in files)
-    rng = np.random.default_rng(seed)
-    names = names_for(len(files), seed)
+def one(job):
+    src, out, f, name, seed, i = job
+    rng = np.random.default_rng([seed, i])
     log = []
-    for f, name in zip(files, names):
+    if True:
         im = nib.load(os.path.join(src, f)); z = np.array(im.header.get_zooms()[:3], float)
         icx = np.asarray(im.dataobj).astype(np.uint8); icx = icx[L.crop(icx, 30)]
         lab, _ = S.stage1_labels(icx, z)
@@ -191,10 +186,25 @@ def main(src, out, seed=4):
                 ch2['S1'], ch2['S2'] = ch2['S2'], ch2['S1']
             write_read(out, name + '__r2', lab, z, ch2, True, [])
             log[-1]['second'] = True
-        print(len(log), name, kind, flush=True)
+    return log[0]
+
+
+def main(src, out, seed=4, nproc=4):
+    from multiprocessing import Pool
+    split = json.load(open(SPLIT))
+    train = set(split['train620'])
+    files = sorted(f for f in os.listdir(src) if f.endswith('.coronary.nii.gz'))
+    files = [f for f in files if 'c%04d' % (int(f.split('.')[0]) - 1) in train]
+    assert files and all('c%04d' % (int(f.split('.')[0]) - 1) in train for f in files)
+    names = names_for(len(files), seed)
+    jobs = [(src, out, f, n, seed, i) for i, (f, n) in enumerate(zip(files, names))]
+    log = []
+    with Pool(nproc) as pool:
+        for r in pool.imap(one, jobs):
+            log.append(r); print(len(log), r['name'], r['kind'], flush=True)
     json.dump(log, open(os.path.join(out, '..', 'standin_log.json'), 'w'), indent=1)
 
 
 if __name__ == '__main__':
     a = sys.argv[1:]
-    main(a[0], a[1], int(a[2]) if len(a) > 2 else 4)
+    main(a[0], a[1], int(a[2]) if len(a) > 2 else 4, int(a[3]) if len(a) > 3 else 4)

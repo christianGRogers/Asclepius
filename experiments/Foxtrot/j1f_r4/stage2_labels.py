@@ -116,6 +116,10 @@ def channel_status(name, m, masks, sp):
     """DRAWN / SPECK / SEED_LIKE / EMPTY for branch channel `name` of an extended read."""
     if m is None or not m.any():
         return EMPTY, {}
+    idx = np.argwhere(m)                               # work in the channel's bounding box (one voxel wider)
+    box = tuple(slice(max(a - 1, 0), b + 2) for a, b in zip(idx.min(0), idx.max(0)))
+    m = m[box]
+    masks = {k: (v[box] if v is not None else None) for k, v in masks.items()}
     own = POSSIBLE_PARENTS[name]
     other = np.zeros(m.shape, bool)
     for v in VESSELS:

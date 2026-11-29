@@ -196,13 +196,19 @@ def geometry(masks, sp, info):
     if not drawn2:
         return None
     sp = np.asarray(sp, float)
-    masks = crop(masks, int(math.ceil(30.0 / sp.min())))
+    masks = crop(masks, 2)            # every label lies inside: distances to a host or to other voxels are exact
     z = np.zeros(next(iter(masks.values())).shape, bool)
     get = lambda k: masks.get(k) if masks.get(k) is not None else z  # noqa: E731
     side = contact_side(masks)
     out = {'band': {}, 'runs_mm': [], 'group_pts': {}, 'stolen_by_run': {}, 'gaps_mm': [], 'lengths_mm': {}}
     # band: distance of each drawn voxel (outside its host) from the host
     host = {'LAD': get('LAD') | get('D1') | get('D2') | get('D3'), 'RCA': get('RCA'), 'LCx': get('LCx')}
+    edt = {}
+
+    def dist_from(g):
+        if g not in edt:
+            edt[g] = ndi.distance_transform_edt(~host[g], sampling=sp)
+        return edt[g]
     for c in drawn2:
         m = get(c)
         groups = ([GROUP_OF[c]] if c in GROUP_OF else
@@ -211,7 +217,7 @@ def geometry(masks, sp, info):
             mm = m & (side[g] if c == 'SN' else True)
             if not host[g].any() or not mm.any():
                 continue
-            dist = ndi.distance_transform_edt(~host[g], sampling=sp)[mm & ~host[g]]
+            dist = dist_from(g)[mm & ~host[g]]
             h = np.bincount(np.minimum((dist / HIST_BIN).astype(int), int(HIST_MAX / HIST_BIN)),
                             minlength=int(HIST_MAX / HIST_BIN) + 1)
             prev = out['band'].get(g)

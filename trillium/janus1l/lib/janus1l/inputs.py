@@ -11,27 +11,26 @@ from . import cases
 
 def link(work, cases_dir, sp=None):
     sp = sp or cases.load()
-    out = {}
-    for which, ids in (('locked100', sp['locked100']), ('d60', sp['d60'])):
+    sets = (('locked100', sp['locked100']), ('d60', sp['d60']))
+    for which, ids in sets:                      # every check before any link is made
         cases.refuse_predict(ids, sp, which)
         d = os.path.join(work, 'in', which)
-        os.makedirs(d, exist_ok=True)
-        present = sorted(f[:-len('_0000.nii.gz')] for f in os.listdir(d) if f.endswith('_0000.nii.gz'))
+        present = sorted(f[:-len('_0000.nii.gz')] for f in os.listdir(d)) if os.path.isdir(d) else []
         cases.refuse_predict(sorted(set(present) | set(ids)), sp, which)      # nothing else already in there
-        miss = []
-        for c in ids:
-            src = os.path.join(cases_dir, c, 'ct.nii.gz')
-            if not os.path.exists(src):
-                miss.append(c)
-                continue
-            dst = os.path.join(d, f'{c}_0000.nii.gz')
-            if not os.path.lexists(dst):
-                os.symlink(src, dst)
+    for which, ids in sets:
+        miss = [c for c in ids if not os.path.exists(os.path.join(cases_dir, c, 'ct.nii.gz'))]
         if miss:
             raise cases.CaseError(f'{len(miss)} {which} CT(s) missing in {cases_dir}, e.g. {miss[:3]}')
+    out = {}
+    for which, ids in sets:
+        d = os.path.join(work, 'in', which)
+        os.makedirs(d, exist_ok=True)
+        for c in ids:
+            dst = os.path.join(d, f'{c}_0000.nii.gz')
+            if not os.path.lexists(dst):
+                os.symlink(os.path.join(cases_dir, c, 'ct.nii.gz'), dst)
         out[which] = len(ids)
     return out
-
 
 if __name__ == '__main__':
     try:

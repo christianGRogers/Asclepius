@@ -9,6 +9,8 @@
 #
 #   lint / test            the ordinary suite, on Linux, where the POSIX checks
 #                          that fail on a Windows laptop are real checks again
+#   janus1l                trillium/janus1l's self-tests on CPU with torch and
+#                          nnU-Net 2.8.1 installed, where none may skip
 #   slicer-python          proves src/segqueue still imports on Python 3.9 with
 #                          nothing installed — Slicer's situation exactly
 #   server-integration     the atomic claim, against a real MongoDB, because a
@@ -131,6 +133,48 @@ jobs:
           if ran < 400:
               sys.exit(f"only {ran} tests ran; the suite did not collect properly")
           PY
+
+  # --------------------------------------------------------------------------
+  janus1l:
+    name: Janus 1-L launcher self-tests (torch + nnU-Net)
+    # trillium/janus1l's `check` (C6) runs self-tests 1-14 on Trillium before
+    # any job is submitted. Four of them (strict load, trainer diff, ensemble,
+    # move_plans -tp = -sp) need torch and nnU-Net 2.8.1, which the Tests job
+    # does not install, so they would only ever skip there. Here they run on
+    # CPU against the real nnU-Net code, and a skip is a failure. Nothing here
+    # touches a cluster, a GPU or any case data: the fixtures are synthetic.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install (CPU torch first, so nnU-Net does not pull a CUDA build)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install "nnunetv2==2.8.1"
+      - name: Launcher and trainer tests
+        run: pytest -q -rs --junitxml=junit-janus1l.xml tests/test_janus1l.py tests/test_finetune.py
+      - name: Fail if any of these skipped
+        if: always()
+        run: |
+          python - <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          suite = ET.parse("junit-janus1l.xml").getroot().find("testsuite")
+          skipped = int(suite.get("skipped"))
+          print(f"{suite.get('tests')} tests, {skipped} skipped")
+          if skipped:
+              sys.exit("a janus1l or fine-tune test skipped: torch or nnU-Net is missing")
+          PY
+      - name: The dry run of `check` (every self-test, every job script)
+        env:
+          JANUS1L_DRYRUN: "1"
+          JANUS0_COMPILE: f
+          JANUS1L_PYTHON: python
+        run: ./trillium/janus1l/janus1l check
 
   # --------------------------------------------------------------------------
   slicer-python:

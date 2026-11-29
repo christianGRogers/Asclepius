@@ -5,6 +5,7 @@ Checks:
   2. every stand-in read gets the trained form its generator meant (D54, D56, four, quarantine);
   3. the freeze runs end to end on the stand-in export and writes the frozen block;
   4. it is deterministic: a second run writes a byte-identical output file;
+  4b. without the planted far islands, L2d holds at 30 mm (with them, it must STOP);
   5. a copy of the export with one sealed-pool name added is refused (exit 3) before any mask is read;
   6. a copy with one locked-100 id added is refused (exit 3).
 Usage: python test_freeze.py <standin_export_dir> <workdir>
@@ -32,6 +33,7 @@ def main(export, work):
     rc, txt = run(export, o1)
     print(txt)
     assert rc == 0, txt
+    assert json.load(open(o1))['frozen']['L2d_mm'] is None, 'planted far islands in 5 of 40 D54 reads must STOP L2d'
     rows = [json.loads(l) for l in open(o1 + '.reads.jsonl')]
     bad = []
     for r in rows:
@@ -45,6 +47,22 @@ def main(export, work):
     same = open(o1, 'rb').read() == open(o2, 'rb').read()
     print('deterministic (byte-identical second run):', same)
     assert same
+    # 4b. the same export without the reads with a planted far island: L2d must hold at 30 mm
+    clean = os.path.join(work, 'export_clean')
+    shutil.rmtree(clean, ignore_errors=True); os.makedirs(clean)
+    shutil.copy(os.path.join(export, 'manifest.json'), clean)
+    nfar = 0
+    for n in sorted(os.listdir(export)):
+        if not os.path.isdir(os.path.join(export, n)):
+            continue
+        if json.load(open(os.path.join(export, n, 'read.json')))['standin_form'] == 'D54_far':
+            nfar += 1; continue
+        os.symlink(os.path.join(export, n), os.path.join(clean, n))
+    rc, txt = run(clean, os.path.join(work, 'freeze_clean.json'))
+    print(f'--- without the {nfar} planted-far-island reads ---'); print(txt)
+    fz = json.load(open(os.path.join(work, 'freeze_clean.json')))['frozen']
+    assert rc == 0 and fz['L2d_mm'] == 30, fz
+    shutil.rmtree(clean)
     from segtrain import pool_seal
     import janus1f.split as J1S
     for what, name in (('sealed', sorted(pool_seal.load_pool_seal().volumes)[0]),

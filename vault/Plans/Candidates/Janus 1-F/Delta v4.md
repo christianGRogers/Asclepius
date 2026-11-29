@@ -107,11 +107,19 @@ A **branch channel** of an exported extended read is **drawn** when all three of
 |---|---|---|
 | **Size** | After specks are removed, at least one 26-component of **≥ 20 voxels** whose longest bounding-box side is **≥ 2 mm** | 20 voxels is the scorer of record's `MIN_PIECE_VOX`, and L2d's component floor too. A component that small is no reference piece in the look, so it cannot make the read a D54 read. 2 mm stops a 20-voxel blob on one slice counting |
 | **Seed copies** | An untouched seed copy arrives as an **empty** channel (D51 d, D52's on-demand copies, D53). So it is never drawn and needs no rule | SegQueue14 already guarantees it |
-| **Seed residue** | Not drawn if it covers **≥ 20 voxels of a vessel outside its territory**, or its volume is **≥ 0.6 × its own parent channel's**. The territory is its parent(s), plus the LM for left branches and the LAD for the Ramus; SN, PDA and PLB may be RCA or LCx. Such a read is **quarantined** (below) | It catches an edited seed copy that was never cut down to the branch |
+| **Seed residue** | Not drawn if it covers **≥ 20 voxels of a vessel outside its territory**, or its volume is **≥ 0.9 × its own parent channel's**. The territory is its parent(s), plus the LM for left branches and the LAD for the Ramus; SN, PDA and PLB may be RCA or LCx. Such a read is **quarantined** (below) | It catches an edited seed copy that was never cut down to the branch. **0.9, not 0.6.** On the stand-ins, real ImageCAS-X branch channels reach **0.78** of their parent channel (OM1 on a short LCx; 131 channels in 30 cases), and 0.6 quarantined a correct read. An uncut copy is ≈ 1.0 |
 | **Edits** | **Not counted.** Any non-empty channel that passes size and residue is drawn, however it was edited | SegQueue does not record edit histories. D51 d already removes the only edit-free case |
 
 **Specks** are 26-components that fail the size test. Their voxels are **ignore** for every class: neither drawn nor
 absent. A read whose only branch work is specks is a **D56** read.
+
+**What the residue test cannot see.** A copy cut down to the branch's own territory but not to the branch (a "D1" that
+is still half the LAD) has no foreign voxels and is below 0.9. Volume alone cannot tell it from a large real branch.
+Two things stand behind it:
+- training's K1r, since such a D1 is stage-1 and steals only stage-1 trunk;
+- the printed per-class lengths.
+
+I do not propose a shape rule without real partial copies to set it on.
 
 **Quarantine.** A read with seed residue is **not trained in J1F-2 at all**, and it is printed. Its four-class collapse
 would move the residue's voxels into the wrong vessel; a D1 channel holding RCA voxels would union into the LAD. So it

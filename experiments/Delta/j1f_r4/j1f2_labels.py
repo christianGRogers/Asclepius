@@ -66,7 +66,7 @@ BAND_HOSTS = {'S': ('LAD', 'D1', 'D2', 'D3'), 'R': ('RCA',), 'N': ('RCA', 'LCx')
 MIN_DRAWN_VOX = 20          # = the scorer of record's MIN_PIECE_VOX and L2d's component floor
 MIN_DRAWN_MM = 2.0          # a component's longest bounding-box side
 RESIDUE_FOREIGN_VOX = 20    # voxels of a vessel outside the branch's territory
-RESIDUE_PARENT_SHARE = 0.6  # branch volume / own parent channel volume
+RESIDUE_PARENT_SHARE = 0.9  # branch volume / own parent channel volume; real ImageCAS-X branches reach 0.78
 S26 = np.ones((3, 3, 3), bool)
 
 

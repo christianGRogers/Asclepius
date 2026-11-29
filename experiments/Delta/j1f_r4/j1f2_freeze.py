@@ -150,7 +150,7 @@ def guard(export, seal=None):
 
 
 # ----------------------------------------------------------------------------------------------- geometry
-def load_read(export, name):
+def load_read(export, name, crop=True):
     d = os.path.join(export, name, 'segmentations')
     info = json.load(open(os.path.join(export, name, 'read.json')))
     known = {n.replace(' ', '_'): n for n in LB.VESSELS + LB.BRANCHES + LB.MATERIALS}
@@ -163,7 +163,7 @@ def load_read(export, name):
         masks[known[stem]] = np.asarray(im.dataobj) != 0
         sp = np.array(im.header.get_zooms()[:3], float)
     fg = np.logical_or.reduce([m for m in masks.values()])
-    if fg.any():
+    if crop and fg.any():
         mg = (2, 2, 2)          # every voxel of the read lies in its bounding box: nothing outside is measured
         sl0 = ndi.find_objects(fg.astype(np.uint8))[0]
         sl = tuple(slice(max(s.start - m, 0), min(s.stop + m, n)) for s, m, n in zip(sl0, mg, fg.shape))
@@ -326,10 +326,13 @@ def score_map(masks, cls):
 
 def pair_scores(args):
     export, a, b = args
-    ma, sp, _ = load_read(export, a)
-    mb, spb, _ = load_read(export, b)
+    ma, sp, _ = load_read(export, a, crop=False)
+    mb, spb, _ = load_read(export, b, crop=False)
     if ma[next(iter(ma))].shape != mb[next(iter(mb))].shape or not np.allclose(sp, spb):
         return None
+    fg = np.logical_or.reduce(list(ma.values()) + list(mb.values()))      # both reads on one grid, one box
+    box = tuple(slice(max(s.start - 2, 0), s.stop + 2) for s in ndi.find_objects(fg.astype(np.uint8))[0])
+    ma = {k: v[box] for k, v in ma.items()}; mb = {k: v[box] for k, v in mb.items()}
     ca, cb = LB.classify(ma, sp), LB.classify(mb, sp)
     ra, rb = score_map(ma, ca), score_map(mb, cb)
     out = {}

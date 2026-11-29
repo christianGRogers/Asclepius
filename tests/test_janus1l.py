@@ -412,3 +412,84 @@ def test_no_change_to_the_frozen_tf1():
     from janus1f import pins
 
     assert pins.sha256_file(str(ROOT / "src" / "segtrain" / "tf1.py")) == pins.TF1_SHA256
+
+
+# ------------------------------------------------------------------ JANUS1L_ICX (#402)
+def _icx_fixture(d, ids):
+    d.mkdir(parents=True, exist_ok=True)
+    for c in ids:
+        Path(prepare.icx_path(str(d), c)).write_bytes(b"")  # empty synthetic placeholders
+
+
+def test_context_reads_janus1l_icx_and_defaults_to_janus0_icx(tmp_path):
+    ctx = cli.context({"SCRATCH": str(tmp_path)})
+    assert ctx["ICX"] == str(tmp_path / "janus0" / "icx")
+    ctx = cli.context({"SCRATCH": str(tmp_path), "JANUS1L_ICX": "/x/icx4/icx"})
+    assert ctx["ICX"] == "/x/icx4/icx" and ctx["J0"] == str(tmp_path / "janus0")
+
+
+def test_prepare_script_uses_janus1l_icx_and_predict_collect_keep_janus0(tmp_path):
+    ctx = _ctx(tmp_path, ICX="/x/icx4/icx")
+    assert 'python -m janus1l.prepare "$W" "$M" "$CASES" /x/icx4/icx 20' in jobs.prepare(ctx)
+    assert "$J0/icx" not in jobs.prepare(ctx)
+    for text in (jobs.collect(ctx), jobs.s_collect(ctx)):
+        assert "--icx $J0/icx" in text and "/x/icx4/icx" not in text
+    assert "/x/icx4/icx" not in jobs.predict(ctx)
+    default = _ctx(tmp_path)  # no ICX key: $J0/icx, as before
+    assert f'"$CASES" {jobs.icx_dir(default)} 20' in jobs.prepare(default)
+    assert jobs.icx_dir(default) == os.path.join(default["J0"], "icx")
+
+
+def test_dry_run_prepare_prints_the_override(tmp_path):
+    icx = tmp_path / "icx4" / "icx"
+    r = _launch(tmp_path, "prepare", JANUS1L_ICX=str(icx))
+    assert r.returncode == 0, r.stderr
+    assert f'"$CASES" {icx} 20' in r.stdout
+    r = _launch(tmp_path, "prepare")  # unset: Janus 0's directory, as before
+    assert r.returncode == 0, r.stderr
+    assert f'"$CASES" {tmp_path / "janus0" / "icx"} 20' in r.stdout
+    # check's dry run (CI's janus1l job) with no label directory notes it and goes on
+    lines = cli.check_lines(
+        cli.context(_env(tmp_path, JANUS1L_DRYRUN="1", JANUS0_COMPILE="f", JANUS1L_ICX=str(icx)))
+    )
+    assert f"dry run: no {icx}; ImageCAS-X labels not checked" in lines
+
+
+def test_check_refuses_a_label_directory_missing_any_of_the_720(tmp_path):
+    sp = cases.load()
+    ids = cases.index718(sp)
+    icx = tmp_path / "icx"
+    _icx_fixture(icx, ids[:160])
+    ctx = _ctx(tmp_path, DRY=True, ICX=str(icx))
+    with pytest.raises(cli.Refuse) as e:
+        cli.check_lines(ctx)
+    assert f"560 of the 720 have no ImageCAS-X label in {icx} " in str(e.value)
+    assert "160 *.coronary.nii.gz" in str(e.value) and "JANUS1L_ICX" in str(e.value)
+    with pytest.raises(cli.Refuse, match="no ImageCAS-X label directory"):
+        cli.icx_line(_ctx(tmp_path, DRY=False, ICX=str(tmp_path / "absent")), sp)
+
+
+def test_check_prints_the_label_directory_and_its_count(tmp_path):
+    sp = cases.load()
+    icx = tmp_path / "icx"
+    _icx_fixture(icx, cases.index718(sp))
+    (icx / "99999.coronary.nii.gz").write_bytes(b"")  # an extra label is counted, not refused
+    lines = cli.check_lines(_ctx(tmp_path, DRY=True, ICX=str(icx)))
+    want = f"(JANUS1L_ICX): {icx}, 721 *.coronary.nii.gz, all 720 present OK"
+    assert f"ImageCAS-X labels for prepare {want}" in lines
+
+
+def test_write_raw_names_the_directory_the_count_and_janus1l_icx(tmp_path):
+    sp = cases.load()
+    ids = cases.index718(sp)
+    cdir = tmp_path / "cases"
+    for c in ids:
+        (cdir / c).mkdir(parents=True)
+        (cdir / c / "ct.nii.gz").write_bytes(b"")
+    icx = tmp_path / "icx"
+    _icx_fixture(icx, ids[:700])
+    with pytest.raises(prepare.PrepareError) as e:
+        prepare.write_raw(str(tmp_path / "w"), sp, str(cdir), str(icx), 1)
+    msg = str(e.value)
+    assert f"0 of the 720 have no CT in {cdir}" in msg
+    assert f"20 have no ImageCAS-X label in {icx}" in msg and "JANUS1L_ICX" in msg

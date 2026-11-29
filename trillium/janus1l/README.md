@@ -38,14 +38,19 @@ JANUS1L_RULE_T_SHA256=<posted> ./janus1l collect       # post the printed block.
 - `JANUS1L_DRYRUN=1` prints every job script and submits nothing.
 
 Defaults: `JANUS0=$SCRATCH/janus0`, `JANUS1L_JOB0=$SCRATCH/j1l_job0` (Job 0's outputs), `JANUS1L_WORK=$SCRATCH/j1l`,
-`JANUS1L_CASES=$SCRATCH/asclepius/cases`, `JANUS1L_VENV=$HOME/icx14-venv`. ImageCAS-X labels and aortas are read from
-`$JANUS0/icx` and `$JANUS0/aorta`.
+`JANUS1L_CASES=$SCRATCH/asclepius/cases`, `JANUS1L_VENV=$HOME/icx14-venv`, `JANUS1L_ICX=$JANUS0/icx`.
+
+`JANUS1L_ICX` is the ImageCAS-X label directory `prepare` reads for all 720 (#402; like 1-F's `J1F_ICX`). Step T's
+`$JANUS0/icx` holds only Janus 0's 160, so on Trillium export `JANUS1L_ICX=$SCRATCH/icx4/icx` (the full set, fetched
+with `trillium/icx4/lib/fetch_icx.py`) before `check` and `prepare`. `check` prints the directory and its
+`*.coronary.nii.gz` count, and refuses if any of the 720 is missing. `predict` and `collect` (and `s-look`) still
+score the locked 100 against `$JANUS0/icx` and `$JANUS0/aorta`.
 
 ## What each mode does
 
 | Mode | Job (Trillium, `def-aso22`, 1 GPU) | Body (master plan §5.3) |
 |---|---|---|
-| `check` | login node | prints and refuses on: the split pins (train 620, val 10 from the tuning 60, locked-in-train 0, sealed 0, D60 60); Janus 0's `SHA256SUMS`, plans and fingerprint pins; `select.json` = `73d6717b…462f`; `JANUS0_COMPILE`; both sealed-list paths; the 1-F modules it imports; self-tests 1–14; any `class-weighted CE` line in a1's or a2's logs; the dry run of every job script |
+| `check` | login node | prints and refuses on: the split pins (train 620, val 10 from the tuning 60, locked-in-train 0, sealed 0, D60 60); the `JANUS1L_ICX` label directory and its count (all 720 present); Janus 0's `SHA256SUMS`, plans and fingerprint pins; `select.json` = `73d6717b…462f`; `JANUS0_COMPILE`; both sealed-list paths; the 1-F modules it imports; self-tests 1–14; any `class-weighted CE` line in a1's or a2's logs; the dry run of every job script |
 | `prepare` | 3:00:00 | `Dataset718_Janus1L` (the 620 + the locked 100, labels by `territory.to_four`); Step T's plans copied, the target folder made, `move_plans -sp X -tp X`, the fingerprint placed, the plans check; `nnUNetv2_preprocess` only; `splits_final.json` (two entries: the 620, val = the 10 lowest-id tuning cases) |
 | `train a1\|a2` | 2 × 23:50:00, `afterany` | `nnUNetTrainer_janus1l` (A17a + 250 epochs fixed + the split's key test + final validation off), `SEGTRAIN_FINETUNE_FROM`, window off, save every 10, `SEGTRAIN_MAX_SECONDS=84000`, `nnUNet_compile=$JANUS0_COMPILE`; a link exits at once if the run is complete; each link refuses a `class-weighted CE` log line |
 | `predict` | 6:00:00 | folds 0 and 1 separately on the locked 100 and D60 (`--save_probabilities --disable_tta`, `checkpoint_final.pth`, `nnUNet_compile=f`); Janus 0 on D60; E = `nnUNetv2_ensemble --save_npz`. **Scores nothing** |

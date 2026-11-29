@@ -15,6 +15,8 @@
 #
 # --a1-only (or JANUS1L_A1_ONLY=1) on predict, transfer and collect: L-A14's fallback (a2 did not finish).
 # JANUS1L_DRYRUN=1: no modules, no sbatch; every job script is printed and nothing is submitted.
+# JANUS1L_ICX: the ImageCAS-X labels prepare reads (default $JANUS0/icx, which holds only Janus 0's 160; #402).
+#   export JANUS1L_ICX=$SCRATCH/icx4/icx before check and prepare. predict and collect still score against $JANUS0/icx.
 # Other variables: lib/janus1l/cli.py's docstring.
 set -euo pipefail
 

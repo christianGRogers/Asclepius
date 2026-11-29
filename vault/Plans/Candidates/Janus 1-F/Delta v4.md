@@ -51,7 +51,7 @@ round-4 brief.
 
    It refuses a sealed-pool patient, a locked or sealed ImageCAS-X id, and an `--acceptance-scoring` or `--four-class`
    export, all before any mask is opened. Its self-test and the end-to-end test on 51 reads derived from 40 of the
-   620 pass, and two runs give byte-identical output (§4.3).
+   620 pass. Two runs give byte-identical output. Planted far paint makes L2d STOP; without it, 30 mm holds (§4.3).
 
 **Independence.** I did not open any other round-4 candidate of this track, any `exp/j1f-r4-*` branch, or any other
 advocate's `j1f_r4` code. A repository-wide `grep` for "complete" listed some of their file *names* on dev
@@ -309,9 +309,28 @@ It is deterministic: fixed salts, sorted reads, a seeded generator.
 - four pseudo-sources;
 - a few reads ticked complete, to show that ticks are ignored.
 
-`test_freeze.py` result: see [[Delta - Janus 1-F round 4, D54 makes an extended read a full label, D56 a four-class one, and the J1F-2 freeze is one script that refuses the seal|the note]] §Result for the printed block. In short:
+**`test_freeze.py`: ALL PASS** (`test_freeze.log`). Script `1242b785…1c5b`, labels `506930b2…0504`, scorer of
+record `5221032f…2e5b`.
 
-RESULTS_BLOCK
+| Check | Result |
+|---|---|
+| Self-tests (rules, ostium runs, gaps, the refusals) | pass |
+| Forms | **51 of 51 reads** get the form they were generated as: D54 41, D56 7 (5 plaque only, 2 speck only), four-class 2, quarantine 1 (the residue read). 8 ticked reads are seen and ignored |
+| Determinism | the second run's `j1f2_freeze.json` is **byte-identical** (sha256 `865153fa…7146`) |
+| Counts | S1 30/30 patients from 4 sources, floor 0.762 on 11 pairs → **trains**. S2 13, SN 14, Conus 23, RMA 26, S3 0 → not trained |
+| Floor | detection × naming 0.71–0.88 on 5–11 pairs (the second reader drops one tube half the time) |
+| Band | S: p95 25.0 mm → **25.0** (S1 trains); R and N: no class trains → null |
+| L1r run | 125 ostium runs, p99 3.75 mm, max 8.7 mm → **4.0 mm (raised)**. The synthetic tubes sometimes leave the trunk at a shallow angle |
+| L1r / K1r line | false fail 0.000 / 0.000 at 0.02 → **0.02 kept** |
+| L2d | **6 of 41 D54 reads carry a planted far island** → dirty share 0.146 at every D → **STOP**, as it should. Without those 6 reads (`standin_freeze_clean.json`): dirty share 0.000 → **30 mm kept**, no STOP |
+| Septal lengths | p95 36.0 mm, max 38.1 mm (the generator's range); none over 40 mm |
+| Absent shares (D56's print) | D1 0.171, OM1 0.220, PDA 0.171 among D54 reads, against 0.015 / 0.129 / 0.019 in ImageCAS-X. The cause is the generator's 10 % "D54 without stage-1 branches" form, and the print exposes it |
+| Refusals | a sealed-pool read → exit 3 `REFUSE … D27`; a locked-100 id → exit 3 `REFUSE … D45`; both before any mask is opened. The `--acceptance-scoring` refusal and the D35 exclusion are in the self-test |
+
+**One rule was changed by this test, before any real read exists.**
+- The first run quarantined a correct read: a real ImageCAS-X OM1 is 0.78 of its LCx channel.
+- So the residue line moved from 0.6 to 0.9 (§2.2).
+- After the change, the stand-ins' forms are 51 of 51.
 
 **What the stand-ins do and do not test.** They test the procedure:
 - every form is assigned as generated;
@@ -337,14 +356,15 @@ segqueue14-export --out /srv/segqueue14/export-j1f2 --replicas all
 
 # 2. the freeze, from a dev checkout with its venv (numpy, scipy, nibabel, scikit-image; `pip install -e .`)
 cd <dev checkout> && git pull --ff-only
-python experiments/Delta/j1f_r4/j1f2_freeze.py --selftest
+python experiments/Delta/j1f_r4/j1f2_freeze.py --selftest      # expect: j1f2_freeze selftest ok
 python experiments/Delta/j1f_r4/j1f2_freeze.py --export /srv/segqueue14/export-j1f2 \
     --out $HOME/j1f2/j1f2_freeze.json --np 8
 sha256sum experiments/Delta/j1f_r4/j1f2_freeze.py experiments/Delta/j1f_r4/j1f2_labels.py $HOME/j1f2/j1f2_freeze.json
 ```
 
 - Add `--raised S1,...` only after a near-miss J1F-2 failure (F-A23).
-- About 25 s per read on one core, so 300 reads take about 15 minutes at `--np 8`.
+- Each worker peaks near 3 GB. Use `--np` ≤ free memory / 3 GB.
+- On the stand-ins a read takes about 25 s and a pair of reads about 70 s, so 300 reads with 50 pairs take about 25 minutes at `--np 8`.
 
 **Post on #303:**
 - the printed block, from `J1F-2 FREEZE` to `sha256`;
@@ -414,7 +434,7 @@ It builds on J1F-A's guards; nothing in J1F-A changes.
 
 | Job | GPU-h | When |
 |---|---|---|
-| The freeze | 0 (CPU, ≈ 15 min per 300 reads at 8 cores) | when counts look close; repeatable |
+| The freeze | 0 (CPU, ≈ 25 min per 300 reads at 8 cores, ≈ 3 GB per worker) | when counts look close; repeatable |
 | J1F-2 | ≈ 15 | after the freeze trains ≥ 1 class and the swe build |
 | J1F-B | 0 (not run, D55) | — |
 
@@ -451,5 +471,5 @@ It builds on J1F-A's guards; nothing in J1F-A changes.
 | `j1f2_freeze.py` | The freeze (§4); `--selftest` covers the rules, ostium runs, gaps and the four refusals |
 | `make_standins.py`, `fetch_standin40.py` | The 620-derived stand-in export (§4.3) |
 | `test_freeze.py`, `test_freeze.log` | End to end on the stand-ins, forms, determinism, refusals |
-| `standin_freeze.json` | The stand-in run's output (aggregates; stand-in names only) |
+| `standin_freeze.json`, `standin_freeze_clean.json` | The stand-in runs' outputs (aggregates; stand-in names only), with and without the planted far islands |
 | `dice_terms_r4.py`, `dice_terms_r4.json` | §2.3's table |

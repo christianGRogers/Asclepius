@@ -59,7 +59,19 @@ All of it ran on CPU in this container.
 
 **2. The freeze on the stand-ins:**
 
-NOTE_RESULTS
+`test_freeze.py` result: **ALL PASS** (`test_freeze.log`). There are 51 reads from 40 training cases.
+
+- **Forms:** 51 of 51 as generated: D54 41, D56 7, four-class 2, quarantine 1. 8 ticks are seen and ignored.
+- **Determinism:** a second run is byte-identical.
+- **Counts and floor:** S1 has 30 patients from 4 sources and a floor of 0.76 on 11 pairs, so it trains. The other
+  stage-2 classes are below 30.
+- **Band:** S 25.0 mm; R and N are null, because none of their classes trains.
+- **L1r run:** p99 3.75 mm, so it is raised to 4.0 mm.
+- **The 0.02 line:** kept; L1r and K1r false fails are both 0.000.
+- **L2d:** STOP. 6 of 41 D54 reads carry a planted far island. Without them, 30 mm is kept.
+- **Refusals:** a sealed-pool read and a locked-100 id each exit 3 before any mask is read.
+- **A rule changed.** The first run quarantined a correct read: a real OM1 is 0.78 of its LCx channel. So the residue
+  line moved from 0.6 to 0.9, before any real read exists.
 
 ## What it changes
 

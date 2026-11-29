@@ -1,0 +1,48 @@
+j1f2_labels selftest ok
+j1f2_freeze selftest ok
+J1F-2 FREEZE  script 1242b7857f8a  scorer 5221032f3dc0  seal e71141b407ac  d35 1a75fe41ffe4
+reads: export 51, used 51, left out {'d35': 0, 'reserve': 0, 'benchmark': 0}
+forms: {'D54': 41, 'D56': 7, 'four': 2, 'quarantine': 1}  (D56 branchless extended reads: 7; ticks seen and ignored: 8; reads with specks: 7)
+absent share among D54 reads (ImageCAS-X 620): D1 0.1707 (0.015), OM1 0.2195 (0.129), PDA 0.1707 (0.019)
+  S1    patients  30/30 sources {'StandinA': 12, 'StandinB': 8, 'StandinC': 6, 'StandinD': 4} floor 0.7619 on 11  -> TRAIN
+  S2    patients  13/30 sources {'StandinA': 5, 'StandinB': 2, 'StandinC': 3, 'StandinD': 3} floor 0.8333 on 7  -> not trained
+  S3    patients   0/30 sources {} floor None on 0  -> not trained
+  SN    patients  14/30 sources {'StandinA': 5, 'StandinB': 4, 'StandinC': 4, 'StandinD': 1} floor 0.7778 on 5  -> not trained
+  Conus patients  23/30 sources {'StandinA': 8, 'StandinB': 7, 'StandinC': 5, 'StandinD': 3} floor 0.8824 on 8  -> not trained
+  RMA   patients  26/30 sources {'StandinA': 9, 'StandinB': 8, 'StandinC': 6, 'StandinD': 3} floor 0.7059 on 10  -> not trained
+  band S ['S1', 'S2', 'S3']: reads 40, p95 25.0 -> 25.0
+  band R ['RMA']: reads 33, p95 26.25 -> None
+  band N ['SN', 'Conus']: reads 34, p95 20.25 -> None
+  L1r run: 125 runs, p99 3.75164, max 8.729 -> 4.0 mm (raised)
+  L1r/K1r line -> 0.02 (kept); false fails {'L1r_false_fail': 0.0, 'K1r_false_leak': 0.0}
+  L2d -> None mm (STOP: no distance up to 50 mm passes); at 30 mm {'dirty_share': 0.1463, 'false_fail': 0.9979}; septal length p95 36.010000000000005, max 38.08
+frozen {"K1r_line": 0.02, "L1r_line": 0.02, "L1r_run_mm": 4.0, "L2d_mm": null, "band_mm": {"N": null, "R": null, "S": 25.0}, "read_thresholds": {"Conus": 30, "RMA": 30, "S1": 30, "S2": 30, "S3": 30, "SN": 30}, "stop": ["STOP: no distance up to 50 mm passes"], "trained": ["S1"]}
+frozen_sha256 d2047e3de003bc70a576b0cc94efd519d3b09330e5e2038f49e687e1fc11ac2f
+sha256 865153fa537f48630929df611007160d0c807196a9e55137d3c85ba1eb537146  freeze_a.json
+
+forms: 51 of 51 as generated; mismatches []
+deterministic (byte-identical second run): True
+--- without the 6 planted-far-island reads ---
+J1F-2 FREEZE  script 1242b7857f8a  scorer 5221032f3dc0  seal e71141b407ac  d35 1a75fe41ffe4
+reads: export 45, used 45, left out {'d35': 0, 'reserve': 0, 'benchmark': 0}
+forms: {'D54': 35, 'D56': 7, 'four': 2, 'quarantine': 1}  (D56 branchless extended reads: 7; ticks seen and ignored: 8; reads with specks: 6)
+absent share among D54 reads (ImageCAS-X 620): D1 0.2 (0.015), OM1 0.2571 (0.129), PDA 0.2 (0.019)
+  S1    patients  26/30 sources {'StandinA': 12, 'StandinB': 6, 'StandinC': 4, 'StandinD': 4} floor 0.7059 on 9  -> not trained
+  S2    patients  11/30 sources {'StandinA': 5, 'StandinB': 1, 'StandinC': 2, 'StandinD': 3} floor 0.8 on 6  -> not trained
+  S3    patients   0/30 sources {} floor None on 0  -> not trained
+  SN    patients  13/30 sources {'StandinA': 5, 'StandinB': 4, 'StandinC': 3, 'StandinD': 1} floor 0.7143 on 4  -> not trained
+  Conus patients  19/30 sources {'StandinA': 8, 'StandinB': 5, 'StandinC': 3, 'StandinD': 3} floor 0.8182 on 6  -> not trained
+  RMA   patients  22/30 sources {'StandinA': 9, 'StandinB': 6, 'StandinC': 4, 'StandinD': 3} floor 0.7143 on 8  -> not trained
+  band S ['S1', 'S2', 'S3']: reads 34, p95 25.5 -> None
+  band R ['RMA']: reads 28, p95 26.25 -> None
+  band N ['SN', 'Conus']: reads 28, p95 19.0 -> None
+  L1r run: 107 runs, p99 3.7631599999999996, max 8.729 -> 4.0 mm (raised)
+  L1r/K1r line -> 0.02 (kept); false fails {'L1r_false_fail': 0.0, 'K1r_false_leak': 0.0}
+  L2d -> 30 mm (kept); at 30 mm {'dirty_share': 0.0, 'false_fail': 0.0}; septal length p95 36.208, max 38.08
+frozen {"K1r_line": 0.02, "L1r_line": 0.02, "L1r_run_mm": 4.0, "L2d_mm": 30, "band_mm": {"N": null, "R": null, "S": null}, "read_thresholds": {"Conus": 30, "RMA": 30, "S1": 30, "S2": 30, "S3": 30, "SN": 30}, "stop": [], "trained": []}
+frozen_sha256 eb770523580190876d030a99a5c6013e85fe64099e0f8362614e2962d91e55c7
+sha256 b69e77504083711178ce4e4757696eb345e123975eedcd65f8354e4b87637ccd  freeze_clean.json
+
+sealed: exit 3: REFUSE: 1 read(s) of D27 sealed pool patients in the export, e.g. BMC-BEO2017-SerialStenosis-CCTA__P1_s5: sealed pool volume BMC-BEO2017-SerialStenosis-CCTA__P1_s5 (D27); refusing (D55 Q-F2-1: the band and floor are never set from the seal)
+locked: exit 3: REFUSE: 1 read name(s) hold a locked-100, sealed or quality-0 ImageCAS-X id, e.g. Standin__c0001; refusing (D45)
+test_freeze: ALL PASS

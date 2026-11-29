@@ -1,0 +1,284 @@
+{
+ "absent_share_D54": {
+  "Conus": 0.2683,
+  "D1": 0.1707,
+  "D2": 0.4878,
+  "D3": 0.8537,
+  "OM1": 0.2195,
+  "OM2": 0.6829,
+  "PDA": 0.1707,
+  "PLB": 0.1707,
+  "RMA": 0.1951,
+  "Ramus": 0.8049,
+  "S1": 0.0244,
+  "S2": 0.561,
+  "S3": 1.0,
+  "SN": 0.561
+ },
+ "band": {
+  "N": {
+   "classes": [
+    "SN",
+    "Conus"
+   ],
+   "p95_mm": 20.25,
+   "reads": 34,
+   "width_mm": null
+  },
+  "R": {
+   "classes": [
+    "RMA"
+   ],
+   "p95_mm": 26.25,
+   "reads": 33,
+   "width_mm": null
+  },
+  "S": {
+   "classes": [
+    "S1",
+    "S2",
+    "S3"
+   ],
+   "p95_mm": 25.0,
+   "reads": 40,
+   "width_mm": 25.0
+  }
+ },
+ "counts": {
+  "Conus": {
+   "by_source": {
+    "StandinA": 8,
+    "StandinB": 7,
+    "StandinC": 5,
+    "StandinD": 3
+   },
+   "met": false,
+   "need": 30,
+   "patients": 23
+  },
+  "RMA": {
+   "by_source": {
+    "StandinA": 9,
+    "StandinB": 8,
+    "StandinC": 6,
+    "StandinD": 3
+   },
+   "met": false,
+   "need": 30,
+   "patients": 26
+  },
+  "S1": {
+   "by_source": {
+    "StandinA": 12,
+    "StandinB": 8,
+    "StandinC": 6,
+    "StandinD": 4
+   },
+   "met": true,
+   "need": 30,
+   "patients": 30
+  },
+  "S2": {
+   "by_source": {
+    "StandinA": 5,
+    "StandinB": 2,
+    "StandinC": 3,
+    "StandinD": 3
+   },
+   "met": false,
+   "need": 30,
+   "patients": 13
+  },
+  "S3": {
+   "by_source": {},
+   "met": false,
+   "need": 30,
+   "patients": 0
+  },
+  "SN": {
+   "by_source": {
+    "StandinA": 5,
+    "StandinB": 4,
+    "StandinC": 4,
+    "StandinD": 1
+   },
+   "met": false,
+   "need": 30,
+   "patients": 14
+  }
+ },
+ "floor": {
+  "Conus": {
+   "detection_x_naming": 0.8824,
+   "met": false,
+   "named": 15,
+   "patients": 8,
+   "pieces": 17
+  },
+  "RMA": {
+   "detection_x_naming": 0.7059,
+   "met": true,
+   "named": 12,
+   "patients": 10,
+   "pieces": 17
+  },
+  "S1": {
+   "detection_x_naming": 0.7619,
+   "met": true,
+   "named": 16,
+   "patients": 11,
+   "pieces": 21
+  },
+  "S2": {
+   "detection_x_naming": 0.8333,
+   "met": false,
+   "named": 10,
+   "patients": 7,
+   "pieces": 12
+  },
+  "S3": {
+   "detection_x_naming": null,
+   "met": false,
+   "named": 0,
+   "patients": 0,
+   "pieces": 0
+  },
+  "SN": {
+   "detection_x_naming": 0.7778,
+   "met": false,
+   "named": 7,
+   "patients": 5,
+   "pieces": 9
+  }
+ },
+ "forms": {
+  "D54": 41,
+  "D56": 7,
+  "four": 2,
+  "quarantine": 1
+ },
+ "frozen": {
+  "K1r_line": 0.02,
+  "L1r_line": 0.02,
+  "L1r_run_mm": 4.0,
+  "L2d_mm": null,
+  "band_mm": {
+   "N": null,
+   "R": null,
+   "S": 25.0
+  },
+  "read_thresholds": {
+   "Conus": 30,
+   "RMA": 30,
+   "S1": 30,
+   "S2": 30,
+   "S3": 30,
+   "SN": 30
+  },
+  "stop": [
+   "STOP: no distance up to 50 mm passes"
+  ],
+  "trained": [
+   "S1"
+  ]
+ },
+ "frozen_sha256": "d2047e3de003bc70a576b0cc94efd519d3b09330e5e2038f49e687e1fc11ac2f",
+ "guard": {
+  "d35_file": "experiments/Delta/r10/d35_decision_set_proposal.json",
+  "d35_sha256": "1a75fe41ffe44aa37c884b723c066a6b8cd3669164e0c670b6439028c2b966b1",
+  "left_out": {
+   "benchmark": 0,
+   "d35": 0,
+   "reserve": 0
+  },
+  "reads_in_export": 51,
+  "reads_used": 51,
+  "replicas": "all",
+  "reserve_patients": 78,
+  "seal_sha256": "e71141b407acb79eeff912eee21029d34edb677d984172d871eb5f02cb1d0690"
+ },
+ "icx620_absent_share": {
+  "D1": 0.015,
+  "D2": 0.421,
+  "OM1": 0.129,
+  "OM2": 0.631,
+  "PDA": 0.019,
+  "PLB": 0.016,
+  "Ramus": 0.76
+ },
+ "l1r_runs": {
+  "max_mm": 8.729,
+  "n": 125,
+  "p99_mm": 3.75164,
+  "rule": "raised"
+ },
+ "l2d": {
+  "p95_gap_mm": 51.0,
+  "reads": 41,
+  "rule": "STOP: no distance up to 50 mm passes",
+  "table": {
+   "30": {
+    "dirty_share": 0.1463,
+    "false_fail": 0.9979
+   },
+   "35": {
+    "dirty_share": 0.1463,
+    "false_fail": 0.9979
+   },
+   "40": {
+    "dirty_share": 0.1463,
+    "false_fail": 0.9979
+   },
+   "45": {
+    "dirty_share": 0.1463,
+    "false_fail": 0.9979
+   },
+   "50": {
+    "dirty_share": 0.1463,
+    "false_fail": 0.9979
+   }
+  }
+ },
+ "labels_sha256": "506930b2126b71bf08fe7160ee7e2f21d0eaec5be44aa81a197834942f6f0504",
+ "lines": {
+  "false_fail": {
+   "0.02": {
+    "K1r_false_leak": 0.0,
+    "L1r_false_fail": 0.0
+   },
+   "0.025": {
+    "K1r_false_leak": 0.0,
+    "L1r_false_fail": 0.0
+   },
+   "0.03": {
+    "K1r_false_leak": 0.0,
+    "L1r_false_fail": 0.0
+   },
+   "0.035": {
+    "K1r_false_leak": 0.0,
+    "L1r_false_fail": 0.0
+   },
+   "0.04": {
+    "K1r_false_leak": 0.0,
+    "L1r_false_fail": 0.0
+   }
+  },
+  "rule": "kept"
+ },
+ "quarantine_reasons": [
+  [
+   "D1 covers 8533 voxels of RCA"
+  ]
+ ],
+ "scorer_sha256": "5221032f3dc086d686b63fa946149a215ac00738a87fd9669d7faa15962b2e5b",
+ "script_sha256": "1242b7857f8ac38cc743fc1a1caf71e492bf287d2c0ca0ceefd38927d7191c5b",
+ "septal_len_mm": {
+  "max": 38.08,
+  "n": 76,
+  "over_40": 0,
+  "p95": 36.010000000000005
+ },
+ "speck_reads": 7,
+ "ticks_seen_ignored": 8,
+ "what": "J1F-2 freeze (Delta v4 \u00a73)"
+}

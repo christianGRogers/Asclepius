@@ -1,0 +1,26 @@
+PASS clean: run 3.0, exit 0 (0)
+PASS clean: K1r line 0.02
+PASS 3.8 mm ostia raise the run to 4.0 (4.0)
+PASS two 4.5 mm ostia in 40 reads keep 3.0 mm (p99 4.5)
+PASS 6 mm ostia at 2 %: STOP (3)
+PASS thief in half the reads: STOP (3)
+PASS presence 6/10 passes
+PASS presence 5/10 fails, floor 1.0
+PASS nine floor patients do not train
+PASS floor 0.55 fails
+PASS 29 patients do not train
+PASS two sources do not train
+PASS 30 patients from three sources train
+PASS near miss: 45 needed
+PASS quarantined and D56 reads give no positives
+PASS quarantined and branchless reads printed
+PASS 2/40 reads at 32 mm: L2d 35 (35.0)
+PASS gaps past 45 mm: STOP
+PASS band clamps at 25 mm
+PASS band clamps at 8 mm
+PASS nine band reads: not ready (exit 4)
+PASS 29 geometry reads: not ready
+PASS the 74 spacing-suspect volumes are ImageALCAPA, HOCMvalvesSeg and CCA200-HF
+PASS D29 strata out of geometry
+PASS the bootstrap is seeded
+ALL PASS

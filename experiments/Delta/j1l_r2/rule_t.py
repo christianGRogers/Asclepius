@@ -22,8 +22,16 @@ number of C is computed.
 Input: thresholded exports from Crucible's threshold_export.py (`<dir>/t<t>/<case>.nii.gz`), for Janus 0 (at least
 t*) and for C (the whole grid), on D60. Any case outside D60 is refused, and so is a sealed case.
 
+L-A33 (#306): the grid of record is now {0.600, 0.575, ..., 0.250} (15 values; t_C chosen only at or below 0.50),
+read from `t{t:.3f}` folders (threshold_export.py --name-digits 3). The command line takes `--grid` and defaults to
+it. The library functions keep the round-2 0.05 grid and `t{t:.2f}` folders as their defaults (GRID), so the round-3
+seam checks that call them are unchanged. The output also reports, at each t, the share of shared centreline points
+with dr = 0 (Foxtrot F5); if the pooled dr is 0 at every t <= 0.50 it says Rule T could not resolve a width
+difference, and t_C = t* by the tie rule.
+
 Usage:
-  python rule_t.py --j0 $W/d60_j0 --cand $W/d60_C --select $JOB0/select.json --out $W/rule_t.json --np 8
+  python rule_t.py --grid 0.600 0.575 ... 0.250 --j0 $W/thr/j0/d60 --cand $W/thr/E/d60 --select $JOB0/select.json \
+      --out $W/rule_t.json --np 8
   python rule_t.py --selftest
 """
 import argparse
@@ -39,7 +47,8 @@ from scipy import ndimage
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
-GRID = (0.60, 0.55, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25)
+GRID = (0.60, 0.55, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25)          # round 2 (library default)
+GRID025 = tuple(round(0.600 - 0.025 * i, 3) for i in range(15))  # L-A33: the grid of record (CLI default)
 TIE_MM = 0.005
 
 
@@ -67,21 +76,27 @@ def trimmed(x, g=0.10):
 
 
 def choose(dr, tstar):
-    finite = {t: v for t, v in dr.items() if np.isfinite(v) and t <= 0.50 + 1e-9}
+    finite = {round(t, 3): v for t, v in dr.items() if np.isfinite(v) and t <= 0.50 + 1e-9}
     best = min(abs(v) for v in finite.values())
     cands = [t for t, v in finite.items() if abs(v) <= best + TIE_MM]
-    return tstar if tstar in cands else max(cands)
+    return tstar if round(tstar, 3) in cands else max(cands)
+
+
+def name(t, digits=2):
+    return f'{t:.{digits}f}'
 
 
 def _one(job):
     import nibabel as nib
-    c, j0dir, cdir, tstar = job
-    img = nib.load(os.path.join(j0dir, f't{tstar:.2f}', c + '.nii.gz'))
+    c, j0dir, cdir, tstar = job[:4]
+    grid, digits = (job[4], job[5]) if len(job) > 4 else (GRID, 2)
+    img = nib.load(os.path.join(j0dir, 't' + name(tstar, digits), c + '.nii.gz'))
     sp = np.array(img.header.get_zooms()[:3], float)
     m0 = np.asarray(img.dataobj) > 0
-    masks = {t: np.asarray(nib.load(os.path.join(cdir, f't{t:.2f}', c + '.nii.gz')).dataobj) > 0 for t in GRID}
+    masks = {t: np.asarray(nib.load(os.path.join(cdir, 't' + name(t, digits), c + '.nii.gz')).dataobj) > 0
+             for t in grid}
     d = case_diffs(m0, masks, sp)
-    return c, {f'{t:.2f}': d[t].astype(np.float32) for t in GRID}, int(m0.sum())
+    return c, {name(t, digits): d[t].astype(np.float32) for t in grid}, int(m0.sum())
 
 
 def dice_bound(select_json, tstar):
@@ -91,17 +106,33 @@ def dice_bound(select_json, tstar):
     return m[f'{tstar:.2f}']['dice'] >= best - 0.002
 
 
-def run(j0dir, cdir, tstar, cases, n_proc):
+def run(j0dir, cdir, tstar, cases, n_proc, grid=GRID, digits=2):
+    grid = tuple(round(float(t), 3) for t in grid)
     with Pool(n_proc) as p:
-        res = p.map(_one, [(c, j0dir, cdir, tstar) for c in cases], chunksize=1)
-    pooled = {t: np.concatenate([r[1][f'{t:.2f}'] for r in res]) for t in GRID}
-    dr = {t: trimmed(pooled[t]) for t in GRID}
+        res = p.map(_one, [(c, j0dir, cdir, tstar, grid, digits) for c in cases], chunksize=1)
+    pooled = {t: np.concatenate([r[1][name(t, digits)] for r in res]) for t in grid}
+    dr = {t: trimmed(pooled[t]) for t in grid}
     tC = choose(dr, tstar)
-    return dict(rule='Delta v2 Rule T', t_star=tstar, t_C=tC, grid=list(GRID),
-                dr_mm={f'{t:.2f}': round(v, 4) for t, v in dr.items()},
-                n_shared_points={f'{t:.2f}': int(len(pooled[t])) for t in GRID},
-                per_case_dr_at_tstar={r[0]: round(trimmed(r[1][f'{tstar:.2f}']), 4) for r in res},
-                n_cases=len(res))
+    out = dict(rule='Delta v2 Rule T' + (' (L-A33 grid)' if digits == 3 else ''), t_star=tstar, t_C=tC,
+               grid=list(grid), dr_mm={name(t, digits): round(v, 4) for t, v in dr.items()},
+               n_shared_points={name(t, digits): int(len(pooled[t])) for t in grid},
+               per_case_dr_at_tstar={r[0]: round(trimmed(r[1][name(tstar, digits)]), 4) for r in res
+                                     if name(tstar, digits) in r[1]},
+               n_cases=len(res))
+    out.update(dr_zero_report(pooled, dr, digits))
+    return out
+
+
+def dr_zero_report(pooled, dr, digits=2):
+    """Foxtrot F5 (L-A33): the share of shared points with dr = 0 at each t; unresolved if dr = 0 at every t <= 0.50."""
+    share = {name(t, digits): (round(float((np.abs(v) < 1e-6).mean()), 4) if len(v) else None)
+             for t, v in pooled.items()}
+    low = [v for t, v in dr.items() if t <= 0.50 + 1e-9]
+    unresolved = bool(low) and all(np.isfinite(v) and abs(v) < 1e-6 for v in low)
+    rep = dict(dr_zero_share=share, unresolved=unresolved)
+    if unresolved:
+        rep['unresolved_text'] = 'Rule T could not resolve a width difference; t_C = t* by the tie rule'
+    return rep
 
 
 def check(cases):
@@ -133,6 +164,13 @@ def selftest():
     assert choose(dr, 0.40) == 0.50, (dr, choose(dr, 0.40))
     assert choose({t: 0.0 for t in GRID}, 0.40) == 0.40                # no drift: t* stays
     assert choose({t: 0.60 - t for t in GRID}, 0.40) == 0.50          # never thinner than argmax
+    # L-A33: the 0.025 grid, t* = 0.35 found by value although 0.6 - 0.025 * 10 is not exactly 0.35
+    assert len(GRID025) == 15 and GRID025[0] == 0.6 and GRID025[-1] == 0.25 and 0.425 in GRID025
+    assert choose({t: 0.0 for t in GRID025}, 0.35) == 0.35
+    assert choose({t: (0.425 - t) if t <= 0.5 else 9.0 for t in GRID025}, 0.35) == 0.425
+    rep = dr_zero_report({t: np.zeros(5) for t in GRID025}, {t: 0.0 for t in GRID025}, 3)
+    assert rep['unresolved'] and rep['dr_zero_share']['0.425'] == 1.0 and 'could not resolve' in rep['unresolved_text']
+    assert not dr_zero_report({0.5: np.ones(3)}, {0.5: 0.2}, 3)['unresolved']
     with tempfile.TemporaryDirectory() as W:
         sel = os.path.join(W, 'select.json')
         json.dump({'chosen_t': '0.45', 'per_threshold': {'0.50': {'dice': 0.88}, '0.45': {'dice': 0.89},
@@ -153,13 +191,15 @@ def main():
     ap.add_argument('--selftest', action='store_true')
     ap.add_argument('--j0'); ap.add_argument('--cand'); ap.add_argument('--select', help="Job 0's select.json")
     ap.add_argument('--out'); ap.add_argument('--np', type=int, default=8)
+    ap.add_argument('--grid', type=float, nargs='+', default=list(GRID025),
+                    help='Rule T grid (default L-A33: 0.600 ... 0.250 by 0.025); folders t{t:.3f}')
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     cases = json.load(open(os.path.join(HERE, 'drift60.json')))['drift60']
     check(cases)
     tstar = round(float(json.load(open(a.select))['chosen_t']), 2)
-    res = run(a.j0, a.cand, tstar, cases, a.np)
+    res = run(a.j0, a.cand, tstar, cases, a.np, grid=a.grid, digits=3)
     res['select_sha256'] = hashlib.sha256(open(a.select, 'rb').read()).hexdigest()
     res['t_star_dice_bound'] = dice_bound(a.select, tstar)
     if not res['t_star_dice_bound']:

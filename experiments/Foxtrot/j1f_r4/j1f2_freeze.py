@@ -455,6 +455,9 @@ def run(export, outp, prior_fail=(), seal_path=None):
         a, b = sorted(by_vol[stem], key=lambda x: (len(x), x))[:2]
         ma, sp, ea, ta = load_read(os.path.join(export, a)); mb, _, eb, tb = load_read(os.path.join(export, b))
         ia, ib = R.classify_read(ma, sp, ea, ta), R.classify_read(mb, sp, eb, tb)
+        both = crop({**{'a' + k: v for k, v in ma.items()}, **{'b' + k: v for k, v in mb.items()}}, 3)
+        ma = {k[1:]: v for k, v in both.items() if k[0] == 'a'}     # one joint box, a few voxels wider: the
+        mb = {k[1:]: v for k, v in both.items() if k[0] == 'b'}     # scorer's 1.5 mm tolerance stays inside it
         for c in R.STAGE2:
             if R.DRAWN not in (ia['status'][c], ib['status'][c]):
                 continue

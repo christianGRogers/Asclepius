@@ -1,0 +1,26 @@
+{
+ "LAD": {
+  "vox_share": 0.248,
+  "cl_share": 0.36
+ },
+ "LCx": {
+  "vox_share": 0.439,
+  "cl_share": 0.495
+ },
+ "RCA": {
+  "vox_share": 0.236,
+  "cl_share": 0.498
+ },
+ "prevalence": {
+  "D1": 0.975,
+  "D2": 0.525,
+  "D3": 0.05,
+  "OM1": 0.925,
+  "OM2": 0.475,
+  "Ramus": 0.2,
+  "PDA": 0.975,
+  "PLB": 1.0
+ },
+ "cases_with_no_branch_present": 0
+}
+exit 0

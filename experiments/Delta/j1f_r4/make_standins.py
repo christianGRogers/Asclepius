@@ -207,16 +207,18 @@ def main(src, out, nproc=4):
     assert set(ids) <= train and len(ids) == 40
     os.makedirs(out, exist_ok=True)
     doubles = sorted(ids, key=lambda c: h('asclepius-j1f-r4-delta-double:', c))[:15]
-    jobs = []
+    jobs, names = [], []
     for cid in ids:
         src_ = 'Standin' + 'ABCD'[h('asclepius-j1f-r4-delta-src:', cid) % 4]
         p = os.path.join(src, f'{int(cid[1:]) + 1}.coronary.nii.gz')
         for r in ((1, 2) if cid in doubles else (1,)):
             if r == 2 and form_of(cid) in ('four', 'D56_plaque', 'D56_speck', 'residue'):
                 continue
-            jobs.append((cid, p, r, f'{src_}__{cid}' + ('' if r == 1 else '__r2'), out))
-    names = []
-    with Pool(nproc) as pool:
+            nm = f'{src_}__{cid}' + ('' if r == 1 else '__r2')
+            if os.path.isfile(os.path.join(out, nm, 'read.json')):     # resume
+                names.append(nm); continue
+            jobs.append((cid, p, r, nm, out))
+    with Pool(nproc, maxtasksperchild=1) as pool:
         for nm, f in pool.imap_unordered(_job, jobs):
             names.append(nm); print(nm, f, flush=True)
     json.dump({'source': {'kind': 'segqueue14-export', 'replicas': 'all', 'classes': 'read',

@@ -1,5 +1,6 @@
 """Janus 1-F round 4 (Foxtrot): a 620-derived stand-in for a SegQueue14 training export, to test the J1F-2 freeze.
-CPU; D45's 620 TRAINING labels only (the 78 of shard 0/8 of `j1f_r3/fetch_620.py`). No pool read exists here.
+CPU; D45's 620 TRAINING labels only (shard 0/8 of `j1f_r3/fetch_620.py`, 78 cases; as many are used as there are
+names below, 55 with seed 4). No pool read exists here.
 
 Each ImageCAS-X training case becomes one or two "reads" in the export layout (`<name>/segmentations/<class>.nii.gz`,
 `<name>/read.json`; no CT is written, the freeze never opens one):

@@ -150,24 +150,40 @@ def guard(export, seal=None):
 
 
 # ----------------------------------------------------------------------------------------------- geometry
-def load_read(export, name, crop=True):
+def _files(export, name):
     d = os.path.join(export, name, 'segmentations')
-    info = json.load(open(os.path.join(export, name, 'read.json')))
     known = {n.replace(' ', '_'): n for n in LB.VESSELS + LB.BRANCHES + LB.MATERIALS}
+    return [(known[f[:-7]], os.path.join(d, f)) for f in sorted(os.listdir(d))
+            if f.endswith('.nii.gz') and f[:-7] in known]
+
+
+def read_box(export, name):
+    """(shape, the bounding box of every voxel of the read): one channel in memory at a time."""
+    lo, hi, shape = None, None, None
+    for _, p in _files(export, name):
+        m = np.asarray(nb.load(p).dataobj) != 0
+        shape = m.shape
+        sl = ndi.find_objects(m.astype(np.uint8))
+        if sl:
+            a = np.array([s.start for s in sl[0]]); b = np.array([s.stop for s in sl[0]])
+            lo = a if lo is None else np.minimum(lo, a); hi = b if hi is None else np.maximum(hi, b)
+    return shape, lo, hi
+
+
+def load_read(export, name, box=None):
+    """The read's masks cropped to `box` (default: its own bounding box + 2 voxels; every voxel of the read lies
+    inside it, so nothing outside is measured), its spacing and read.json. One full channel in memory at a time."""
+    info = json.load(open(os.path.join(export, name, 'read.json')))
+    if box is None:
+        shape, lo, hi = read_box(export, name)
+        if lo is None:
+            lo, hi = np.zeros(3, int), np.array(shape)
+        box = tuple(slice(max(int(a) - 2, 0), int(b) + 2) for a, b in zip(lo, hi))
     masks, sp = {}, None
-    for f in sorted(os.listdir(d)):
-        stem = f[:-7] if f.endswith('.nii.gz') else None
-        if stem not in known:
-            continue
-        im = nb.load(os.path.join(d, f))
-        masks[known[stem]] = np.asarray(im.dataobj) != 0
+    for c, p in _files(export, name):
+        im = nb.load(p)
+        masks[c] = (np.asarray(im.dataobj) != 0)[box].copy()
         sp = np.array(im.header.get_zooms()[:3], float)
-    fg = np.logical_or.reduce([m for m in masks.values()])
-    if crop and fg.any():
-        mg = (2, 2, 2)          # every voxel of the read lies in its bounding box: nothing outside is measured
-        sl0 = ndi.find_objects(fg.astype(np.uint8))[0]
-        sl = tuple(slice(max(s.start - m, 0), min(s.stop + m, n)) for s, m, n in zip(sl0, mg, fg.shape))
-        masks = {k: v[sl] for k, v in masks.items()}
     return masks, sp, info
 
 
@@ -326,13 +342,14 @@ def score_map(masks, cls):
 
 def pair_scores(args):
     export, a, b = args
-    ma, sp, _ = load_read(export, a, crop=False)
-    mb, spb, _ = load_read(export, b, crop=False)
-    if ma[next(iter(ma))].shape != mb[next(iter(mb))].shape or not np.allclose(sp, spb):
+    (sa, la, ha), (sb, lb, hb) = read_box(export, a), read_box(export, b)
+    if sa != sb or la is None or lb is None:
         return None
-    fg = np.logical_or.reduce(list(ma.values()) + list(mb.values()))      # both reads on one grid, one box
-    box = tuple(slice(max(s.start - 2, 0), s.stop + 2) for s in ndi.find_objects(fg.astype(np.uint8))[0])
-    ma = {k: v[box] for k, v in ma.items()}; mb = {k: v[box] for k, v in mb.items()}
+    box = tuple(slice(max(int(x) - 2, 0), int(y) + 2) for x, y in zip(np.minimum(la, lb), np.maximum(ha, hb)))
+    ma, sp, _ = load_read(export, a, box)      # both reads on one grid, one box
+    mb, spb, _ = load_read(export, b, box)
+    if not np.allclose(sp, spb):
+        return None
     ca, cb = LB.classify(ma, sp), LB.classify(mb, sp)
     ra, rb = score_map(ma, ca), score_map(mb, cb)
     out = {}
@@ -411,7 +428,7 @@ def l2d_rule(maxgap):
 def freeze(export, out, raised=(), nproc=1):
     keep, ginfo = guard(export)
     from multiprocessing import Pool
-    with Pool(nproc) as pool:
+    with Pool(nproc, maxtasksperchild=4) as pool:
         rows = pool.map(analyse, [(export, n) for n in keep])
     rows.sort(key=lambda r: r['read'])
     with open(out + '.reads.jsonl', 'w') as f:
@@ -438,7 +455,7 @@ def freeze(export, out, raised=(), nproc=1):
     for r in d54:
         byvol.setdefault(read_suffixless(r['read']), []).append(r['read'])
     pairs = [(export, *sorted(v)[:2]) for v in byvol.values() if len(v) >= 2]
-    with Pool(nproc) as pool:
+    with Pool(nproc, maxtasksperchild=2) as pool:
         ps = [p for p in pool.map(pair_scores, pairs) if p]
     floor = {}
     for k in LB.STAGE2:

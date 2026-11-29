@@ -22,7 +22,7 @@ EXPECT = {'D54': 'D54', 'D54_nostage1': 'D54', 'D54_far': 'D54', 'D56_plaque': '
 
 def run(export, out):
     p = subprocess.run([sys.executable, os.path.join(HERE, 'j1f2_freeze.py'), '--export', export, '--out', out,
-                        '--np', '4'], capture_output=True, text=True)
+                        '--np', '3'], capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 
 

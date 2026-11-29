@@ -123,11 +123,13 @@ def write_raw(work, sp, cases_dir, icx_dir, n_proc):
     from multiprocessing import Pool
     p = paths(work)
     ids = cases.index718(sp)
-    miss = [c for c in ids if not os.path.exists(os.path.join(cases_dir, c, 'ct.nii.gz'))
-            or not os.path.exists(icx_path(icx_dir, c))]
-    if miss:
-        raise PrepareError(f'{len(miss)} of the 720 have no CT in {cases_dir} or no ImageCAS-X label in {icx_dir} '
-                           f'(e.g. {miss[:3]}); fetch with trillium/fetch_cases.py and icx4/lib/fetch_icx.py')
+    no_ct = [c for c in ids if not os.path.exists(os.path.join(cases_dir, c, 'ct.nii.gz'))]
+    no_lab = [c for c in ids if not os.path.exists(icx_path(icx_dir, c))]
+    if no_ct or no_lab:
+        raise PrepareError(f'{len(no_ct)} of the 720 have no CT in {cases_dir} (e.g. {no_ct[:3]}) and '
+                           f'{len(no_lab)} have no ImageCAS-X label in {icx_dir} (e.g. {no_lab[:3]}); fetch with '
+                           'trillium/fetch_cases.py and icx4/lib/fetch_icx.py, and set JANUS1L_ICX to the label '
+                           'directory (default $JANUS0/icx)')
     for d in ('imagesTr', 'labelsTr'):
         os.makedirs(os.path.join(p['raw'], d), exist_ok=True)
     open(os.path.join(p['raw'], OWN), 'w').write('made by trillium/janus1l (#306)\n')

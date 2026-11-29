@@ -3,7 +3,8 @@
   check | prepare | train a1|a2 | predict | transfer | collect | status | s-train | s-look   [--a1-only]
 
 Environment: SCRATCH; JANUS0 (default $SCRATCH/janus0), JANUS1L_JOB0 ($SCRATCH/j1l_job0), JANUS1L_WORK ($SCRATCH/j1l),
-JANUS1L_VENV ($HOME/icx14-venv), JANUS1L_CASES ($SCRATCH/asclepius/cases), JANUS0_COMPILE (t|f; L-A31),
+JANUS1L_VENV ($HOME/icx14-venv), JANUS1L_CASES ($SCRATCH/asclepius/cases), JANUS1L_ICX (the ImageCAS-X labels prepare
+reads, $JANUS0/icx; predict and collect always score against $JANUS0/icx), JANUS0_COMPILE (t|f; L-A31),
 JANUS1L_SELECT_SHA256 (must be 73d6717b...462f), JANUS1L_RULE_T_SHA256 (collect and s-look's second part: the posted
 hash), JANUS1L_A1_ONLY=1 or --a1-only (L-A14's fallback), JANUS1L_DRYRUN=1 (print every job script, submit nothing).
 """
@@ -15,7 +16,7 @@ import sys
 
 from janus1f import pins, split
 
-from . import cases, config, guards, jobs, ledger, sbatch, selftest
+from . import cases, config, guards, jobs, ledger, prepare, sbatch, selftest
 
 
 class Refuse(RuntimeError):
@@ -32,7 +33,8 @@ def context(env=None):
     if not scratch:
         raise Refuse('$SCRATCH is not set (run this on trillium-gpu.scinet.utoronto.ca)')
     home = env.get('HOME', '~')
-    return dict(R=config.ROOT, J0=env.get('JANUS0') or os.path.join(scratch, 'janus0'),
+    j0 = env.get('JANUS0') or os.path.join(scratch, 'janus0')
+    return dict(R=config.ROOT, J0=j0, ICX=env.get('JANUS1L_ICX') or os.path.join(j0, 'icx'),
                 W0=env.get('JANUS1L_JOB0') or os.path.join(scratch, 'j1l_job0'),
                 W=env.get('JANUS1L_WORK') or os.path.join(scratch, 'j1l'),
                 VENV=env.get('JANUS1L_VENV') or os.path.join(home, 'icx14-venv'),
@@ -107,6 +109,21 @@ def need_check(ctx):
 
 
 # ------------------------------------------------------------------------------------------------ check
+def icx_line(ctx, sp):
+    """#402: the label directory prepare will read holds a label for each of the 720 (write_raw's check, at C6)."""
+    d = jobs.icx_dir(ctx)
+    if not os.path.isdir(d):
+        if ctx['DRY']:
+            return f'dry run: no {d}; ImageCAS-X labels not checked'
+        raise Refuse(f'no ImageCAS-X label directory {d}: set JANUS1L_ICX to the full label set')
+    n = sum(f.endswith('.coronary.nii.gz') for f in os.listdir(d))
+    miss = [c for c in cases.index718(sp) if not os.path.exists(prepare.icx_path(d, c))]
+    if miss:
+        raise Refuse(f'{len(miss)} of the 720 have no ImageCAS-X label in {d} ({n} *.coronary.nii.gz there; '
+                     f'e.g. {miss[:3]}): set JANUS1L_ICX to the full label set')
+    return f'ImageCAS-X labels for prepare (JANUS1L_ICX): {d}, {n} *.coronary.nii.gz, all 720 present OK'
+
+
 def check_lines(ctx):
     """Everything `check` prints and refuses on, except the self-tests and the dry run."""
     out = []
@@ -120,6 +137,7 @@ def check_lines(ctx):
                f"{config.D60_SHA256[:8]}... OK")
     out.append(f"JANUS0_COMPILE = {guards.compile_value({'JANUS0_COMPILE': ctx['COMPILE']})} (training; "
                'inference always f)')
+    out.append(icx_line(ctx, sp))
     m = jobs.model_dir(ctx)
     if os.path.isdir(m):
         pins.check_file(os.path.join(m, 'plans.json'), pins.PLANS_SHA256, "Janus 0's plans.json (Step T)")

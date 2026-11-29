@@ -2,8 +2,8 @@
 `check` prints them (the dry run). Each script is its SBATCH header (`sbatch.header`) + a preamble + its body.
 
 Context keys (`ctx`): R (repository), J0 ($SCRATCH/janus0), W0 ($SCRATCH/j1l_job0), W ($SCRATCH/j1l), VENV, CASES
-(CTs, $SCRATCH/asclepius/cases), COMPILE (JANUS0_COMPILE), A1_ONLY (L-A14's fallback), RTS (rule_t.json's posted
-sha256, collect only).
+(CTs, $SCRATCH/asclepius/cases), ICX (JANUS1L_ICX: the ImageCAS-X labels prepare reads, default $J0/icx), COMPILE
+(JANUS0_COMPILE), A1_ONLY (L-A14's fallback), RTS (rule_t.json's posted sha256, collect only).
 """
 import os
 import shlex
@@ -17,6 +17,11 @@ PRED = (f'-c {config.CONF} -p {config.PLANS} -chk checkpoint_final.pth --disable
 
 def model_dir(ctx):
     return os.path.join(ctx['J0'], config.J0_MODEL_REL)
+
+
+def icx_dir(ctx):
+    """The ImageCAS-X label directory `prepare` reads (JANUS1L_ICX, #402). predict and collect keep $J0/icx."""
+    return ctx.get('ICX') or os.path.join(ctx['J0'], 'icx')
 
 
 def fold_dir(ctx, fold, trainer=config.TRAINER):
@@ -49,7 +54,7 @@ def script(kind, name, ctx, body):
 # ------------------------------------------------------------------------------------------------ prepare
 def prepare(ctx):
     body = f"""# ---- prepare: dataset 718 (the 620 + the locked 100), Janus 0's plans moved -tp = -sp, preprocess only
-python -m janus1l.prepare "$W" "$M" "$CASES" "$J0/icx" 20
+python -m janus1l.prepare "$W" "$M" "$CASES" {shlex.quote(icx_dir(ctx))} 20
 """
     return script('prepare', 'janus1l-prepare', ctx, body)
 

@@ -62,7 +62,7 @@ from segqueue14 import labels as SQ  # noqa: E402
 from segtrain import pool_seal  # noqa: E402
 
 FREEZE_VERSION = 'foxtrot-j1f-r4-1'
-RULE_SHA256 = None                       # set by the PR that freezes this file: stage2_labels.py's sha256
+RULE_SHA256 = '128e7c755e69f6ad92e23f5ded93d6ec111852d716736f324a8f142a35b33833'   # stage2_labels.py
 D35_FILE = os.path.join(ROOT, 'experiments', 'Delta', 'r10', 'd35_decision_set_proposal.json')
 D35_SHA256 = '1a75fe41ffe44aa37c884b723c066a6b8cd3669164e0c670b6439028c2b966b1'      # A33, Round 10
 POOL_LIST = os.path.join(ROOT, 'configs', 'segqueue14', 'pool-2026-10.txt')
@@ -227,7 +227,7 @@ def geometry(masks, sp, info):
     s2 = np.logical_or.reduce([get(c) for c in drawn2])
     names = [n for n in SQ.ALL_NAMES if n not in R.STAGE2 and n not in R.MATERIALS]
     stack = np.stack([get(n) for n in names])
-    four = SQ.collapse_to_four(stack, names)
+    four = SQ.collapse_to_four(stack, names) != 0      # uint8 0/1 -> bool masks
     tree = np.logical_or.reduce(list(four))
     skel = S._skeleton(tree)
     for gi, g in ((1, 'LAD'), (2, 'LCx'), (3, 'RCA')):
@@ -269,7 +269,7 @@ def scorer_map(masks, info, c):
     z = np.zeros(next(iter(masks.values())).shape, bool)
     names = [n for n in SQ.ALL_NAMES if n != c and n not in R.MATERIALS]
     stack = np.stack([masks.get(n) if masks.get(n) is not None else z for n in names])
-    four = SQ.collapse_to_four(stack, names)
+    four = SQ.collapse_to_four(stack, names) != 0      # uint8 0/1 -> bool masks
     lab = np.zeros(z.shape, np.uint8)
     for i in range(4):
         lab[four[i] & (lab == 0)] = i + 1

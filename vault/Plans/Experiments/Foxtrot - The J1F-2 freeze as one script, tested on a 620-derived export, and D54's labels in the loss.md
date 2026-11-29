@@ -33,7 +33,21 @@ For [[Candidates/Janus 1-F/Foxtrot v4|Foxtrot v4]] (track 1-F, round 4). Code: `
 
 ## Result
 
-⟨results⟩
+**All checks pass** (`results/test_freeze.json`): the 19 rule checks, the name guard, and five refusals before any
+file opens (a sealed volume, a sealed volume as `__r2`, an acceptance-mode manifest, a four-class manifest, a name
+outside the pool). The reserve reads were never opened; the D35 reads only counted.
+
+**The freeze on the stand-ins** (69 trainable reads: D54 55, D56 5, four-class 9; exit 4):
+- band: LAD 29.5 → 25 mm (clamped), RCA 19.5 mm, LCx 18.5 mm;
+- L1r: the reads' ostial runs have a 99th percentile of 3.11 mm, so the run moves to 4.0 mm. The reads' own L1r
+  there is 0.00038, so 0.02 is confirmed for L1r and K1r;
+- L2d: 30 mm (no read with a gap over 30 mm);
+- floors 0.62–0.97 on 15–16 patients;
+- 35–38 patients per class, but only 2 sources with ≥ 5, hence **not ready**.
+
+**The real pool's trainable patients (counts only):** 185. 137 of them are in ImageCHD, ImageALCAPA, HOCMvalvesSeg
+and CCA200-HF; the rest give two sources with ≥ 5 patients. So "≥ 3 sources" depends on counting those four
+(Foxtrot v4 Q-F4-F2).
 
 **Loss (10 cases, mean):**
 

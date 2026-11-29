@@ -1,0 +1,38 @@
+selftest ok (rule sha256 128e7c755e69f6ad92e23f5ded93d6ec111852d716736f324a8f142a35b33833)
+REFUSED: 2 sealed pool read(s) in the export, e.g. ['BMC-BEO2017-SerialStenosis-CCTA__P1_s5: sealed pool volume BMC-BEO2017-SerialStenosis-CCTA__P1_s5 (D27)', 'BMC-BEO2017-SerialStenosis-CCTA__P1_s5__r2: sealed pool volume BMC-BEO2017-SerialStenosis-CCTA__P1_s5 (D27)'] (D27, D55 Q-F2-1)
+REFUSED: annotator_benchmark_0001: not a pool case (D43 benchmark or ImageCAS)
+REFUSED: ImageCAS__0001: not a pool case (D43 benchmark or ImageCAS)
+REFUSED: NotASource__x: not in the D23 pool list pool-2026-10.txt
+selftest ok (pool 675, trainable volumes 193, D35 volumes 51, reserve volumes 106, sealed volumes 325)
+note: no manifest.json in the export; the name guard alone applies
+export: 79 reads; trainable 69, D35 6 (counts only), reserve 4 (not opened)
+{"band": {"LAD": {"band_mm": 25.0, "frozen": true, "p95_mm": 29.5, "reads": 54}, "LCx": {"band_mm": 18.5, "frozen": true, "p95_mm": 18.2, "reads": 19}, "RCA": {"band_mm": 19.5, "frozen": true, "p95_mm": 19.1, "reads": 54}}, "d56_line": {"D1_absent_share": 0.0545, "D1_icx620_absent": 0.015, "OM1_absent_share": 0.0909, "OM1_icx620_absent": 0.129, "PDA_absent_share": 0.1273, "PDA_icx620_absent": 0.021, "branchless_extended_reads": 5, "d54_reads": 55}, "k1r": {"line": 0.02, "run_mm": 4.0}, "l1r": {"line": 0.02, "reads_l1r_at_run": 0.00038, "run_mm": 4.0, "runs_max_mm": 11.206, "runs_n": 161, "runs_p99_mm": 3.108}, "l2d": {"gap_mm": 30.0, "gap_p99_mm": 0.5, "reads": 54, "share_over_30": 0.0}, "reads_by_kind": {"D54": 55, "D56": 5, "four": 9}, "trained": []}
+S1 {'trainable_patients_drawn': 35, 'threshold': 30, 'sources_with_5': 2, 'floor_patients': 16, 'floor': 0.6154, 'train': False, 'd35_tier': 'counts'}
+S2 {'trainable_patients_drawn': 38, 'threshold': 30, 'sources_with_5': 2, 'floor_patients': 16, 'floor': 0.9032, 'train': False, 'd35_tier': 'counts'}
+S3 {'trainable_patients_drawn': 37, 'threshold': 30, 'sources_with_5': 2, 'floor_patients': 16, 'floor': 0.8966, 'train': False, 'd35_tier': 'counts'}
+SN {'trainable_patients_drawn': 35, 'threshold': 30, 'sources_with_5': 2, 'floor_patients': 15, 'floor': 0.9286, 'train': False, 'd35_tier': 'counts'}
+Conus {'trainable_patients_drawn': 37, 'threshold': 30, 'sources_with_5': 2, 'floor_patients': 16, 'floor': 0.8148, 'train': False, 'd35_tier': 'counts'}
+RMA {'trainable_patients_drawn': 38, 'threshold': 30, 'sources_with_5': 2, 'floor_patients': 16, 'floor': 0.9677, 'train': False, 'd35_tier': 'counts'}
+NOT READY: too few reads for any stage-2 class; J1F-2 waits (F-A23)
+freeze_standin.json sha256 36c9bc9e84ee1aa9b721e08c761ee3108be02acc2a2815eeae7d449c3998d754  exit 4
+note: no manifest.json in the export; the name guard alone applies
+REFUSED: 1 sealed pool read(s) in the export, e.g. ['BMC-BEO2017-SerialStenosis-CCTA__P1_s5: sealed pool volume BMC-BEO2017-SerialStenosis-CCTA__P1_s5 (D27)'] (D27, D55 Q-F2-1)
+note: no manifest.json in the export; the name guard alone applies
+REFUSED: 1 sealed pool read(s) in the export, e.g. ['BMC-BEO2017-SerialStenosis-CCTA__P1_s5__r2: sealed pool volume BMC-BEO2017-SerialStenosis-CCTA__P1_s5 (D27)'] (D27, D55 Q-F2-1)
+note: no manifest.json in the export; the name guard alone applies
+REFUSED: Nowhere__x1: not in the D23 pool list pool-2026-10.txt
+REFUSED: the export was written with --acceptance-scoring (sealed reads included)
+REFUSED: the export was written --four-class: extended reads were collapsed, nothing can be frozen
+{
+ "ALL": true,
+ "d35_opened_counts_only": true,
+ "freeze_exit": 4,
+ "freeze_selftest": true,
+ "refuse_a_sealed_volume": true,
+ "refuse_b_sealed_patient_r2": true,
+ "refuse_c_acceptance": true,
+ "refuse_d_four_class": true,
+ "refuse_e_not_in_pool": true,
+ "reserve_never_opened": true,
+ "rule_selftest": true
+}

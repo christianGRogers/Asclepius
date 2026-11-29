@@ -42,7 +42,7 @@ names Atlas v4's Q-F4-1; I used only what D56 says.
 | **Labels and loss** | Four-class and D56 reads: parent = {parent ∪ trained children}. D54 reads: every class singleton, parent singleton, undrawn branches absent read-wide. Materials dropped first. Ignore 19 on disk, sets as fixed codes ≥ 20. **D54 makes the loss see a sprawling septal** that round 2's unflagged sets let pass for free (§2.3) | Settled |
 | **Band, L1r, L2d, K1r, read counts** | Band: from D54 reads only. L1r/K1r: run length re-checked on the reads' own ostial runs. L2d: on the reads' own component gaps. Counts: positives from D54 reads; floors from D54–D54 pairs; confirmed-absent counts printed (§2.4) | Rules settled; numbers at the freeze |
 | **D55 in stage 2** | Q-F2-1 yes: sealed extended reads only at D27's single look, as a report; the freeze refuses any sealed patient. Q-F2-2 no: no J1F-B. F-A32 in force: J1F-2's look carries the same vessel-source table, against the shipped stage-1 vessels and, if adopted in time, 1-L's (§3) | Settled |
-| **The freeze** | `j1f2_freeze.py`, one script, one command; refuses before opening; computes the band, L1r's run, L2d's distance, K1r's line, the counts, the floors and D56's line. **Tested on a 620-derived export: ⟨…⟩** (§4) | Settled |
+| **The freeze** | `j1f2_freeze.py`, one script, one command; refuses before opening; computes the band, L1r's run, L2d's distance, K1r's line, the counts, the floors and D56's line. **Tested on a 620-derived export: every refusal holds before a file opens; band, run (3 → 4 mm), gap (30 mm), floors and counts all computed; exit 4 (not ready: 2 sources with ≥ 5)** (§4) | Settled |
 | Round 3 §5 items 1–5 | 1–3: the freeze. 4: §3. 5: no measured second-reader branch study exists; F-A27's lines stand, and the item closes when J1F-A is submitted (§5) | Settled |
 | **Converged?** | **Yes: stage 2's shape and procedure can be ruled converged now.** What is left is numbers the frozen script prints and a stop table for every outcome (§6) | §6 |
 
@@ -250,7 +250,8 @@ shipped stage-1 model, so its look needs the same vessel-source rule, pre-regist
 ### 4.1 The script
 
 `experiments/Foxtrot/j1f_r4/j1f2_freeze.py`, with the rule it imports, `stage2_labels.py`. Neither reads a CT. It
-pins the scorer of record (`5221032f…2e5b`), `labels.py` (`5f69b5be…0a4b`), the seal (`e71141b4…0690`, through
+pins the rule (`stage2_labels.py`, `128e7c75…3833`; the stand-in run checked the rule's hash by value, and the
+pin was written into the script after it), the scorer of record (`5221032f…2e5b`), `labels.py` (`5f69b5be…0a4b`), the seal (`e71141b4…0690`, through
 `pool_seal`) and the D35 file (`1a75fe41…66b1`), and refuses any other.
 
 **Refusals (exit 2), all before any read file is opened:**
@@ -291,7 +292,35 @@ D54 (70 %), D56 (15 %) and four-class (15 %) first reads, seed copies (3 %), spe
 a perturbed second reader on 45 % of cases. Names are trainable pool volumes, plus 4 D35 names, 2 reserve names and
 one ImageCHD name. `test_freeze.py` runs the freeze on it and on altered copies.
 
-⟨results⟩
+**Every check passed** (`results/test_freeze.json`, `ALL: true`; log `results/test_freeze.log`): the rule's 19
+self-test checks, the freeze's name-guard self-test, the run on the stand-ins (exit 4, as expected: see below), and
+five refusals, each exiting 2 with `load_read` replaced by a function that fails if called (a sealed volume; a sealed
+volume as `__r2`; a manifest saying `--acceptance-scoring`; one saying `--four-class`; a name outside the pool). The 4
+reserve reads were never opened; the 6 D35 reads were opened for counts only.
+
+**The freeze on the stand-ins** (79 reads: 69 trainable, 6 D35, 4 reserve; `results/freeze_standin.json`, sha256
+`36c9bc9e…d754`):
+
+| Output | Value on the stand-ins | What it shows |
+|---|---|---|
+| Reads by kind (trainable) | D54 55, D56 5, four-class 9 | the classifier; 3 % seed copies and 5 % specks did not make a read D54 |
+| D56's line | 5 branchless extended reads; D1 / OM1 / PDA absent in 5.5 % / 9.1 % / 12.7 % of D54 reads (ImageCAS-X: 1.5 / 12.9 / 2.1 %) | the reader model drops each branch with p = 0.08–0.10; no alert (all < 30 %) |
+| Band | LAD p95 29.5 mm → **25** (clamped); RCA 19.1 → **19.5**; LCx (SN) 18.2 → **18.5**; 54 / 54 / 19 reads | the clamp and the rounding; septals traced to 45 mm push the LAD group to the cap |
+| L1r's run | runs: 161, 99th percentile **3.11 mm**, max 11.2 mm → run **4.0 mm**; the reads' own L1r at 4.0 mm **0.00038** (cap 0.01) → 0.02 confirmed for L1r and K1r | the grid moves when the reads' ostia are longer than 3 mm: some synthetic septals leave the LAD at a shallow angle and lie along it for a few mm |
+| L2d | 54 reads, gap 99th percentile 0.5 mm, 0 % over 30 mm → **30 mm** | connected branches never trip it |
+| Counts | 35–38 trainable patients per class, **sources with ≥ 5: 2** | → **not ready (exit 4)**, though every floor but S1's is well above 0.6 |
+| Floors | S1 0.615, S2 0.903, S3 0.897, SN 0.929, Conus 0.815, RMA 0.968 (15–16 patients, recall 1.0 each) | the S1/S2 swap (p = 0.08) lands on S1's naming; a missed piece would lower recall |
+| Lengths (report) | S1–S3 median 25–32 mm, max 49 mm; Conus 25 / 35; RMA 18 / 34; SN 20 / 27 | synthetic, as built |
+
+- **Exit 4 is the right answer here.** The stand-in names come from trainable pool patients outside the D29 strata and
+  the suspect-spacing set, and only two sources there have ≥ 5 patients.
+- **That is also a finding about the real pool** (counts only, from the seal, D35 and pool lists). The trainable
+  pool is **185 patients**: ImageCHD 63, Taiwan 34, ImageALCAPA 30, HOCMvalvesSeg 24, CCA200-HF 20,
+  Mendeley-SDN-cy54ttk3fj 8, Figshare-EpicardialFat-CE 4, VMR 1, Kaggle-CAD 1.
+  - **Without ImageCHD, ImageALCAPA, HOCMvalvesSeg and CCA200-HF, no stage-2 class can reach "≥ 3 sources with
+    ≥ 5"** until the reserve (78 patients) is released after A35.
+  - The freeze counts them, as the rule's "trainable patients" does (D29 governs acceptance strata; the spacing set
+    is held out of geometry only). Q-F4-F2 (§8) asks the lead to confirm that.
 
 ### 4.3 The trainer's side (for the stage-2 `role:swe` issue, later)
 
@@ -327,7 +356,7 @@ R=$SCRATCH/asclepius/repo
 git -C $R fetch origin dev && git -C $R checkout dev && git -C $R pull --ff-only
 python $R/experiments/Foxtrot/j1f_r4/stage2_labels.py selftest      # "selftest ok (rule sha256 ...)"
 python $R/experiments/Foxtrot/j1f_r4/j1f2_freeze.py selftest        # "selftest ok (pool 675, ...)"
-srun --account=def-aso22 --time=4:00:00 --cpus-per-task=4 --mem=32G \
+srun --account=def-aso22 --time=8:00:00 --cpus-per-task=4 --mem=32G \
   python $R/experiments/Foxtrot/j1f_r4/j1f2_freeze.py --export $SCRATCH/j1f2/export \
   --out $SCRATCH/j1f2/j1f2_freeze.json | tee $SCRATCH/j1f2/freeze.txt
 sha256sum $SCRATCH/j1f2/j1f2_freeze.json
@@ -341,7 +370,8 @@ sha256sum $SCRATCH/j1f2/j1f2_freeze.json
   never a locked, sealed or D35 score, so it is not a look.
 - **Exit 0:** the PM copies the file to `configs/janus1/j1f2_freeze.json` in one PR and pins its sha256. J1F-2 is
   submitted on that file, and the numbers never move after submission.
-- Run time: about 10 s per read on one core here; a 300-read export is under an hour.
+- Run time: 79 stand-in reads (24 double-read volumes) took about 35 min on one core here, most of it the
+  inter-read pairs. A 300-read export is a few hours, inside the 8-hour `srun`.
 
 ## 5. Round 3 §5, item by item
 
@@ -395,7 +425,7 @@ finding that §4.3 cannot be built as written.
 >   D56's line, from one SegQueue14 export, posted with its sha256 and pinned as `configs/janus1/j1f2_freeze.json`.
 >   It refuses any sealed-pool patient.
 
-## 8. A question for the lead (only if the alert fires)
+## 8. Questions for the lead
 
 **Q-F4-F1. If the freeze's D1, OM1 or PDA absent share among D54 reads exceeds 30 %, should D54 apply per group?**
 - **The problem.** D54 is read-wide. A read that draws only an OM1 makes every septal left inside the LAD a negative
@@ -406,6 +436,16 @@ finding that §4.3 cannot be built as written.
 - **Recommended: keep D54 as it is unless the alert fires.** ImageCAS-X's rates (1.5 %, 12.9 %, 2.1 %) give the
   scale: a share far above them is evidence the absence is not real. The freeze prints all three, so the lead decides
   on numbers, before J1F-2 is submitted. Nothing else changes.
+
+**Q-F4-F2. Do ImageCHD, ImageALCAPA, HOCMvalvesSeg and CCA200-HF patients count towards a stage-2 class's
+"≥ 3 sources with ≥ 5 trainable patients"?**
+- **The problem.** Of the 185 trainable pool patients, 137 are in those four sources. The rest give only two sources
+  with ≥ 5 patients (Taiwan 34, cy54ttk3fj 8). Without them no stage-2 class can pass the rule before the reserve is
+  released (A35).
+- **Recommended: yes, for counts.** They are trainable reads. D29 governs how acceptance is reported, not what
+  trains. The spacing-suspect volumes stay out of the band, run and gap statistics, as the freeze does now, because
+  their millimetres are not trusted. If the lead says no, the freeze gains one exclusion line, and J1F-2 waits for the
+  reserve.
 
 ## 9. What would change this plan
 

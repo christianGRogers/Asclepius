@@ -70,7 +70,7 @@ RUN_MAX = 6.0
 COUNT, COUNT_RAISED, SOURCES, PER_SOURCE, FLOOR, FLOOR_N, BAND_N = 30, 45, 3, 5, 0.6, 10, 10
 SALT = 'asclepius-j1f2-freeze:'
 ICX_ID = re.compile(r'(?<![0-9a-z])c\d{4}(?![0-9])')
-MARGIN_MM = 35.0
+BAND_WIN = 26.0           # > the band's 25 mm clamp
 
 
 class Refuse(RuntimeError):
@@ -164,7 +164,7 @@ def load_read(export, name):
         sp = np.array(im.header.get_zooms()[:3], float)
     fg = np.logical_or.reduce([m for m in masks.values()])
     if fg.any():
-        mg = np.ceil(MARGIN_MM / sp).astype(int)
+        mg = (2, 2, 2)          # every voxel of the read lies in its bounding box: nothing outside is measured
         sl0 = ndi.find_objects(fg.astype(np.uint8))[0]
         sl = tuple(slice(max(s.start - m, 0), min(s.stop + m, n)) for s, m, n in zip(sl0, mg, fg.shape))
         masks = {k: v[sl] for k, v in masks.items()}
@@ -226,23 +226,25 @@ def ostium_runs(skel, territory, child, sp):
     return runs
 
 
-def gaps(stage2, others, sp, cap=60.0):
-    """Per 26-component (>= 20 voxels) of `stage2`: its gap (mm) to every other coronary voxel (`others` minus the
-    component). Capped at `cap` (nothing within the window)."""
+def gaps(stage2, others, sp, cap=51.0):
+    """Per 26-component (>= 20 voxels) of `stage2`: its gap (mm) to every other coronary voxel (`others` and the
+    other stage-2 components, minus the component). Exact below `cap`; `cap` when nothing lies within it."""
     out = []
     comp, n = ndi.label(stage2, LB.S26)
-    mg = np.ceil(cap / sp).astype(int)
+    mg = np.ceil(cap / sp).astype(int) + 1
     sizes = np.bincount(comp.ravel(), minlength=n + 1)
     for i, sl in enumerate(ndi.find_objects(comp), 1):
         if sizes[i] < LB.MIN_DRAWN_VOX:
             continue
         win = tuple(slice(max(s.start - m, 0), s.stop + m) for s, m in zip(sl, mg))
         c = comp[win] == i
-        o = (others[win] | (stage2[win] & ~c)) & ~c
+        o = (others[win] | stage2[win]) & ~c
         if not o.any():
             out.append(cap); continue
-        d = ndi.distance_transform_edt(~o, sampling=sp)
-        out.append(round(min(float(d[c].min()), cap), 3))
+        ob = np.argwhere(o & ~ndi.binary_erosion(o)) * sp       # the nearest voxel of a set is on its surface
+        cb = np.argwhere(c & ~ndi.binary_erosion(c)) * sp
+        d, _ = cKDTree(ob).query(cb, distance_upper_bound=cap)
+        out.append(round(min(float(d.min()), cap), 3))
     return out
 
 
@@ -280,8 +282,13 @@ def analyse(args):
         host = np.logical_or.reduce([vessel[h] if h in vessel else clean.get(h, z) for h in LB.BAND_HOSTS[g]])
         if not host.any():
             continue
-        d = ndi.distance_transform_edt(~host, sampling=sp)
-        v = d[np.logical_or.reduce(drawn) & ~host]
+        dm = np.logical_or.reduce(drawn)
+        # exact below BAND_WIN mm: a host voxel outside the window is >= BAND_WIN mm from every drawn voxel
+        mg = np.ceil(BAND_WIN / sp).astype(int) + 1
+        win = tuple(slice(max(a.start - m, 0), a.stop + m) for a, m in zip(ndi.find_objects(dm.astype(np.uint8))[0], mg))
+        hw = host[win]
+        d = ndi.distance_transform_edt(~hw, sampling=sp) if hw.any() else np.full(hw.shape, BAND_WIN)
+        v = np.minimum(d[dm[win] & ~hw], BAND_WIN)
         row['band'][g] = np.bincount(np.minimum((v / 0.25).astype(int), 400), minlength=401).tolist()
     # L1r: ostium runs and trunk length per parent group
     skel = SC._skeleton(tree) & tree

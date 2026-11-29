@@ -77,12 +77,20 @@ def bit(*names):
     return np.uint32(v)
 
 
+def _box(mask, pad=1):
+    sl = ndi.find_objects(mask.astype(np.uint8))[0]
+    return tuple(slice(max(a.start - pad, 0), a.stop + pad) for a in sl)
+
+
 def clean_channel(mask, sp):
     """(kept, specks) for one branch channel: kept = the 26-components that pass the size rule."""
     mask = np.asarray(mask, bool)
+    kept, specks = np.zeros_like(mask), np.zeros_like(mask)
     if not mask.any():
-        return mask, np.zeros_like(mask)
-    comp, n = ndi.label(mask, S26)
+        return kept, specks
+    box = _box(mask)
+    m = mask[box]
+    comp, n = ndi.label(m, S26)
     keep = np.zeros(n + 1, bool)
     sizes = np.bincount(comp.ravel(), minlength=n + 1)
     for i, sl in enumerate(ndi.find_objects(comp), 1):
@@ -90,21 +98,25 @@ def clean_channel(mask, sp):
             continue
         ext = max((s.stop - s.start) * z for s, z in zip(sl, sp))
         keep[i] = ext >= MIN_DRAWN_MM
-    kept = keep[comp] & mask
-    return kept, mask & ~kept
+    k = keep[comp] & m
+    kept[box] = k
+    specks[box] = m & ~k
+    return kept, specks
 
 
 def residue_reason(name, ch, masks):
     """Why branch channel `ch` of class `name` looks like an unfinished seed copy, or None."""
+    box = _box(ch)
     for v in VESSELS:
         if v in masks and v not in TERRITORY[name]:
-            k = int(np.count_nonzero(ch & masks[v]))
+            k = int(np.count_nonzero(ch[box] & masks[v][box]))
             if k >= RESIDUE_FOREIGN_VOX:
                 return f'{name} covers {k} voxels of {v}'
     par = [masks[p] for p in OWN[name] if p in masks]
     pv = int(np.count_nonzero(np.logical_or.reduce(par))) if par else 0
-    if pv and ch.sum() >= RESIDUE_PARENT_SHARE * pv:
-        return f'{name} is {ch.sum() / pv:.2f} of its parent channel'
+    nv = int(np.count_nonzero(ch[box]))
+    if pv and nv >= RESIDUE_PARENT_SHARE * pv:
+        return f'{name} is {nv / pv:.2f} of its parent channel'
     return None
 
 

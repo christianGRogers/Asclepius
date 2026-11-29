@@ -111,6 +111,7 @@ def build(cid, path, reader=1):
         return unit(u + (0 if reader == 1 else rng.normal(0, .08, 3)))
     trunk = lab == 2
     a_lad = arc(trunk, ostium_end(trunk, sp, lab == 1), sp)
+    e_lad = ndi.distance_transform_edt(trunk, sampling=sp)
     La = float(np.nanmax(np.where(np.isfinite(a_lad), a_lad, np.nan)))
     pda = np.argwhere(lab == 11)
     tubes = {}
@@ -120,13 +121,14 @@ def build(cid, path, reader=1):
         cand = np.argwhere(trunk & (np.abs(a_lad - f * La) < 1.0))
         if not len(cand):
             continue
-        p0 = cand[0] * sp
+        p0 = cand[np.argmax(e_lad[tuple(cand.T)])] * sp          # on the trunk's centreline
         tgt = (pda[np.argmin(np.linalg.norm(pda * sp - p0, axis=1))] * sp) if len(pda) else cen
         L = (lo + (hi - lo) * u01(cid, 1 + k + len(tubes))) * scale
         tubes[name] = tube(sh, sp, p0, jitter(unit(tgt - p0)), L, rad)
     rca = lab == 4
     if rca.any():
         a_r = arc(rca, ostium_end(rca, sp), sp)
+        e_rca = ndi.distance_transform_edt(rca, sampling=sp)
         Lr = float(np.nanmax(np.where(np.isfinite(a_r), a_r, np.nan)))
         for name, at, lo, hi, p in (('Conus', 8, 10, 25, .8), ('SN', 3, 15, 30, .4), ('RMA', .5, 25, 55, .9)):
             if u01(cid, 20 + len(name)) > p:
@@ -135,7 +137,7 @@ def build(cid, path, reader=1):
             cand = np.argwhere(rca & (np.abs(a_r - a0) < 1.0))
             if not len(cand):
                 continue
-            p0 = cand[0] * sp
+            p0 = cand[np.argmax(e_rca[tuple(cand.T)])] * sp      # on the RCA's centreline
             d = unit(p0 - cen) if name != 'SN' else unit(np.array([0., 0., 1.]) + .3 * unit(p0 - cen))
             L = (lo + (hi - lo) * u01(cid, 30 + k + len(name))) * scale
             tubes[name] = tube(sh, sp, p0, jitter(d), L, rad)

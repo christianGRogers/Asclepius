@@ -143,6 +143,8 @@ jobs:
     # does not install, so they would only ever skip there. Here they run on
     # CPU against the real nnU-Net code, and a skip is a failure. Nothing here
     # touches a cluster, a GPU or any case data: the fixtures are synthetic.
+    # test_ppinputs.py runs the real nnUNetv2_preprocess for both launchers'
+    # dataset.json placement and preprocess guard (#404).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -157,7 +159,7 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu torch
           pip install "nnunetv2==2.8.1"
       - name: Launcher and trainer tests
-        run: pytest -q -rs --junitxml=junit-janus1l.xml tests/test_janus1l.py tests/test_finetune.py
+        run: pytest -q -rs --junitxml=junit-janus1l.xml tests/test_janus1l.py tests/test_finetune.py tests/test_ppinputs.py
       - name: Fail if any of these skipped
         if: always()
         run: |

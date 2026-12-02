@@ -78,9 +78,14 @@ Any mismatch stops `check`.
 - `dataset.json` has `"ignore": 13`.
 - Step T's plans are moved with `-tp` equal to `-sp` and checked (L-A21, Step T's sha256, `batch_dice` False).
 - Janus 0's fingerprint is placed.
+- `dataset.json` is copied, byte for byte, to `nnUNet_preprocessed/Dataset719_J1F/` (nnU-Net's planning step would
+  have; #404) on every run, resumed runs included. An existing copy must be identical, and the copy must pass the
+  `"ignore": 13` check.
 - Then `nnUNetv2_preprocess` runs, and nothing else.
 
 `prep` refuses on any of these:
+- a preprocessed `dataset.json` that differs from the raw one, or a missing `dataset.json`,
+  `dataset_fingerprint.json` or plans file in the preprocessed folder before `nnUNetv2_preprocess` (#404);
 - the converter counts differ from F0-r2's line (`d3` 47, `d4_to_lad` 2, `other_lcx` 20, `other_nearest` 1, `other_ignore` 8);
 - a 255 is left in a label;
 - a locked, sealed or unknown id is in `imagesTr`, `labelsTr` or the preprocessed folder;

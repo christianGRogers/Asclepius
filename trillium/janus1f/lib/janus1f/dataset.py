@@ -13,7 +13,10 @@ In order, each step refusing on doubt:
   5. Step T's plans.json (sha256 pinned) placed as Dataset715_ICX4/<P>.json, `nnUNetv2_move_plans_between_datasets
      -s 715 -t 719 -sp P -tp P`, Janus 0's dataset_fingerprint.json (pinned) placed; L-A21's check (`janus1f.plans`);
      no plan_experiment, no extract_fingerprint; a class-weight file refuses (Step T: unweighted DiceCE);
-  6. `nnUNetv2_preprocess` only; then no locked id in the preprocessed folder; splits_final.json (F-A20) written and
+  6. raw dataset.json copied byte for byte to $nnUNet_preprocessed/Dataset719_J1F/ (nnU-Net's planning step would;
+     an existing copy must be identical), the copy read by check_dataset_json, and every input preprocess reads from
+     there checked (#404), on every run, so a run resuming after .plans_done places it too;
+     then `nnUNetv2_preprocess` only; then no locked id in the preprocessed folder; splits_final.json (F-A20) written and
      checked.
 """
 import json
@@ -25,7 +28,7 @@ import time
 
 import numpy as np
 
-from . import pins, plans as plans_check, split
+from . import pins, plans as plans_check, ppinputs, split
 
 DS_ID, DS = 719, 'Dataset719_J1F'
 SRC_ID, SRC = 715, 'Dataset715_ICX4'
@@ -235,6 +238,22 @@ def place_plans(work, j0_model_dir):
     return 'plans check OK (Step T b7178bbc...3cc2, fingerprint e41c772f...7e05, batch_dice False)'
 
 
+def place_preprocess_inputs(work):
+    """dataset.json placed in the preprocessed folder (an existing copy must be identical; the copy must pass
+    check_dataset_json) and every file `nnUNetv2_preprocess` reads from there present, else refuse (#404)."""
+    p = paths(work)
+    msg = ppinputs.place_dataset_json(p['raw'], p['pp'])
+    check_dataset_json(pins.load_json(os.path.join(p['pp'], ppinputs.DATASET_JSON)))
+    ppinputs.check_preprocess_inputs(p['pp'], PLANS)
+    return msg
+
+
+def preprocess(work, n_proc):
+    place_preprocess_inputs(work)
+    run(['nnUNetv2_preprocess', '-d', str(DS_ID), '-plans_name', PLANS, '-c', '3d_fullres',
+         '-np', str(min(n_proc, 10))], nnunet_env(work))
+
+
 def run(cmd, env=None):
     print('[janus1f] +', ' '.join(cmd), flush=True)
     t = time.time()
@@ -267,9 +286,9 @@ def prep(work, layout_json, icx_dir, j0_model_dir, n_proc):
         msg = place_plans(work, j0_model_dir)
         open(os.path.join(work, '.plans_done'), 'w').write(msg)
     print('[janus1f] ' + open(os.path.join(work, '.plans_done')).read(), flush=True)
+    print('[janus1f] ' + place_preprocess_inputs(work), flush=True)
     if not os.path.exists(os.path.join(work, '.preprocess_done')):
-        run(['nnUNetv2_preprocess', '-d', str(DS_ID), '-plans_name', PLANS, '-c', '3d_fullres',
-             '-np', str(min(n_proc, 10))], nnunet_env(work))
+        preprocess(work, n_proc)
         open(os.path.join(work, '.preprocess_done'), 'w').write('ok')
     sf = split.splits_final(sp)
     with open(os.path.join(p['pp'], 'splits_final.json'), 'w') as f:
@@ -296,5 +315,5 @@ def main(argv):
 if __name__ == '__main__':
     try:
         sys.exit(main(sys.argv[1:]))
-    except (PrepError, split.SplitError, pins.PinError) as e:
+    except (PrepError, ppinputs.InputError, split.SplitError, pins.PinError) as e:
         sys.exit(f'[janus1f] {e}')

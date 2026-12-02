@@ -185,6 +185,34 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### Copy from <parent> for branch classes (0.25.9, #406)
+
+For annotators who work the main arteries first: a branch class can now be given
+its parent's current voxels with one button. Seeding is unchanged (D51/D52: a
+branch still becomes a copy of the *seed* on its first selection), and nothing is
+copied by itself. Protocol stays 21, no server change.
+
+- **The button.** While a branch class is selected for editing, a **Copy from
+  <parent>** button shows above the Segment Editor: *Copy from LAD* for D1-D3 and
+  S1-S3, *Copy from LCx* for OM1, OM2 and the ramus, *Copy from RCA* for the conus
+  and RMA. SN, PDA and PLB (D47 Q1) get a picker beside it offering **RCA** or
+  **LCx**, RCA first. No button for LM, LAD, LCx, RCA, the stent or the plaques.
+- **A press.** A branch that is empty, still an untouched copy of the seed, or
+  already exactly the parent is replaced with the parent, no question. A branch
+  with your own edits asks once: **Replace** <branch> with <parent>, **Add**
+  <parent> to <branch> (a union that keeps your edits), or **Cancel**. The parent
+  is never changed, and the branch is shown so you can trim it with Inverse cut.
+  The press is one undo step in the Segment Editor.
+- **At submit.** A branch still voxel for voxel identical to its parent (for SN,
+  PDA and PLB, to RCA or LCx) would label the whole parent as that branch. The
+  submit confirmation names it first ("D1 is still an exact copy of LAD; trim it
+  with Inverse cut, or it is sent empty"), and the export sends it as an empty
+  channel, as an untouched seed copy is (D51 d). Like a seed copy it is not work
+  (D53): a read whose only extended class is such a copy is sent as the four.
+- **Reviewers.** The reviewer's panel edits through the same Segment Editor, so the
+  button shows there too when a branch is selected, and a revision blanks an exact
+  parent copy the same way.
+
 ### A simpler reviewer panel (0.25.8)
 
 Reviewers only; annotators see no change. Protocol stays 21, no server change.

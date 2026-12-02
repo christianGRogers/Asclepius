@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_8_and_protocol_21():
-    assert re.search(r'^__version__ = "0\.25\.8"$', _source(), re.M)
+def test_the_module_is_0_25_9_and_protocol_21():
+    assert re.search(r'^__version__ = "0\.25\.9"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -1380,6 +1380,18 @@ def _extendedview():
     return module
 
 
+def _copyparent():
+    import importlib.util
+    import sys
+
+    if str(REPO / "src") not in sys.path:
+        sys.path.append(str(REPO / "src"))
+    spec = importlib.util.spec_from_file_location("copyparent_406", LIB / "copyparent.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _surfaces():
     import importlib.util
 
@@ -1630,6 +1642,8 @@ _D51_METHODS = (
     "showExtendedIfWorked", "extendedSegmentIds", "setExtendedShown", "submitsExtended",
     "orderSegments", "copySegmentIntoEveryClass", "copySegmentIntoClasses",
     "segmentIdFor", "exportSubmission", "_classMask", "_segmentMask", "sourceGeometry",
+    # #406: Copy from <parent>.
+    "_storedVoxels", "parentCopyOf", "parentCopies", "branchState", "copyParentInto",
 )
 
 
@@ -1736,6 +1750,7 @@ def _fake_slicer(np):
     class SegmentationsLogic:
         """``vtkSlicerSegmentationsModuleLogic``: the in-place, one-segment write."""
         MODE_REPLACE = 0
+        MODE_MERGE_MAX = 1
 
         @staticmethod
         def GetSegmentBinaryLabelmapRepresentation(node, segmentId, image):
@@ -1744,7 +1759,11 @@ def _fake_slicer(np):
 
         @staticmethod
         def SetBinaryLabelmapToSegment(image, node, segmentId, mode):
-            node.masks[segmentId] = image.mask.copy()
+            old = node.masks.get(segmentId)
+            if mode == 1 and old is not None:              # MODE_MERGE_MAX: a union
+                node.masks[segmentId] = np.maximum(old, image.mask)
+            else:
+                node.masks[segmentId] = image.mask.copy()
             # As Slicer does: the other segments keep their surfaces; this one
             # gets its own if the segmentation shows surfaces.
             node.segmentWrites = getattr(node, "segmentWrites", []) + [segmentId]
@@ -1804,6 +1823,7 @@ def _d51_logic(np, assignment=True, extended=True, seed=True, shape=(4, 6, 6)):
     namespace = {"slicer": _fake_slicer(np), "vtk": _Vtk, "labels": labels,
                  "labelfile": labelfile, "inversecut": _inversecut(),
                  "surfaces": _surfaces(), "extendedview": _extendedview(),
+                 "copyparent": _copyparent(),
                  "_geometryOf": lambda node: None}
     module = ast.Module(body=helpers + [ast.ClassDef(
         name="Logic", bases=[], keywords=[], body=body, decorator_list=[])],
@@ -2418,3 +2438,194 @@ def test_d54_the_panel_sets_no_complete_groups_and_keeps_carried_ones():
         in opened
     export = _body("SegQueue14Logic", "exportSubmission")
     assert "complete_groups=self.completeGroupsForExport(names)" in export
+
+
+# ------------------------------------------- #406: Copy from <parent> (0.25.9)
+
+def test_406_the_parents_offered_are_the_labels_own():
+    labels_ = _copyparent().labels
+    cp = _copyparent()
+    for name in labels_.NAMES + labels_.MATERIALS:
+        assert cp.parents_for(name) == (), name
+    for name, parent in labels_.PARENT.items():
+        if name in ("SN", "PDA", "PLB"):
+            assert cp.parents_for(name) == ("RCA", "LCx"), name
+        else:
+            assert cp.parents_for(name) == (parent,), name
+    assert cp.parents_for("D1") == ("LAD",) and cp.parents_for("Ramus") == ("LCx",)
+    assert set(labels_.CONTACT_BRANCHES) == {"SN", "PDA", "PLB"}
+    assert cp.button_text("LAD") == "Copy from LAD"
+
+
+def test_406_only_a_branch_with_edits_asks():
+    cp = _copyparent()
+    assert [s for s in (cp.EMPTY, cp.SEED_COPY, cp.SAME, cp.EDITED) if cp.asks(s)] \
+        == [cp.EDITED]
+    assert cp.choice_labels("D1", "LAD") == ("Replace D1 with LAD", "Add LAD to D1")
+
+
+def test_406_a_copy_is_exact_and_never_empty():
+    np = pytest.importorskip("numpy")
+    cp = _copyparent()
+    parent = np.zeros((3, 4, 4), np.uint8)
+    parent[1, 1:3, 1:3] = 1
+    assert cp.is_copy(parent.copy(), parent)
+    assert cp.is_copy(parent * 7, parent)                # any non-zero value
+    short = parent.copy()
+    short[1, 1, 1] = 0
+    assert not cp.is_copy(short, parent)
+    assert not cp.is_copy(np.zeros_like(parent), np.zeros_like(parent))
+    assert not cp.is_copy(parent[:2], parent[:2] * 0)
+
+
+def test_406_the_submit_warning_names_each_branch_and_parent():
+    cp = _copyparent()
+    assert cp.submit_warning([]) == ""
+    assert cp.submit_warning([("D1", "LAD"), ("PDA", "LCx")]) == (
+        "D1 is still an exact copy of LAD; trim it with Inverse cut, or it is sent "
+        "empty.\nPDA is still an exact copy of LCx; trim it with Inverse cut, or it "
+        "is sent empty.")
+
+
+def _lad_work(np, logic, seed):
+    """The LAD cut down from the seed and extended: the annotator's vessel work."""
+    lad = np.zeros_like(seed)
+    lad[1:3, 1:3, 2] = 1
+    lad[0, 0, 0] = 1
+    logic.segmentationNode.masks["LAD"] = lad.copy()
+    return lad
+
+
+def test_406_replace_copies_the_parent_and_leaves_it_and_the_rest_alone():
+    np = pytest.importorskip("numpy")
+    logic, labels, _, seed = _d51_logic(np)
+    logic.addExtendedClasses()
+    node = logic.segmentationNode
+    lad = _lad_work(np, logic, seed)
+    _select(logic, "D1")                            # D52: the seed copy
+    before = {k: v.copy() for k, v in node.masks.items()}
+    node.display.SetSegmentVisibility("D1", False)
+    assert logic.branchState("D1", "LAD") == "seed copy"
+    assert logic.copyParentInto("D1", "LAD") is True
+    assert np.array_equal(node.masks["D1"], lad)
+    assert all(np.array_equal(node.masks[k], before[k]) for k in before if k != "D1")
+    assert node.display.GetSegmentVisibility("D1") is True
+    assert logic.branchState("D1", "LAD") == "same as the parent"
+    # Never from a class that is not one of its parents, never into a vessel.
+    assert logic.copyParentInto("D1", "LCx") is False
+    assert logic.copyParentInto("LAD", "LM") is False
+    assert np.array_equal(node.masks["D1"], lad)
+
+
+def test_406_add_is_a_union_that_keeps_the_edits():
+    np = pytest.importorskip("numpy")
+    logic, labels, _, seed = _d51_logic(np)
+    logic.addExtendedClasses()
+    node = logic.segmentationNode
+    lad = _lad_work(np, logic, seed)
+    edits = np.zeros_like(seed)
+    edits[3, 5, 5] = 1
+    node.masks["D2"] = edits.copy()
+    assert logic.branchState("D2", "LAD") == "edited"
+    logic.copyParentInto("D2", "LAD", "add")
+    assert np.array_equal(node.masks["D2"], np.maximum(edits, lad))
+    assert np.array_equal(node.masks["LAD"], lad)
+    assert logic.branchState("D3", "LAD") == "empty"
+
+
+def test_406_a_contact_branch_copies_from_rca_or_lcx():
+    np = pytest.importorskip("numpy")
+    logic, labels, _, seed = _d51_logic(np)
+    logic.addExtendedClasses()
+    node = logic.segmentationNode
+    lcx = np.zeros_like(seed)
+    lcx[2, 3, 2] = 1
+    node.masks["LCx"] = lcx.copy()
+    assert logic.copyParentInto("PDA", "LCx") is True
+    assert np.array_equal(node.masks["PDA"], lcx)
+    assert logic.parentCopyOf("PDA") == "LCx"
+    assert logic.copyParentInto("PDA", "RCA") is True            # RCA is the seed
+    assert logic.parentCopyOf("PDA") == "RCA"
+
+
+def test_406_export_sends_a_parent_copy_empty_and_it_is_not_work():
+    np = pytest.importorskip("numpy")
+    logic, labels, labelfile, seed = _d51_logic(np)
+    logic.addExtendedClasses()
+    node = logic.segmentationNode
+    lad = _lad_work(np, logic, seed)
+    logic.copyParentInto("D1", "LAD")
+    assert logic.extendedWork() == []
+    assert logic.parentCopies() == [("D1", "LAD")]
+    logic.exportSubmission("unused.seg.nrrd")
+    # Alone, a parent copy leaves the read four classes, as a seed copy does.
+    assert list(labelfile.written) == labels.NAMES
+    assert logic.parentCopiesBlanked == []
+    work = lad.copy()
+    work[0, 0, 0] = 0                                  # trimmed: work now
+    node.masks["D2"] = work
+    counts, _, _ = logic.exportSubmission("unused.seg.nrrd")
+    assert list(labelfile.written) == labels.ALL_NAMES
+    assert not labelfile.written["D1"].any() and counts["D1"] == 0
+    assert np.array_equal(labelfile.written["D2"], work)
+    assert np.array_equal(labelfile.written["LAD"], lad)
+    assert logic.parentCopiesBlanked == [("D1", "LAD")]
+    assert logic.extendedWork() == ["D2"]
+
+
+def test_406_an_untouched_seed_copy_is_blanked_as_a_seed_copy_not_a_parent_copy():
+    np = pytest.importorskip("numpy")
+    logic, labels, labelfile, seed = _d51_logic(np)
+    logic.addExtendedClasses()
+    _select(logic, "D1")                 # the seed; the LAD is the seed too (D26)
+    assert logic.parentCopies() == []
+    painted = np.zeros_like(seed)
+    painted[0, 0, 0] = 1
+    logic.segmentationNode.masks["D2"] = painted
+    logic.exportSubmission("unused.seg.nrrd")
+    assert logic.seedCopiesBlanked == ["D1"] and logic.parentCopiesBlanked == []
+
+
+def test_406_the_button_row_is_built_in_the_editor_section_and_follows_the_selection():
+    build = _body("SegQueue14Widget", "_buildEditorSection")
+    assert build.index("self._buildCopyParentRow(layout)") < build.index(
+        "slicer.qMRMLSegmentEditorWidget()")
+    row = _body("SegQueue14Widget", "_buildCopyParentRow")
+    assert 'connect("clicked()", self.onCopyFromParent)' in row
+    assert "self.copyParentRow.setVisible(False)" in row
+    assert "self._updateCopyParent()" in _body("SegQueue14Widget", "_onEditorNodeModified")
+    assert "self._updateCopyParent()" in _body("SegQueue14Widget", "_bindEditor")
+    update = _body("SegQueue14Widget", "_updateCopyParent")
+    assert "copyparent.parents_for(name)" in update
+    assert "self.copyParentCombo.setVisible(len(parents) > 1)" in update
+
+
+def test_406_a_press_is_one_undo_step_and_asks_only_when_the_branch_has_edits():
+    press = _body("SegQueue14Widget", "onCopyFromParent")
+    assert "copyparent.asks(logic.branchState(branch, parent))" in press
+    assert press.index("self._askCopyMode(") < press.index(
+        "self.editorWidget.saveStateForUndo()") < press.index("logic.copyParentInto(")
+    assert press.count("saveStateForUndo") == 1
+    ask = _body("SegQueue14Widget", "_askCopyMode")
+    assert "copyparent.choice_labels(branch, parent)" in ask
+    assert "box.addButton(qt.QMessageBox.Cancel)" in ask
+    assert "box.setEscapeButton(cancel)" in ask
+
+
+def test_406_submit_warns_in_its_confirmation_and_nothing_else_seeds():
+    submit = _body("SegQueue14Widget", "onSubmit")
+    assert submit.index("copyparent.submit_warning(self.logic.parentCopies())") < \
+        submit.index("slicer.util.confirmYesNoDisplay(question)")
+    assert "self.logic.parentCopiesBlanked" in submit
+    # Seeding (D51/D52) is unchanged: no copy-from-parent in it.
+    for name in ("seedOnFirstSelection", "copySegmentInto", "addExtendedClasses",
+                 "_restoreFirstSelected"):
+        assert "copyparent" not in _body("SegQueue14Logic", name), name
+        assert "copyParentInto" not in _body("SegQueue14Logic", name), name
+
+
+def test_406_the_new_library_file_is_in_the_release_manifest():
+    workflow = (REPO / ".github" / "workflows" / "segqueue-release.yml").read_text()
+    assert '"SegQueue14Lib/copyparent.py"' in workflow
+    tree = ast.parse((LIB / "copyparent.py").read_text(), feature_version=(3, 9))
+    assert tree is not None

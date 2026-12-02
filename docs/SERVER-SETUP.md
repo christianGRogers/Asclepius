@@ -350,7 +350,7 @@ girder shell /tmp/s.py'
 | `duplicate_rate` | 0.05 | Share that are blind duplicates of approved cases. |
 | `gold_first_case` | true | Make each annotator's first case a gold one, for a day-one baseline. |
 | `lease_days` | 7.0 | How long a case may be held before the sweeper reclaims it. |
-| `stale_heartbeat_hours` | 72.0 | Silence after which a case is reclaimable even inside its lease. |
+| `stale_heartbeat_hours` | 72.0 | Ignored by SegQueue14 since plugin 0.7.3 (D59): a quiet client never loses its case; only the lease returns it. Still read by the retired `girder_segqueue` plugin. |
 | `max_concurrent` | 1 | Cases one annotator may hold. Raising it also raises the extension's local cache cap. |
 | `gold_dice_flag` | 0.70 | Mean Dice against the expert reference below which a submission is pulled back for a human. |
 | `duplicate_dice_flag` | 0.70 | Same, for agreement within a duplicate pair. |

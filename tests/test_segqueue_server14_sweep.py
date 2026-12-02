@@ -9,8 +9,11 @@ from ``assignedAt`` and the heartbeat from the stale stamp -- so every read reop
 on Nov 12 was expired by the very next hourly sweep. Here a reopened and a reworked
 assignment, both claimed ten days ago and last heard from four days ago, survive
 the sweep (and its dry run); they are taken back once the new deadline passes, with
-a reason that names it, or after 72 hours of silence following a heartbeat on the
-new attempt. ``assignedAt`` stays the original claim.
+a reason that names it. ``assignedAt`` stays the original claim.
+
+D59 (plugin 0.7.3): a quiet client is never a reason. Until then an assignment was
+also taken back after 72 hours with no heartbeat, inside its lease; the 7-day lease
+is now the only automatic return, whatever ``stale_heartbeat_hours`` is stored.
 """
 
 import datetime
@@ -141,30 +144,30 @@ def test_past_the_new_deadline_they_are_reclaimed_by_the_lease(world, clock):
     assert _released(maintenance.sweep(now=clock.at)) == {}, "idempotent"
 
 
-def test_72_hours_of_silence_after_the_restart_reclaims_by_heartbeat(world, clock):
+def test_silence_after_the_restart_never_reclaims_by_heartbeat(world, clock):
+    """D59: 72 hours, then six days and 23 hours, of silence inside the new lease."""
     from girder_segqueue14 import maintenance
     from girder_segqueue14.models import Assignment14
 
     reopened, reworked = _both(world, clock)
-    # The annotator opens both again a little later, then goes quiet.
+    # The annotator opens both again a little later, then closes Slicer.
     clock.at += 2 * HOUR
     heard = clock.at
     for a in (reopened, reworked):
         Assignment14().heartbeat(a)
+    deadline = reopened["deadline"].replace(tzinfo=UTC)
 
-    clock.at = heard + 71 * HOUR
-    assert _released(maintenance.sweep(dryRun=True, now=clock.at)) == {}
+    for quiet in (72 * HOUR + datetime.timedelta(minutes=1), 4 * DAY):
+        clock.at = heard + quiet
+        assert clock.at < deadline
+        assert _released(maintenance.sweep(dryRun=True, now=clock.at)) == {}
+        assert _released(maintenance.sweep(now=clock.at)) == {}
+    clock.at = deadline - datetime.timedelta(minutes=1)
     assert _released(maintenance.sweep(now=clock.at)) == {}
-
-    clock.at = heard + 72 * HOUR + datetime.timedelta(minutes=1)
-    reason = "no heartbeat for 72 hours"
-    ids = {str(reopened["_id"]), str(reworked["_id"])}
-    assert _released(maintenance.sweep(dryRun=True, now=clock.at)) == \
-        {i: reason for i in ids}
-    assert _released(maintenance.sweep(now=clock.at)) == {i: reason for i in ids}
     for a in (reopened, reworked):
         doc = Assignment14().load(a["_id"], force=True)
-        assert doc["state"] == "released" and doc["releaseReason"] == reason
+        assert doc["state"] == "assigned" and doc["releasedAt"] is None
+        assert _naive(doc["lastHeartbeat"]) == _naive(heard), "still recorded"
 
 
 def test_a_heartbeat_from_before_the_restart_is_not_held_against_it(world, clock):
@@ -185,17 +188,57 @@ def test_a_first_attempt_is_swept_exactly_as_before(world, clock):
 
     lapsed = _held(world, "anna", "sweep_lapsed", "assigned",
                    clock.at - 8 * DAY, clock.at - 7 * DAY - HOUR)
+    # D59: silent for 73 hours, and for six days and 23 hours, inside the lease.
     quiet = _held(world, "bobby", "sweep_quiet", "downloaded",
                   clock.at - 4 * DAY, clock.at - 73 * HOUR)
+    quieter = _held(world, "cathy", "sweep_quieter", "downloaded",
+                    clock.at - 7 * DAY + 50 * datetime.timedelta(minutes=1),
+                    clock.at - 7 * DAY + HOUR)
     healthy = _held(world, "cathy", "sweep_healthy", "downloaded",
                     clock.at - 4 * DAY, clock.at - HOUR)
     unopened = _held(world, "anna", "sweep_unopened", "assigned", clock.at - DAY, None)
     deadline = lapsed["deadline"].replace(tzinfo=UTC)
     got = _released(maintenance.sweep(now=clock.at))
     assert got == {
-        str(lapsed["_id"]): f"lease of 7 days expired (deadline {deadline:%Y-%m-%d %H:%M} UTC)",
-        str(quiet["_id"]): "no heartbeat for 72 hours"}
-    assert str(healthy["_id"]) not in got and str(unopened["_id"]) not in got
+        str(lapsed["_id"]): f"lease of 7 days expired (deadline {deadline:%Y-%m-%d %H:%M} UTC)"}
+    for kept in (quiet, quieter, healthy, unopened):
+        assert str(kept["_id"]) not in got
+
+
+def test_a_stored_heartbeat_window_is_ignored(world, clock):
+    """D59: whatever ``stale_heartbeat_hours`` the stored policy holds, and a heartbeat
+    ten days old under a lease that has not run out, the sweep takes nothing back.
+    The lease still does, with the same reason text."""
+    from girder.models.setting import Setting
+    from girder_segqueue14 import maintenance
+    from girder_segqueue14.constants import SETTING_POLICY
+    from girder_segqueue14.models import Assignment14
+    from girder_segqueue14.models.assignment import reclaimReason
+    from girder_segqueue14.settings import getPolicy
+
+    Setting().set(SETTING_POLICY, {"stale_heartbeat_hours": 1.0, "lease_days": 14.0})
+    try:
+        policy = getPolicy()
+        assert policy.stale_heartbeat_hours == 1.0 and policy.lease_days == 14.0
+        old = _held(world, "anna", "sweep_tenday", "downloaded",
+                    clock.at - 11 * DAY, clock.at - 10 * DAY)
+        Assignment14().collection.update_one(
+            {"_id": old["_id"]}, {"$set": {"deadline": clock.at - 11 * DAY + 14 * DAY}})
+        hour = _held(world, "bobby", "sweep_hour", "downloaded",
+                     clock.at - DAY, clock.at - 2 * HOUR)
+        for a in (old, hour):
+            a = Assignment14().load(a["_id"], force=True)
+            assert reclaimReason(a, policy, clock.at) is None
+        assert Assignment14().reclaimable(policy, now=clock.at) == []
+        assert _released(maintenance.sweep(dryRun=True, now=clock.at)) == {}
+        assert _released(maintenance.sweep(now=clock.at)) == {}
+
+        clock.at += 3 * DAY + HOUR
+        deadline = clock.at - 3 * DAY - HOUR - 11 * DAY + 14 * DAY
+        assert _released(maintenance.sweep(now=clock.at)) == {
+            str(old["_id"]): f"lease of 14 days expired (deadline {deadline:%Y-%m-%d %H:%M} UTC)"}
+    finally:
+        Setting().unset(SETTING_POLICY)
 
 
 def test_the_readers_report_lists_a_restart_expired_within_the_hour(world, clock):

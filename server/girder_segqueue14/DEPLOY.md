@@ -583,6 +583,17 @@ is open for review; against a 0.7.0 server it works for reviewers who are also
 annotators and shows an empty thread, quietly, for reviewer-only accounts. Older
 modules never call the route as a reviewer.
 
+## A quiet client keeps its case (plugin 0.7.3, D59)
+
+No step to run beyond `install`. Until 0.7.3 the hourly sweep also took back an open
+assignment after `stale_heartbeat_hours` (72 h) with no heartbeat from its client,
+inside the 7-day lease: an annotator who closed Slicer for three days lost the case,
+and the local draft went when they opened their next one. Now the lease is the only
+automatic return. `lastHeartbeat` is still recorded, for the reports, and
+`stale_heartbeat_hours` in the stored `segqueue.policy` setting is ignored whatever
+its value; there is no need to change it. Old `no heartbeat for ...` releases still
+read as expired in the readers report. The Slicer module is unchanged.
+
 ## Extended reads scored before D47: `rescore-extended`
 
 `segqueue14-score --rescore-extended` (#326) scores again every extended read scored

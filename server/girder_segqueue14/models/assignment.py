@@ -32,12 +32,6 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-def _epoch(dt):
-    """Unix seconds from a tz-aware datetime, or None. The policy module works
-    in plain floats so that it stays free of any timezone question."""
-    return dt.timestamp() if dt is not None else None
-
-
 #: Annotator benchmark reads (D43) say nothing about the pool: they are left out of
 #: the record the sampling policy reads and of the approved-case quota.
 NOT_BENCHMARK = {'$ne': sqplan.KIND_BENCHMARK}
@@ -88,18 +82,21 @@ def attemptStart(assignment):
 def reclaimReason(assignment, policy, now):
     """Why the sweep should take this open assignment back, or None.
 
-    The lease is the stored ``deadline``, which ``transition`` renews on REWORK and
-    REOPEN -- not ``assignedAt + lease_days``, which for a reopened or reworked read
-    is the *first* attempt's lease (``policy.reclaim_reason``'s reading, kept for
-    the 0.13 plugin; ``assignedAt`` stays the original claim for the reports). A
-    heartbeat older than the current attempt is not this attempt's and is ignored,
-    so an assignment reopened or reworked before ``transition`` cleared it is safe
-    too. Reasons keep ``policy.reclaim_reason``'s wording, which the readers report
-    recognises, with the deadline that lapsed.
+    Only the lease (D59). The lease is the stored ``deadline``, which ``transition``
+    renews on REWORK and REOPEN -- not ``assignedAt + lease_days``, which for a
+    reopened or reworked read is the *first* attempt's lease (``policy.reclaim_reason``'s
+    reading, kept for the 0.13 plugin; ``assignedAt`` stays the original claim for
+    the reports). The reason keeps ``policy.reclaim_reason``'s wording, which the
+    readers report recognises, with the deadline that lapsed.
 
-    Never a reason for the annotator benchmark (D43), for its lease or a quiet
-    client: /next serves it before any pool case, so the invited annotator holds it
-    until they submit it.
+    A quiet client is never a reason (D59). Until plugin 0.7.3 an assignment was
+    also taken back after ``stale_heartbeat_hours`` (72 h) without a heartbeat, so
+    an annotator who closed Slicer for three days lost the case, and with it the
+    local draft. ``lastHeartbeat`` is still recorded, for the reports, and
+    ``stale_heartbeat_hours`` in the stored policy is ignored whatever its value.
+
+    Never a reason for the annotator benchmark (D43): /next serves it before any
+    pool case, so the invited annotator holds it until they submit it.
     """
     if assignment.get('kind') == sqplan.KIND_BENCHMARK:
         return None
@@ -112,11 +109,6 @@ def reclaimReason(assignment, policy, now):
         days = (deadline - start).total_seconds() / 86400.0 if start else policy.lease_days
         return (f"lease of {days:.3g} days expired "
                 f"(deadline {deadline.strftime('%Y-%m-%d %H:%M')} UTC)")
-    heartbeat = _utc(assignment.get('lastHeartbeat'))
-    if heartbeat is not None and start is not None and heartbeat < start:
-        heartbeat = None
-    if pol.heartbeat_stale(_epoch(heartbeat), now.timestamp(), policy):
-        return f"no heartbeat for {policy.stale_heartbeat_hours:.3g} hours"
     return None
 
 
@@ -322,7 +314,7 @@ class Assignment14(AccessControlledModel):
         ))
 
     def reclaimable(self, policy, now=None):
-        """Open assignments whose lease has expired or whose client has gone quiet.
+        """Open assignments whose lease has expired (D59: never for a quiet client).
 
         Never a benchmark assignment (D43). Judged by ``reclaimReason``, the same
         function the sweep records its reason with, so what is taken back and why

@@ -2,7 +2,7 @@
 aliases: [Plan ledger]
 tags: [plans, changelog]
 status: living
-updated: 2026-11-23
+updated: 2026-11-28
 ---
 
 # Plan ledger
@@ -74,6 +74,11 @@ Candidates are in `Candidates/Janus 1-L/`; rulings are `Judgements/Janus 1-L Rou
 | 1-L | 2 | [[Candidates/Janus 1-L/Bridge v2\|Bridge v2]] | Bridge | Lost. Four nnU-Net 2.8.1 defects (fingerprint, moved plans, fold val, sealed path) adopted, val = 10 tuning cases, the decomposition of record and Q-B1 (as Q-R2-3); a1 as candidate and frozen t\* not adopted |
 | 1-L | 2 | [[Candidates/Janus 1-L/Foxtrot v2\|Foxtrot v2]] | Foxtrot | Lost. The per-case stability evidence for E, the two-look budget and QF1/QF2 (as Q-R2-1/Q-R2-2) adopted; its two-step volume switch not adopted |
 | 1-L | 2 | [[Candidates/Janus 1-L/Atlas v2\|Atlas v2]] | Atlas | Lost. "Ships what was tested", the guard-naming wording and Step T's log check adopted; a1 as candidate and the 0.45 mm third look refused |
+| 1-L | 3 | [[Candidates/Janus 1-L/Crucible v3\|Crucible v3]] | Crucible | **Track 1-L plan** (new holder), with L-A26–L-A39 ([[Janus 1-L Round 3]]); **ruled converged on conditions C1–C6**. The only correct reading of Job 0's posts (breaks → connectivity, no extent arm), the compile grep (L-A31), the mutation-tested gate and three seams adopted; its 0.45 mm S rule and after-scoring ledger not adopted |
+| 1-L | 3 | [[Candidates/Janus 1-L/Delta v3\|Delta v3]] | Delta | Lost the holder's seat. S at 0.5 mm as the warm-start test (L-A28), Rule T on a 0.025 step (L-A33) and the calibration-is-a-threshold proof (L-A29) adopted; `nnUNet_compile=f` unverified not adopted |
+| 1-L | 3 | [[Candidates/Janus 1-L/Atlas v3\|Atlas v3]] | Atlas | Lost. L3's t bound (F5), the ledger before the look (F8) and the export and L0 fixes (F4, F6) adopted; its failing view check kept as corroboration |
+| 1-L | 3 | [[Candidates/Janus 1-L/Bridge v3\|Bridge v3]] | Bridge | Lost. `-tp` = `-sp` with `plans_name` checked, the disk rule and 84 000 s adopted; its V1/V2 view check kept as corroboration and its Platt reading recorded |
+| 1-L | 3 | [[Candidates/Janus 1-L/Foxtrot v3\|Foxtrot v3]] | Foxtrot | Lost. The dr = 0 report, L0's exit code and the independent S argument adopted; J0T and the Trillium-baseline rule moot (Job 0 ran on Trillium); compile = `f` asserted not adopted |
 
 ## Track 1-F (Janus 1-F, D45, #303)
 

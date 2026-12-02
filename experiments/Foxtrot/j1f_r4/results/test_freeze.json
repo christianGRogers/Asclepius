@@ -1,0 +1,13 @@
+{
+ "ALL": true,
+ "d35_opened_counts_only": true,
+ "freeze_exit": 4,
+ "freeze_selftest": true,
+ "refuse_a_sealed_volume": true,
+ "refuse_b_sealed_patient_r2": true,
+ "refuse_c_acceptance": true,
+ "refuse_d_four_class": true,
+ "refuse_e_not_in_pool": true,
+ "reserve_never_opened": true,
+ "rule_selftest": true
+}

@@ -1,0 +1,107 @@
+{
+ "band": {
+  "LAD": {
+   "mm": 25.0,
+   "raw_mm": 30.44,
+   "reads": 51,
+   "reset": true
+  },
+  "RCA": {
+   "mm": 25.0,
+   "raw_mm": 27.06,
+   "reads": 35,
+   "reset": true
+  },
+  "pLCx": {
+   "mm": 19.31,
+   "raw_mm": 19.31,
+   "reads": 13,
+   "reset": true
+  },
+  "pRCA": {
+   "mm": 20.33,
+   "raw_mm": 20.33,
+   "reads": 42,
+   "reset": true
+  }
+ },
+ "band_sha256": "e4a8c42703f9125a14fc6577fb0db8e0d6d26a1efe818bde83966167febaa7bc",
+ "d56": {
+  "absent_share_in_branch_reads": {
+   "D1": 0.0,
+   "OM1": 0.0577,
+   "PDA": 0.0192
+  },
+  "branchless_extended_reads": 2
+ },
+ "excluded": {
+  "d35": 0,
+  "reserve": 0,
+  "spacing_suspect": 0
+ },
+ "l1r_k1r": {
+  "groups": {
+   "LAD": {
+    "point": 0.0,
+    "upper": 0.0
+   },
+   "LCx": {
+    "point": 0.0,
+    "upper": 0.0
+   },
+   "RCA": {
+    "point": 0.00075,
+    "upper": 0.00195
+   }
+  },
+  "kept": true,
+  "line": 0.02
+ },
+ "l1r_run": {
+  "max_mm": 3.938,
+  "mm": 3.5,
+  "p99_mm": 3.207,
+  "runs": 258
+ },
+ "l2d": {
+  "max_gap_mm": 9.5,
+  "mm": 30.0,
+  "septal_len_p95_mm": 46.2,
+  "septals_over_40mm": 20,
+  "share_by_candidate": {
+   "30.0": 0.0,
+   "40.0": 0.0,
+   "50.0": 0.0
+  }
+ },
+ "reads": {
+  "branch": 52,
+  "four": 2,
+  "nobranch": 2
+ },
+ "script_sha256": "f098ba2b3fa5182b14e71e9236ab199964943782bb387906df08139365f3b133",
+ "stop": [],
+ "trainable": [
+  "S1",
+  "S2"
+ ]
+}
+D1 count 36 absent 0 met | floor {'pairs': 16, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': True}
+D2 count 20 absent 16 - | floor {'pairs': 13, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': True}
+D3 count 2 absent 34 - | floor {'pairs': 2, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': False}
+OM1 count 34 absent 2 met | floor {'pairs': 15, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': True}
+OM2 count 17 absent 19 - | floor {'pairs': 7, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': False}
+Ramus count 7 absent 29 - | floor {'pairs': 3, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': False}
+PDA count 35 absent 1 met | floor {'pairs': 16, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': True}
+PLB count 36 absent 0 met | floor {'pairs': 16, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': True}
+S1 count 33 absent 3 met | floor {'pairs': 15, 'detect_x_naming': 0.9655, 'presence_agreement': 0.9333, 'met': True}
+S2 count 30 absent 6 met | floor {'pairs': 14, 'detect_x_naming': 1.0, 'presence_agreement': 1.0, 'met': True}
+S3 count 21 absent 15 - | floor {'pairs': 11, 'detect_x_naming': 0.8421, 'presence_agreement': 0.7273, 'met': True}
+SN count 27 absent 9 - | floor {'pairs': 10, 'detect_x_naming': 0.6667, 'presence_agreement': 0.5, 'met': False}
+Conus count 28 absent 8 - | floor {'pairs': 11, 'detect_x_naming': 0.9524, 'presence_agreement': 0.9091, 'met': True}
+RMA count 27 absent 9 - | floor {'pairs': 12, 'detect_x_naming': 0.8, 'presence_agreement': 0.6667, 'met': True}
+
+real	25m59.294s
+user	44m44.258s
+sys	4m46.804s
+exit 0

@@ -151,11 +151,12 @@ from SegQueue14Lib import SegQueue14Client as SegQueueClient
 from SegQueue14Lib import inversecut, surfaces
 from SegQueue14Lib import extendedview
 from SegQueue14Lib import overlap, selection
+from SegQueue14Lib import copyparent
 from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.25.8"
+__version__ = "0.25.9"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -335,6 +336,9 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         #: The extended classes the last export wrote as empty channels because
         #: they were still an untouched copy of the seed (D51 d).
         self.seedCopiesBlanked = []
+        #: ``[(branch, parent), ...]`` the last export wrote as empty channels
+        #: because the branch was still an exact copy of its parent (#406).
+        self.parentCopiesBlanked = []
         #: The annotator's "Extended classes" toggle (D44): new scenes get the 17
         #: extended classes, empty. Off by default; set from the per-login setting.
         self.extendedClasses = False
@@ -774,18 +778,22 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         """The extended classes that hold an annotator's work, in label order (D53).
 
         Work is any voxel in an extended class, except a class that is still an
-        untouched copy of the seed (D51 d): empty classes and untouched copies are
-        not work. This alone decides whether a read is submitted with four classes
-        or 21 -- never the toggle, which only shows or hides them.
+        untouched copy of the seed (D51 d), or a branch still an exact copy of
+        its parent (#406): empty classes and untouched copies are not work. This
+        alone decides whether a read is submitted with four classes or 21 --
+        never the toggle, which only shows or hides them.
         """
         node = self.segmentationNode
         if node is None:
             return []
         if seed is None:
             seed = self.seedMask()
+        # #406: a branch still an exact copy of its parent is treated as an
+        # untouched seed copy is: not work.
         return [name for name in labels.EXTRA_NAMES
                 if _segmentHasContent(node, name)
-                and not (seed is not None and self.isUntouchedSeedCopy(name, seed))]
+                and not (seed is not None and self.isUntouchedSeedCopy(name, seed))
+                and not self.parentCopyOf(name)]
 
     def submitsExtended(self, work):
         """Whether the read is submitted with all 21 classes (D53, amended so
@@ -1009,6 +1017,128 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
                 return False
             mask = self._classMask(name, seed.shape)
         return inversecut.is_untouched_copy(mask, seed)
+
+    # ------------------------------------------------ copy from parent (#406)
+
+    def _storedVoxels(self, name):
+        """How many voxels class ``name`` has, read from its own cropped labelmap
+        (cheap); 0 when it is missing or empty, None when it cannot be read so."""
+        import numpy as np
+
+        segmentId = self.segmentIdFor(name)
+        if not segmentId or self.segmentationNode is None:
+            return 0
+        try:
+            stored = slicer.util.arrayFromSegmentBinaryLabelmap(
+                self.segmentationNode, segmentId)
+        except Exception:
+            return None
+        return 0 if stored is None else int(np.count_nonzero(stored))
+
+    def parentCopyOf(self, name, mask=None, masks=None):
+        """The parent branch ``name`` is still an exact copy of (#406), or None.
+
+        Voxel for voxel on the CT grid (``copyparent.is_copy``), against each
+        parent it can be copied from (``copyparent.parents_for``: RCA or LCx for
+        SN, PDA and PLB). ``mask`` (the branch) and ``masks`` (``{name: mask}``)
+        are passed in when the caller already has them; otherwise a branch whose
+        stored voxel count differs from a parent's is answered without reading
+        either whole. Never for the four or the materials.
+        """
+        parents = copyparent.parents_for(name)
+        if not parents or self.segmentationNode is None or self.volumeNode is None:
+            return None
+        masks = masks or {}
+        count = None if mask is not None else self._storedVoxels(name)
+        if count == 0:
+            return None
+        shape = None
+        for parent in parents:
+            if parent not in masks and count is not None:
+                theirs = self._storedVoxels(parent)
+                if theirs is not None and theirs != count:
+                    continue
+            if shape is None:
+                shape = (mask.shape if mask is not None
+                         else slicer.util.arrayFromVolume(self.volumeNode).shape)
+            if mask is None:
+                mask = self._classMask(name, shape)
+            theirs = masks.get(parent)
+            if theirs is None:
+                theirs = self._classMask(parent, shape)
+            if copyparent.is_copy(mask, theirs):
+                return parent
+        return None
+
+    def parentCopies(self):
+        """``[(branch, parent), ...]``: the branches still an exact copy of their
+        parent, in label order (#406). What the submit confirmation warns about;
+        an untouched seed copy is not listed (D51 d says it already)."""
+        node = self.segmentationNode
+        if node is None:
+            return []
+        seed = None
+        out = []
+        for name in labels.EXTRA_NAMES:
+            if name not in labels.PARENT or not _segmentHasContent(node, name):
+                continue
+            parent = self.parentCopyOf(name)
+            if not parent:
+                continue
+            if seed is None:
+                seed = self.seedMask()
+            if seed is not None and self.isUntouchedSeedCopy(name, seed):
+                continue
+            out.append((name, parent))
+        return out
+
+    def branchState(self, branch, parent):
+        """What a press of *Copy from <parent>* finds in ``branch`` (#406):
+        ``copyparent.EMPTY``, ``SEED_COPY`` (D51 d), ``SAME`` (already exactly
+        ``parent``) or ``EDITED`` -- the one state that asks first."""
+        node = self.segmentationNode
+        if node is None or not _segmentHasContent(node, branch):
+            return copyparent.EMPTY
+        if self.isUntouchedSeedCopy(branch):
+            return copyparent.SEED_COPY
+        if self.volumeNode is not None:
+            shape = slicer.util.arrayFromVolume(self.volumeNode).shape
+            if copyparent.is_copy(self._classMask(branch, shape),
+                                  self._classMask(parent, shape)):
+                return copyparent.SAME
+        return copyparent.EDITED
+
+    def copyParentInto(self, branch, parent, mode=copyparent.REPLACE):
+        """*Copy from <parent>* (#406): ``branch`` becomes ``parent``'s current
+        voxels (``copyparent.REPLACE``) or gains them (``ADD``, a union that keeps
+        the annotator's edits).
+
+        In place, through ``SetBinaryLabelmapToSegment`` from the parent's own
+        labelmap, as ``copySegmentInto`` writes a seed copy (D52): the parent and
+        every other class are left as they are, overlaps included, and the other
+        segments keep their 3D surfaces. Only a branch, only from one of its own
+        parents (``copyparent.parents_for``). The undo step is the caller's
+        (the panel saves the editor's state first). The branch is shown, so it can
+        be trimmed with Inverse cut. Changes no seeding record (D51/D52).
+        Returns whether the branch has voxels afterwards.
+        """
+        node = self.segmentationNode
+        if node is None or parent not in copyparent.parents_for(branch):
+            return False
+        sourceId, targetId = self.segmentIdFor(parent), self.segmentIdFor(branch)
+        if not sourceId or not targetId:
+            return False
+        module = slicer.vtkSlicerSegmentationsModuleLogic
+        merge = module.MODE_MERGE_MAX if mode == copyparent.ADD else module.MODE_REPLACE
+        source = slicer.vtkOrientedImageData()
+        with surfaces.keeping_closed_surface(node):
+            if not module.GetSegmentBinaryLabelmapRepresentation(node, sourceId, source):
+                return False
+            module.SetBinaryLabelmapToSegment(source, node, targetId, merge)
+        display = node.GetDisplayNode()
+        if display is not None:
+            display.SetSegmentVisibility(targetId, True)
+        return _segmentHasContent(node, branch)
 
     def orderSegments(self, segmentationNode=None):
         """Put the classes in panel order: each vessel followed by its branches,
@@ -1689,6 +1819,12 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         is never submitted as the whole tree. The four classes are written as
         they are, seed copies or not (D26, D38).
 
+        **Nor is a branch that is still its parent** (#406): a branch voxel for
+        voxel identical to its parent (``parentCopyOf``; for SN, PDA and PLB to RCA
+        or LCx), typically from *Copy from <parent>* and never trimmed, would label
+        the whole LAD as D1. It is written as an empty channel, named in
+        ``parentCopiesBlanked``, and is not work, exactly as an untouched seed copy.
+
         Returns ``(voxelCounts, sourceGeometry, segmentationGeometry)``; the
         counts are per class, each counted whole, from the masks written.
         """
@@ -1707,22 +1843,32 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             have = {spec.name for spec in specs}
             specs = specs + [spec for spec in self.extraSpecs() if spec.name not in have]
         seed = self.seedMask() if any(s.name in extra for s in specs) else None
-        masks, blanked, work = [], [], False
+        masks, blanked, copies, work = [], [], [], False
+        # The masks as read, by name: a branch is compared with its parent's
+        # (#406). The four come first in label order, so they are read already.
+        read = {}
         for spec in specs:
             mask = self._classMask(spec.name, shape)
+            read[spec.name] = mask
             if spec.name in extra:
                 if seed is not None and self.isUntouchedSeedCopy(spec.name, seed, mask):
                     mask = np.zeros(shape, np.uint8)
                     blanked.append(spec.name)
                 elif mask.any():
-                    work = True
+                    parent = self.parentCopyOf(spec.name, mask, read)
+                    if parent:
+                        mask = np.zeros(shape, np.uint8)
+                        copies.append((spec.name, parent))
+                    else:
+                        work = True
             masks.append(mask)
         if not self.submitsExtended(work):
             kept = [i for i, spec in enumerate(specs) if spec.name not in extra]
             specs = [specs[i] for i in kept]
             masks = [masks[i] for i in kept]
-            blanked = []
+            blanked, copies = [], []
         self.seedCopiesBlanked = blanked
+        self.parentCopiesBlanked = copies
 
         matrix = vtk.vtkMatrix4x4()
         self.volumeNode.GetIJKToRASMatrix(matrix)
@@ -3218,6 +3364,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         # is the one they would learn in the Segment Editor module, which is also
         # what every tutorial and every YouTube video shows.
         self._buildExtendedRow(layout)
+        self._buildCopyParentRow(layout)
 
         # D51: before the editor is built, so Inverse cut is among its effects.
         registerInverseCutEffect()
@@ -3238,6 +3385,102 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.editorWidget.setMRMLSegmentEditorNode(self.editorNode)
         self._watchSelection(self.editorNode)
         layout.addWidget(self.editorWidget)
+
+    def _buildCopyParentRow(self, layout):
+        """*Copy from <parent>* (#406): shown while a branch class is selected for
+        editing, in the annotator's panel and the reviewer's alike (both edit
+        through this one editor). For SN, PDA and PLB a picker offers RCA or LCx,
+        RCA first (D47 Q1). Hidden for the four vessels and the materials."""
+        self._copyParentFor = None
+        self.copyParentRow = qt.QWidget()
+        row = qt.QHBoxLayout(self.copyParentRow)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.copyParentButton = qt.QPushButton(copyparent.button_text("LAD"))
+        self.copyParentButton.connect("clicked()", self.onCopyFromParent)
+        self.copyParentCombo = qt.QComboBox()
+        self.copyParentCombo.setToolTip(
+            "This branch can come off the RCA or the LCx: pick the one to copy from.")
+        self.copyParentCombo.connect("currentIndexChanged(int)", self._showCopyParentText)
+        row.addWidget(self.copyParentButton)
+        row.addWidget(self.copyParentCombo)
+        row.addStretch(1)
+        self.copyParentRow.setVisible(False)
+        layout.addWidget(self.copyParentRow)
+
+    def _copyParentTarget(self):
+        """``(branch, parent)`` the button would copy, or ``(None, None)``."""
+        branch = getattr(self, "_copyParentFor", None)
+        if not branch or not self.copyParentCombo.count:
+            return None, None
+        return branch, self.copyParentCombo.currentText
+
+    def _showCopyParentText(self, index=None):
+        branch, parent = self._copyParentTarget()
+        if branch:
+            self.copyParentButton.setText(copyparent.button_text(parent))
+            self.copyParentButton.setToolTip(copyparent.button_tooltip(branch, parent))
+
+    def _updateCopyParent(self):
+        """Show the button for the branch selected for editing, hide it otherwise.
+        The picker goes back to the default parent only when the selection changes."""
+        if getattr(self, "copyParentRow", None) is None:
+            return
+        logic = getattr(self, "logic", None)
+        node, segmentId = selection.selected_segment(getattr(self, "editorNode", None))
+        name = None
+        if logic is not None and node is not None and node is logic.segmentationNode:
+            segment = node.GetSegmentation().GetSegment(segmentId)
+            name = segment.GetName() if segment is not None else None
+        parents = copyparent.parents_for(name) if name else ()
+        branch = name if parents else None
+        if branch != self._copyParentFor:
+            self._copyParentFor = branch
+            self.copyParentCombo.blockSignals(True)
+            self.copyParentCombo.clear()
+            for parent in parents:
+                self.copyParentCombo.addItem(parent)
+            self.copyParentCombo.setCurrentIndex(0)
+            self.copyParentCombo.blockSignals(False)
+            self._showCopyParentText()
+        self.copyParentCombo.setVisible(len(parents) > 1)
+        self.copyParentRow.setVisible(bool(parents))
+
+    def onCopyFromParent(self):
+        """A press of *Copy from <parent>* (#406). An empty branch, an untouched
+        seed copy (D51 d) or one already exactly the parent is replaced with no
+        question; a branch with the annotator's own edits asks once: Replace, Add
+        or Cancel. One undo step in the Segment Editor."""
+        branch, parent = self._copyParentTarget()
+        logic = self.logic
+        if not branch or not parent or logic is None or logic.segmentationNode is None:
+            return
+        mode = copyparent.REPLACE
+        if copyparent.asks(logic.branchState(branch, parent)):
+            mode = self._askCopyMode(branch, parent)
+            if mode is None:
+                return
+        # One undo step: the editor keeps the segmentation as it is now.
+        self.editorWidget.saveStateForUndo()
+        with _busy():
+            logic.copyParentInto(branch, parent, mode)
+
+    def _askCopyMode(self, branch, parent):
+        """Replace, Add or Cancel, for a branch with edits: ``copyparent.REPLACE``,
+        ``ADD`` or None."""
+        box = qt.QMessageBox(slicer.util.mainWindow())
+        box.setWindowTitle(copyparent.button_text(parent))
+        box.setIcon(qt.QMessageBox.Question)
+        box.setText(copyparent.question(branch, parent))
+        replaceText, addText = copyparent.choice_labels(branch, parent)
+        box.addButton(replaceText, qt.QMessageBox.AcceptRole)
+        box.addButton(addText, qt.QMessageBox.AcceptRole)
+        cancel = box.addButton(qt.QMessageBox.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec_()
+        clicked = box.clickedButton()
+        text = clicked.text if clicked is not None else ""
+        return {replaceText: copyparent.REPLACE, addText: copyparent.ADD}.get(text)
 
     def _buildExtendedRow(self, layout):
         """The "Extended classes" toggle (D44), and per-group show/hide once on.
@@ -4765,6 +5008,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
 
     def _onEditorNodeModified(self, caller=None, event=None):
         self._showSelected.update(self.editorNode)
+        self._updateCopyParent()
 
     def _onClassSelected(self, segmentationNode, segmentId):
         """A class was just selected for editing, before it is shown (D52): a
@@ -4802,6 +5046,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             # stroke on it lands; the other classes stay as the case opened them
             # (hidden on a seeded case, D26/D51).
             self._showSelected.update(self.editorNode, force=True)
+        self._updateCopyParent()
 
     # -------------------------------------------------------------- actions
 
@@ -4831,9 +5076,14 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         if self.logic.assignment is None:
             slicer.util.errorDisplay("There is no case open.")
             return
-        if not slicer.util.confirmYesNoDisplay(
-                "Submit '{}'?\n\nThe local copy is deleted once the server has "
-                "it.".format(self.logic.assignment.case_name)):
+        question = ("Submit '{}'?\n\nThe local copy is deleted once the server has "
+                    "it.".format(self.logic.assignment.case_name))
+        # #406: a branch still an exact copy of its parent is sent empty; say so
+        # first, so it can be trimmed instead.
+        warning = copyparent.submit_warning(self.logic.parentCopies())
+        if warning:
+            question = warning + "\n\n" + question
+        if not slicer.util.confirmYesNoDisplay(question):
             return
 
         self.progressBar.setVisible(True)
@@ -4858,11 +5108,16 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._clearNotes()
         self.saveStatusLabel.setText("")
         blanked = self.logic.seedCopiesBlanked
+        copies = self.logic.parentCopiesBlanked
         self.caseLabel.setText(
-            "Submitted.{} Press 'Get next case' when you are ready.".format(
+            "Submitted.{}{} Press 'Get next case' when you are ready.".format(
                 " {} branch class{} still an untouched copy of the seed went as "
                 "empty.".format(len(blanked), "" if len(blanked) == 1 else "es")
-                if blanked else ""))
+                if blanked else "",
+                " {} went as empty: still an exact copy of {}.".format(
+                    ", ".join(b for b, _ in copies),
+                    ", ".join(sorted({p for _, p in copies})))
+                if copies else ""))
         self.reworkLabel.setVisible(False)
         self._bindEditor(None, None)
         self._updateEnabled()

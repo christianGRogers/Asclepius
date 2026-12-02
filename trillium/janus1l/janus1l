@@ -1,0 +1,100 @@
+#!/bin/bash
+# janus1l: Janus 1-L on Trillium (track 1-L; #306; L-A38 in vault/Plans/Judgements/Janus 1-L Round 3.md; the mode
+# bodies are vault/Plans/Master plan - Janus 1-L.md §5.3). The lead runs every job; nothing here runs on Fir.
+#
+#   cd $SCRATCH/asclepius/repo/trillium/janus1l && pip install --no-deps -e $SCRATCH/asclepius/repo
+#   export JANUS0_COMPILE=<C1's value> JANUS1L_SELECT_SHA256=73d6717b0994808aa976cf54c18d4a13ea0a277d7966609f726e6ecf2f85462f
+#   ./janus1l check | tee $SCRATCH/j1l/check.txt   C6, login node: pins, self-tests 1-14, the dry run. Post it
+#   ./janus1l prepare && ./janus1l status          GPU job 3:00:00: Dataset718_Janus1L, plans moved, preprocess
+#   ./janus1l train a1 ; ./janus1l train a2        concurrent; two chained 23:50:00 links each (afterany)
+#   ./janus1l status                               epochs, s/epoch, completed markers, class-weighted CE lines
+#   ./janus1l predict                              6:00:00: folds 0, 1 on the locked 100 and D60, Janus 0 on D60, E
+#   ./janus1l transfer                             2:00:00: Rule T on E (0.025 grid); prints rule_t.json's sha256
+#   JANUS1L_RULE_T_SHA256=<posted> ./janus1l collect   3:00:00: hashes, the ledger, then the one look
+#   ./janus1l s-train ; ./janus1l s-look           only if collect printed S_triggers: true
+#
+# --a1-only (or JANUS1L_A1_ONLY=1) on predict, transfer and collect: L-A14's fallback (a2 did not finish).
+# JANUS1L_DRYRUN=1: no modules, no sbatch; every job script is printed and nothing is submitted.
+# JANUS1L_ICX: the ImageCAS-X labels prepare reads (default $JANUS0/icx, which holds only Janus 0's 160; #402).
+#   export JANUS1L_ICX=$SCRATCH/icx4/icx before check and prepare. predict and collect still score against $JANUS0/icx.
+# Other variables: lib/janus1l/cli.py's docstring.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB="$HERE/lib"
+REPO="$(cd "$HERE/../.." && pwd)"
+MODE="${1:-}"
+DRY="${JANUS1L_DRYRUN:-0}"
+
+say() { printf '[janus1l] %s\n' "$*"; }
+die() { printf '[janus1l] REFUSE: %s\n' "$*" >&2; exit 1; }
+
+case "$MODE" in check|prepare|train|predict|transfer|collect|status|s-train|s-look) ;;
+    *) die "usage: janus1l check|prepare|train a1|a2|predict|transfer|collect|status|s-train|s-look (see $0)" ;; esac
+
+if [ "$DRY" = "1" ]; then : "${SCRATCH:=${TMPDIR:-/tmp}/janus1l-dryrun-scratch}"; mkdir -p "$SCRATCH"; export SCRATCH; fi
+[ -n "${SCRATCH:-}" ] || die "\$SCRATCH is not set (run this on trillium-gpu.scinet.utoronto.ca)"
+JANUS0="${JANUS0:-$SCRATCH/janus0}"
+VENV="${JANUS1L_VENV:-$HOME/icx14-venv}"
+export JANUS0 PYTHONPATH="$LIB:$REPO/trillium/janus1f/lib${PYTHONPATH:+:$PYTHONPATH}"
+
+load_env() {
+    if [ "$DRY" = "1" ]; then PY="${JANUS1L_PYTHON:-python3}"; return 0; fi
+    command -v module >/dev/null 2>&1 || die "the 'module' command is missing; run this on a Trillium login node"
+    module purge >/dev/null 2>&1 || true
+    module load StdEnv/2023 python/3.11.5
+    [ -f "$VENV/bin/activate" ] || die "no venv at $VENV (the icx14 venv, nnunetv2 2.8.1)"
+    # shellcheck disable=SC1091
+    source "$VENV/bin/activate"
+    PY="$VENV/bin/python"
+}
+
+# L-A31 / F-A33: 1-F's guard, copied as is (the same variable, JANUS0_COMPILE, and the same refusals)
+compile_flag() {
+    case "${JANUS0_COMPILE:-}" in
+        t|f) say "nnUNet_compile = JANUS0_COMPILE = $JANUS0_COMPILE (F-A33)" ;;
+        "") die "JANUS0_COMPILE is unset: export the value job 1's grep gave (F-A33; expected f)" ;;
+        *) die "JANUS0_COMPILE must be t or f, not '$JANUS0_COMPILE'" ;;
+    esac
+}
+
+# Step T: Janus 0's SHA256SUMS before every mode but status
+janus0_sums() {
+    if [ ! -f "$JANUS0/SHA256SUMS" ]; then
+        [ "$DRY" = "1" ] && { say "dry run: no $JANUS0/SHA256SUMS; Janus 0 not checked"; return 0; }
+        die "no $JANUS0/SHA256SUMS (Step T): set JANUS0 to Trillium's \$SCRATCH/janus0"
+    fi
+    (cd "$JANUS0" && sha256sum --quiet -c SHA256SUMS) || die "Janus 0's SHA256SUMS is not OK in $JANUS0"
+    say "Janus 0: $JANUS0, SHA256SUMS OK ($(grep -c . "$JANUS0/SHA256SUMS") files)"
+}
+
+# L-A21: segtrain installed editable from this repository (so the sealed list resolves)
+editable() {
+    local where
+    where="$("$PY" -c 'import segtrain, os; print(os.path.dirname(os.path.dirname(os.path.abspath(segtrain.__file__))))' 2>/dev/null || true)"
+    [ "$where" = "$REPO/src" ] || die "segtrain is not installed editable from $REPO (found: '${where:-none}'): pip install --no-deps -e $REPO"
+    say "segtrain editable from $REPO/src"
+}
+
+# nnU-Net finds trainers inside its own package: a one-line shim imports ours from the editable segtrain
+install_trainer() {
+    local tdir
+    tdir="$("$PY" -c 'import nnunetv2, os; print(os.path.join(os.path.dirname(nnunetv2.__file__), "training", "nnUNetTrainer", "variants", "janus1l"))')"
+    mkdir -p "$tdir"; touch "$tdir/__init__.py"
+    printf 'from segtrain.nnunet_ext.nnUNetTrainer_janus1l import nnUNetTrainer_janus1l  # noqa: F401\n' > "$tdir/janus1l_trainer.py"
+    "$PY" -c "from nnunetv2.training.nnUNetTrainer.variants.janus1l.janus1l_trainer import nnUNetTrainer_janus1l; print('[janus1l] trainer importable:', nnUNetTrainer_janus1l.__module__)"
+    "$PY" -c "from nnunetv2.utilities.find_class_by_name import recursive_find_python_class as f; import nnunetv2, os; t = f(os.path.join(os.path.dirname(nnunetv2.__file__), 'training', 'nnUNetTrainer'), 'nnUNetTrainerICX4', 'nnunetv2.training.nnUNetTrainer'); assert t is not None, 'nnUNetTrainerICX4 (icx4) is not installed'; print('[janus1l] Janus 0 trainer importable:', t.__module__)"
+    for c in nnUNetv2_move_plans_between_datasets nnUNetv2_preprocess nnUNetv2_train nnUNetv2_predict nnUNetv2_ensemble; do
+        command -v "$c" >/dev/null || die "$c is not on PATH"
+    done
+}
+
+load_env
+case "$MODE" in
+    status) ;;
+    check) compile_flag; janus0_sums; if [ "$DRY" != "1" ]; then editable; install_trainer; fi ;;
+    train|s-train) compile_flag; janus0_sums ;;
+    *) janus0_sums ;;
+esac
+shift
+exec "$PY" -m janus1l.cli "$MODE" "$@"

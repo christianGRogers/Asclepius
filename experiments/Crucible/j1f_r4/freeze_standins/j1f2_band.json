@@ -1,0 +1,14 @@
+{
+ "band_mm": {
+  "LAD": 25.0,
+  "RCA": 25.0,
+  "pLCx": 19.31,
+  "pRCA": 20.33
+ },
+ "groups": {
+  "LAD": "S1-S3 around LAD+D1-D3",
+  "RCA": "RMA around the RCA",
+  "pLCx": "SN (off LCx) around the first 20 mm of the LCx",
+  "pRCA": "SN (off RCA) and Conus around the first 30 mm of the RCA"
+ }
+}

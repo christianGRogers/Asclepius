@@ -1,0 +1,796 @@
+[
+ {
+  "case": "1.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0090",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "114.coronary.nii.gz",
+  "name": "Mendeley-SDN-cy54ttk3fj__P24_syst",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "123.coronary.nii.gz",
+  "name": "VMR-Coronary__0173_H_CORO_KD",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "130.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0020",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "143.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0039",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "152.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0098",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "162.coronary.nii.gz",
+  "name": "Figshare-EpicardialFat-CE__CE001",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "174.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0036",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "19.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0038",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "200.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0017",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "209.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0069",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "218.coronary.nii.gz",
+  "name": "Mendeley-SDN-cy54ttk3fj__P17_diast",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "235.coronary.nii.gz",
+  "name": "Figshare-EpicardialFat-CE__CE010",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "245.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0087",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "264.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0067",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "277.coronary.nii.gz",
+  "name": "Mendeley-SDN-cy54ttk3fj__P19_diast",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "288.coronary.nii.gz",
+  "name": "Mendeley-SDN-cy54ttk3fj__P10_syst",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "301.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0042",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "313.coronary.nii.gz",
+  "name": "Mendeley-SDN-cy54ttk3fj__P22_syst",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "326.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0077",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "336.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0085",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "346.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0088",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "357.coronary.nii.gz",
+  "name": "Mendeley-SDN-cy54ttk3fj__P29_diast",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "37.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0001",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "384.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0043",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "398.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0073",
+  "kind": "D56",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "411.coronary.nii.gz",
+  "name": "Mendeley-SDN-cy54ttk3fj__P16_syst",
+  "kind": "D56",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "42.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0014",
+  "kind": "D56",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "436.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0071",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "444.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0037",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "453.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0013",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "466.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0058",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "478.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0023",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "491.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0032",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "501.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0055",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "510.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0024",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "522.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0015",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "533.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0002",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "541.coronary.nii.gz",
+  "name": "Mendeley-SDN-cy54ttk3fj__P07_diast",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "552.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0030",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "562.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0084",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "572.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0029",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "586.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0089",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "600.coronary.nii.gz",
+  "name": "Figshare-EpicardialFat-CE__CE017",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "611.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0079",
+  "kind": "D56",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "622.coronary.nii.gz",
+  "name": "Kaggle-CAD-RandomSamples__case76",
+  "kind": "four",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "632.coronary.nii.gz",
+  "name": "Figshare-EpicardialFat-CE__CE034",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "641.coronary.nii.gz",
+  "name": "Taiwan-AICUP-CardiacCT__patient0095",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "659.coronary.nii.gz",
+  "name": "ImageCHD__1004",
+  "kind": "D56",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "673.coronary.nii.gz",
+  "name": "Figshare-CardiacCT15__pat1_tp0",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "681.coronary.nii.gz",
+  "name": "Figshare-CardiacCT15__pat3_tp0",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true
+ },
+ {
+  "case": "695.coronary.nii.gz",
+  "name": "Figshare-EpicardialFat-CE__CE023",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ },
+ {
+  "case": "704.coronary.nii.gz",
+  "name": "Figshare-EpicardialFat-CE__CE024",
+  "kind": "D56",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false
+ },
+ {
+  "case": "713.coronary.nii.gz",
+  "name": "Figshare-CardiacCT15__pat11_tp0",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": true,
+  "second": true
+ },
+ {
+  "case": "721.coronary.nii.gz",
+  "name": "Figshare-CardiacCT15__pat12_tp0",
+  "kind": "D54",
+  "synthetic": [
+   "Conus",
+   "RMA",
+   "S1",
+   "S2",
+   "S3",
+   "SN"
+  ],
+  "ostium_over": false,
+  "second": true
+ }
+]

@@ -320,7 +320,7 @@ class AdminResource14(Resource):
 
     @access.admin
     @autoDescribeRoute(
-        Description('Release every assignment whose lease or heartbeat has lapsed.')
+        Description('Release every assignment whose lease has lapsed.')
         .notes('Safe to run repeatedly; idempotent. The worker container already '
                'sweeps hourly -- this endpoint is for when an admin does not want '
                'to wait, and for checking with dryRun what a sweep would take.')

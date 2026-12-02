@@ -65,6 +65,14 @@ plaque painted inside the LAD is submitted as plaque, overlapping it; selecting 
 hidden class (own case and reviewer) shows it and only it, with no "segment is
 hidden" question, and the first paint stroke on it lands.
 
+#406 (0.25.9, ``run_copy_parent``), *Copy from <parent>* through the panel on real
+segments: the button shows for the 14 branches only, naming each parent, with RCA or
+LCx for SN, PDA and PLB; an untouched seed copy and an empty branch are replaced with
+no question, the parent and every other class keep every voxel, the branch is shown,
+and one undo puts it back; a branch with edits asks, and Cancel, Add (a union) and
+Replace each do what they say; submit names a branch still an exact copy of its
+parent and sends it empty; a reviewer's panel shows the button too.
+
 With ``SEGQUEUE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
 from that installed folder instead of the checkout.
 
@@ -2805,10 +2813,307 @@ def run_d53():
         slicer.util.confirmYesNoDisplay = realConfirm
 
 
+def run_copy_parent():
+    """#406 (0.25.9): *Copy from <parent>* through the real panel, on real segments.
+
+    The button shows only for a branch selected for editing, with its parent (RCA
+    or LCx offered for SN, PDA and PLB, RCA first); an untouched seed copy and an
+    empty branch are replaced with no question; a branch with edits asks Replace,
+    Add or Cancel and each does what it says; the parent never changes; a press is
+    one undo step; the branch is shown. Submit warns about a branch still an exact
+    copy of its parent and sends it as an empty channel; a reviewer's panel shows
+    the button too."""
+    import numpy as np
+    import qt
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+
+    from segqueue.protocol import ProjectConfig
+    from segqueue14 import labelfile, labels
+
+    say("--- #406: Copy from <parent>")
+    segIn = module._segmentIdIn
+    seed = np.zeros(SHAPE, np.uint8)
+    for lo, hi in TUBES.values():
+        seed[5:35, lo:hi, lo:hi] = 1
+    nSeed = int(seed.sum())
+
+    # Every dialog is recorded; a question is answered with the button named in
+    # ``answer`` (Cancel when it is None), by clicking it, as an annotator would.
+    dialogs = []
+    answer = {"text": None}
+
+    def closeModals():
+        dialog = slicer.app.activeModalWidget()
+        if dialog is None:
+            return
+        buttons = [b.text for b in dialog.buttons()] if hasattr(dialog, "buttons") else []
+        dialogs.append({"text": getattr(dialog, "text", ""), "buttons": buttons})
+        for button in (dialog.buttons() if buttons else []):
+            if button.text == (answer["text"] or "Cancel"):
+                button.click()
+                return
+        dialog.reject()
+
+    modalTimer = qt.QTimer()
+    modalTimer.setInterval(200)
+    modalTimer.timeout.connect(closeModals)
+    modalTimer.start()
+    patched = {}
+    for name in ("infoDisplay", "warningDisplay", "errorDisplay", "messageBox"):
+        patched[name] = getattr(slicer.util, name)
+        setattr(slicer.util, name,
+                lambda *a, _n=name, **k: dialogs.append({"text": str(a[:1]), "via": _n}))
+    realConfirm = slicer.util.confirmYesNoDisplay
+    layoutManager, viewport = _ensureLayout(slicer, qt)
+    tmp = tempfile.mkdtemp()
+    try:
+        widget = module.SegQueue14Widget()
+        widget.setup()
+        logic = widget.logic
+        logic.project = ProjectConfig(name="selftest", instructions=labels.INSTRUCTIONS,
+                                      segments=labels.segment_specs())
+        logic.extendedClasses = True
+
+        def openCase(assignment, progress=None):
+            fresh, volume = _seededCase(slicer, np, module, labels, tmp, "cp", seed, True)
+            for name in ("volumeNode", "segmentationNode", "seedSegmentId",
+                         "seedFirstSelected", "lastAddedExtended", "_sessionStart",
+                         "cache"):
+                setattr(logic, name, getattr(fresh, name))
+            logic.assignment = assignment
+            slicer.util.setSliceViewerLayers(background=volume, fit=True)
+            logic.setClassesVisible(False)
+
+        logic.openCase = openCase
+        # Logged in, as an annotator is: the editor (and the button) is enabled
+        # only with a case open to someone logged in.
+        logic.client = _RecordingClient()
+        logic.client.loggedIn = True
+        widget._openAssignment(_Assignment(
+            assignment_id="cp", case_name="cp", attempt=1, has_seed=True,
+            has_prelabel=False, reviewer_comment="", deadline=None))
+        editor, editorNode = widget.editorWidget, widget.editorNode
+        node, volume = logic.segmentationNode, logic.volumeNode
+        display = node.GetDisplayNode()
+        button, combo, row = (widget.copyParentButton, widget.copyParentCombo,
+                              widget.copyParentRow)
+
+        def masks():
+            return _masksOf(slicer, np, node, volume, segIn, labels.ALL_NAMES)
+
+        def write(name, array):
+            slicer.util.updateSegmentBinaryLabelmapFromArray(
+                array.astype(np.uint8), node, segIn(node, name), volume)
+
+        def select(name):
+            editorNode.SetSelectedSegmentID(segIn(node, name))
+            slicer.app.processEvents()
+
+        def press(reply=None):
+            answer["text"] = reply
+            del dialogs[:]
+            button.click()
+            slicer.app.processEvents()
+
+        # The annotator's vessel work: each of the four cut down to its own tube,
+        # the LAD also extended past the seed. That is what a branch should copy.
+        _trim(slicer, np, logic, volume)
+        lad = masks()["LAD"].copy()
+        lad[5:35, 23:26, 20:23] = 1
+        write("LAD", lad)
+
+        # 1. Where the button shows, and which parent it names.
+        shown = {}
+        for name in labels.ALL_NAMES:
+            select(name)
+            shown[name] = (row.isVisibleTo(widget.parent), button.text,
+                           [combo.itemText(i) for i in range(combo.count)]
+                           if combo.isVisibleTo(widget.parent) else [])
+        branches = [n for n in labels.EXTRA_NAMES if n not in labels.MATERIALS]
+        check("the button is enabled with the case open", button.isEnabled())
+        check("the button shows for the 14 branches only",
+              [n for n in labels.ALL_NAMES if shown[n][0]] == branches,
+              [n for n in labels.ALL_NAMES if shown[n][0]])
+        want = {n: "Copy from {}".format(labels.PARENT[n]) for n in branches}
+        check("  naming each one's parent (D1 from LAD, the ramus from LCx)",
+              {n: shown[n][1] for n in branches} == want
+              and shown["D1"][1] == "Copy from LAD" and shown["Ramus"][1] == "Copy from LCx",
+              {n: shown[n][1] for n in branches})
+        check("  SN, PDA and PLB offer RCA or LCx, RCA first; no other branch has a choice",
+              all(shown[n][2] == ["RCA", "LCx"] for n in ("SN", "PDA", "PLB"))
+              and not any(shown[n][2] for n in branches if n not in ("SN", "PDA", "PLB")),
+              {n: shown[n][2] for n in branches})
+        select("PDA")
+        combo.setCurrentIndex(1)
+        slicer.app.processEvents()
+        check("  picking LCx names it on the button", button.text == "Copy from LCx",
+              button.text)
+        select("D1")
+        select("PDA")
+        check("  and a new selection starts at RCA again", button.text == "Copy from RCA",
+              button.text)
+
+        # The selections above gave every branch its copy of the seed (D52).
+        before = masks()
+        check("each branch is an untouched seed copy after its first selection (D52)",
+              all(int(before[n].sum()) == nSeed for n in branches))
+
+        # 2. An untouched seed copy: replaced, no question, one undo step.
+        select("D1")
+        undoButton = editor.findChild(qt.QToolButton, "UndoButton")
+        canUndo = undoButton.enabled if undoButton is not None else None
+        display.SetSegmentVisibility(segIn(node, "D1"), False)
+        press()
+        after = masks()
+        check("an untouched seed copy is replaced by its parent, with no question",
+              np.array_equal(after["D1"], lad) and not dialogs, dialogs)
+        check("  the parent and every other class keep every voxel",
+              _sameMasks(np, before, after) == ["D1"], _sameMasks(np, before, after))
+        check("  and the branch is shown", bool(display.GetSegmentVisibility(segIn(node, "D1"))))
+        editor.undo()
+        slicer.app.processEvents()
+        check("  one undo puts it back", not _sameMasks(np, before, masks()),
+              _sameMasks(np, before, masks()))
+        if undoButton is not None:
+            check("  in a single undo step", canUndo is False and not undoButton.enabled,
+                  (canUndo, undoButton.enabled))
+        else:
+            say("SKIP the undo-depth check: no UndoButton in this Slicer's editor")
+
+        # 3. An empty branch: replaced, no question.
+        write("D2", np.zeros(SHAPE))
+        select("D2")
+        press()
+        check("an empty branch is replaced by its parent, with no question",
+              np.array_equal(masks()["D2"], lad) and not dialogs, dialogs)
+
+        # 4. A branch with the annotator's own edits: Cancel, Add, Replace.
+        edits = np.zeros(SHAPE, np.uint8)
+        edits[10:20, 2:5, 2:5] = 1                 # drawn outside every vessel
+        write("D3", edits)
+        select("D3")
+        start = masks()
+        press(None)
+        check("a branch with edits asks once, Replace, Add or Cancel",
+              len(dialogs) == 1 and dialogs[0]["buttons"][:2]
+              == ["Replace D3 with LAD", "Add LAD to D3"]
+              and "Cancel" in dialogs[0]["buttons"], dialogs)
+        check("  Cancel changes nothing", not _sameMasks(np, start, masks()))
+        press("Add LAD to D3")
+        got = masks()
+        check("  Add makes it the union, keeping the edits",
+              np.array_equal(got["D3"], np.maximum(edits, lad)) and len(dialogs) == 1,
+              (int(got["D3"].sum()), int(np.maximum(edits, lad).sum())))
+        check("  and changes no other class", _sameMasks(np, start, got) == ["D3"],
+              _sameMasks(np, start, got))
+        editor.undo()
+        slicer.app.processEvents()
+        check("  one undo takes the Add back", not _sameMasks(np, start, masks()))
+        press("Replace D3 with LAD")
+        got = masks()
+        check("  Replace makes it the parent", np.array_equal(got["D3"], lad)
+              and _sameMasks(np, start, got) == ["D3"], _sameMasks(np, start, got))
+
+        # 5. A contact branch copied from the LCx.
+        select("PDA")
+        combo.setCurrentIndex(combo.findText("LCx"))
+        press()
+        got = masks()
+        check("PDA copied from the LCx is the LCx, and the RCA and LCx are unchanged",
+              np.array_equal(got["PDA"], got["LCx"])
+              and np.array_equal(got["LCx"], before["LCx"])
+              and np.array_equal(got["RCA"], before["RCA"]))
+        check("the parents are unchanged after every press",
+              all(np.array_equal(got[n], before[n]) for n in labels.NAMES))
+
+        # 6. Submit: D1 copied and left, PDA left as the LCx, D3 trimmed (work).
+        select("D1")
+        press()
+        d3 = masks()["D3"].copy()
+        d3[5:20] = 0
+        write("D3", d3)
+        final = masks()
+        check("  the copies are exact copies before the submit",
+              logic.parentCopies() == [("D1", "LAD"), ("D2", "LAD"), ("PDA", "LCx")],
+              logic.parentCopies())
+        write("D2", final["D2"] * 0 + d3)        # D2 trimmed too: work, not a copy
+        final = masks()
+        asked = []
+        slicer.util.confirmYesNoDisplay = lambda text, *a, **k: asked.append(text) or True
+        logic.client = _RecordingClient()
+        logic.client.loggedIn = True
+        del dialogs[:]
+        widget.onSubmit()
+        slicer.app.processEvents()
+        text = asked[0] if asked else ""
+        check("submit warns about each branch still an exact copy of its parent",
+              "D1 is still an exact copy of LAD; trim it with Inverse cut, or it is sent "
+              "empty." in text and "PDA is still an exact copy of LCx" in text
+              and "D3" not in text and "D2" not in text and not dialogs, (text, dialogs))
+        uploaded = logic.client.kept[0] if logic.client.kept else None
+        stored = labelfile.read_class_stack(uploaded) if uploaded else {"names": [],
+                                                                          "masks": []}
+        written = dict(zip(stored["names"], stored["masks"]))
+        check("  and sends them as empty channels, the rest as drawn",
+              stored["names"] == labels.ALL_NAMES
+              and not written["D1"].any() and not written["PDA"].any()
+              and np.array_equal(written["D3"] > 0, final["D3"] > 0)
+              and np.array_equal(written["D2"] > 0, final["D2"] > 0)
+              and all(np.array_equal(written[n] > 0, final[n] > 0) for n in labels.NAMES),
+              stored["names"])
+        check("  and says so after the submit",
+              "D1, PDA went as empty: still an exact copy of LAD, LCx" in widget.caseLabel.text,
+              widget.caseLabel.text)
+
+        # 7. A read whose only extended content is a parent copy is sent as the four.
+        fresh, freshCt = _seededCase(slicer, np, module, labels, tmp, "cp-only", seed, True)
+        fresh.seedOnFirstSelection(fresh.segmentIdFor("OM1"))
+        fresh.copyParentInto("OM1", "LCx")
+        path = os.path.join(tmp, "cp-only.seg.nrrd")
+        fresh.exportSubmission(path)
+        check("a read whose only extended class is a parent copy is sent as the four",
+              labelfile.read_class_stack(path)["names"] == labels.NAMES
+              and fresh.extendedWork() == [], fresh.extendedWork())
+        slicer.mrmlScene.RemoveNode(fresh.segmentationNode)
+
+        # 8. The reviewer's panel edits through the same editor: the button is there.
+        if uploaded:
+            reviewCt = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode", "ct-cp")
+            slicer.util.updateVolumeFromArray(
+                reviewCt, np.where(seed > 0, 400, -100).astype(np.int16))
+            reviewCt.SetSpacing(0.5, 0.5, 0.6)
+            reviewCt.SetOrigin(10, -20, 30)
+            widget._claimedSubmission = "s-cp"
+            logic.assignment = None
+            logic.volumeNode = reviewCt
+            logic.segmentationNode = slicer.util.loadSegmentation(uploaded)
+            logic.applyProjectNames()
+            logic.segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(reviewCt)
+            widget._bindEditor(logic.segmentationNode, reviewCt)
+            widget._updateEnabled()
+            editorNode.SetSelectedSegmentID(segIn(logic.segmentationNode, "OM2"))
+            slicer.app.processEvents()
+            check("a reviewer's panel shows the button for a branch",
+                  row.isVisibleTo(widget.parent) and button.text == "Copy from LCx",
+                  button.text)
+            widget._endReview()
+    finally:
+        modalTimer.stop()
+        for name, function in patched.items():
+            setattr(slicer.util, name, function)
+        slicer.util.confirmYesNoDisplay = realConfirm
+
+
 #: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).
 _ONLY = [name for name in os.environ.get("SEGQUEUE_SELFTEST_ONLY", "").split(",") if name]
 for part in (run, run_extended, run_d47, run_d51, run_compare, run_my_submissions,
-             run_defect_cases, run_overlap, run_d53):
+             run_defect_cases, run_overlap, run_d53, run_copy_parent):
     if _ONLY and part.__name__ not in _ONLY:
         continue
     try:

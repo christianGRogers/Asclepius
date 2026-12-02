@@ -7,8 +7,8 @@ Periodic housekeeping: reclaim cases nobody is working on any more.
 A case handed to an annotator who then drops the course is invisible. It is not
 unassigned, so nobody else is offered it; it is not submitted, so it never shows
 as late; it simply sits at 'assigned' and the project quietly finishes 3% short.
-The lease and the heartbeat exist to make that state detectable, and this module
-is what acts on it.
+The lease exists to make that state detectable, and this module is what acts on
+it. (The heartbeat is recorded but, since D59, never takes a case back.)
 
 Written as a plain function rather than living inside the REST handler so that
 the worker container can run it in-process, on a timer, with no credentials and
@@ -46,7 +46,7 @@ INCOMING_MAX_AGE_SECONDS = 86400
 
 
 def sweep(dryRun=False, policy=None, now=None):
-    """Release every assignment whose lease or heartbeat has lapsed.
+    """Release every assignment whose lease has lapsed (D59: not a quiet client).
 
     Never the annotator benchmark (D43): ``Assignment14.reclaimable`` leaves it
     out, so an invited annotator keeps it until they submit it.
@@ -63,8 +63,8 @@ def sweep(dryRun=False, policy=None, now=None):
     released = []
 
     for assignment in Assignment().reclaimable(policy, now=now):
-        # From the stored deadline, which a rework or reopen renews (#315), and
-        # the current attempt's heartbeat: the same test `reclaimable` applied.
+        # From the stored deadline, which a rework or reopen renews (#315): the
+        # same test `reclaimable` applied.
         reason = reclaimReason(assignment, policy, now) or 'lease lapsed'
 
         record = {

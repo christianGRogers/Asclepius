@@ -826,19 +826,23 @@ def test_the_sweep_never_expires_the_benchmark_but_still_expires_pool_cases(benc
     policy = getPolicy()
     now = datetime.datetime.now(datetime.timezone.utc)
 
-    # One heartbeat each, just after the claim, then silence past the window with
-    # the leases still running. (#341: a heartbeat from before the attempt began
-    # is not this attempt's, so it is stamped after assignedAt.)
+    # One heartbeat each, just after the claim, then silence with the leases still
+    # running: D59, neither is taken back for it.
     Assignment14().collection.update_many(
         {"_id": {"$in": [held["_id"], pool["_id"]]}}, {"$set": {"lastHeartbeat": now}})
-    now = now + datetime.timedelta(hours=policy.stale_heartbeat_hours + 1)
-    assert now < pool["deadline"].replace(tzinfo=datetime.timezone.utc)
+    quiet = now + datetime.timedelta(hours=73)
+    assert quiet < pool["deadline"].replace(tzinfo=datetime.timezone.utc)
+    assert Assignment14().reclaimable(policy, now=quiet) == []
+    assert maintenance.sweep(policy=policy, now=quiet)["released"] == []
+
+    # Past the pool case's lease: it goes, the benchmark stays.
+    now = pool["deadline"].replace(tzinfo=datetime.timezone.utc) + datetime.timedelta(hours=1)
     assert [a["_id"] for a in Assignment14().reclaimable(policy, now=now)] == [pool["_id"]]
     dry = maintenance.sweep(dryRun=True, policy=policy, now=now)["released"]
     assert [r["assignmentId"] for r in dry] == [str(pool["_id"])]
     swept = maintenance.sweep(policy=policy, now=now)["released"]
     assert [r["assignmentId"] for r in swept] == [str(pool["_id"])]
-    assert "heartbeat" in swept[0]["reason"]
+    assert swept[0]["reason"].startswith("lease of ")
     assert Assignment14().load(pool["_id"], force=True)["state"] == "released"
     assert Assignment14().load(held["_id"], force=True)["state"] == "assigned"
 

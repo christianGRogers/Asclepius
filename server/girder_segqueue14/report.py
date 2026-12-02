@@ -457,6 +457,8 @@ CAUSES = ('return-to-pool', 'release', 'expired', 'reopen', 'benchmark', 'other/
 WITHIN_WANTED = 'within-replicasWanted'
 DEFAULT_MIN_READERS = 3
 #: What the lease sweep records (``policy.reclaim_reason``, ``maintenance.sweep``).
+#: ``no heartbeat for`` is history: the sweep stopped returning quiet clients' cases
+#: in plugin 0.7.3 (D59), but releases from before then still read as expired.
 EXPIRE_REASONS = ('lease of ', 'no heartbeat for ', 'lease lapsed')
 #: What ``rest/review.py`` ``returnToPool`` records when the reviewer gives no reason.
 RETURN_REASON = 'returned to the pool'

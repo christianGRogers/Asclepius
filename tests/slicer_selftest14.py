@@ -65,7 +65,9 @@ plaque painted inside the LAD is submitted as plaque, overlapping it; selecting 
 hidden class (own case and reviewer) shows it and only it, with no "segment is
 hidden" question, and the first paint stroke on it lands.
 
-#406 (0.25.9, ``run_copy_parent``), *Copy from <parent>* through the panel on real
+#406 (0.25.9, ``run_copy_parent``; #411, 0.25.10: the branch is in the 3D view after
+the press, surfaces built and the parent's or the prelabel 3D opacity, with no Show
+in 3D), *Copy from <parent>* through the panel on real
 segments: the button shows for the 14 branches only, naming each parent, with RCA or
 LCx for SN, PDA and PLB; an untouched seed copy and an empty branch are replaced with
 no question, the parent and every other class keep every voxel, the branch is shown,
@@ -2921,6 +2923,23 @@ def run_copy_parent():
             button.click()
             slicer.app.processEvents()
 
+        def surfacePoints(name):
+            """Points in the segment's closed surface; 0 for none (#411)."""
+            segment = node.GetSegmentation().GetSegment(segIn(node, name))
+            poly = segment.GetRepresentation("Closed surface") if segment else None
+            return poly.GetNumberOfPoints() if poly is not None else 0
+
+        def view3d(names):
+            return {n: (bool(display.GetSegmentVisibility(segIn(node, n))),
+                        bool(display.GetSegmentVisibility3D(segIn(node, n))),
+                        round(display.GetSegmentOpacity3D(segIn(node, n)), 3))
+                    for n in names}
+
+        def hideIn3d(name):
+            """As a class added after the case opened is (#411): 3D opacity 0."""
+            display.SetSegmentOpacity3D(segIn(node, name), 0.0)
+            display.SetSegmentVisibility3D(segIn(node, name), False)
+
         # The annotator's vessel work: each of the four cut down to its own tube,
         # the LAD also extended past the seed. That is what a branch should copy.
         _trim(slicer, np, logic, volume)
@@ -2969,8 +2988,22 @@ def run_copy_parent():
         undoButton = editor.findChild(qt.QToolButton, "UndoButton")
         canUndo = undoButton.enabled if undoButton is not None else None
         display.SetSegmentVisibility(segIn(node, "D1"), False)
+        # #411: no surfaces yet (Show in 3D never pressed) and D1 at 3D opacity 0.
+        node.GetSegmentation().RemoveRepresentation("Closed surface")
+        hideIn3d("D1")
+        display.SetSegmentOpacity3D(segIn(node, "LAD"), 0.6)
+        others = [n for n in labels.ALL_NAMES if n != "D1"]
+        view = view3d(others)
         press()
         after = masks()
+        check("#411: after the press D1 is in the 3D view, with no Show in 3D",
+              surfacePoints("D1") > 0
+              and view3d(["D1"])["D1"] == (True, True, 0.6),
+              (surfacePoints("D1"), view3d(["D1"])))
+        check("  and every other class keeps its visibility and 3D opacity",
+              view3d(others) == view and surfacePoints("LAD") > 0,
+              {n: (view[n], view3d([n])[n]) for n in others
+               if view[n] != view3d([n])[n]})
         check("an untouched seed copy is replaced by its parent, with no question",
               np.array_equal(after["D1"], lad) and not dialogs, dialogs)
         check("  the parent and every other class keep every voxel",
@@ -3005,8 +3038,16 @@ def run_copy_parent():
               == ["Replace D3 with LAD", "Add LAD to D3"]
               and "Cancel" in dialogs[0]["buttons"], dialogs)
         check("  Cancel changes nothing", not _sameMasks(np, start, masks()))
+        hideIn3d("D3")
+        display.SetSegmentOpacity3D(segIn(node, "LAD"), 0.0)
+        pointsBefore = surfacePoints("D3")
         press("Add LAD to D3")
         got = masks()
+        check("#411: after Add, D3's surface is rebuilt from the union and shown, "
+              "at PRELABEL_3D_OPACITY when the LAD has none",
+              surfacePoints("D3") > 0 and surfacePoints("D3") != pointsBefore
+              and view3d(["D3"])["D3"] == (True, True, module.PRELABEL_3D_OPACITY),
+              (pointsBefore, surfacePoints("D3"), view3d(["D3"])))
         check("  Add makes it the union, keeping the edits",
               np.array_equal(got["D3"], np.maximum(edits, lad)) and len(dialogs) == 1,
               (int(got["D3"].sum()), int(np.maximum(edits, lad).sum())))

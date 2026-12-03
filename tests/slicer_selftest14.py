@@ -2874,6 +2874,7 @@ def run_copy_parent():
     realConfirm = slicer.util.confirmYesNoDisplay
     layoutManager, viewport = _ensureLayout(slicer, qt)
     tmp = tempfile.mkdtemp()
+    widget = None
     try:
         widget = module.SegQueue14Widget()
         widget.setup()
@@ -3149,6 +3150,14 @@ def run_copy_parent():
         for name, function in patched.items():
             setattr(slicer.util, name, function)
         slicer.util.confirmYesNoDisplay = realConfirm
+        # Stop the panel's autosave, heartbeat, clock and notes timers, as the
+        # other parts do: left running, Slicer crashes on exit after the report
+        # is written, and CI reads that as a failure.
+        if widget is not None:
+            try:
+                widget.cleanup()
+            except Exception:
+                pass
 
 
 #: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).

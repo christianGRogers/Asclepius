@@ -2343,6 +2343,34 @@ _OVERLAP_EFFECTS = ("Paint", "Draw", "Scissors", "Threshold", "Draw tube", "Isla
                     "Logical copy", "Logical add", "Inverse cut")
 
 
+def _activateHeadless(slicer, qt, editor, effectName):
+    """``editor.setActiveEffectByName(effectName)`` with no main window.
+
+    Slicer 5.12's Logical operators effect takes its cursor from
+    ``slicer.util.mainWindow().cursor`` when it is activated. Under
+    ``--no-main-window`` that is None: the call raises once per view, the effect
+    gets no cursor, and on macOS 15 Slicer then segfaults (#412). For the
+    activation only, ``mainWindow`` answers with a hidden stand-in widget; an
+    annotator always has a main window, so only the self-test needs this.
+    """
+    real = slicer.util.mainWindow
+    if real() is not None:
+        editor.setActiveEffectByName(effectName)
+        return
+    global _STAND_IN_WINDOW
+    if _STAND_IN_WINDOW is None:
+        _STAND_IN_WINDOW = qt.QWidget()
+    slicer.util.mainWindow = lambda *a, **k: _STAND_IN_WINDOW
+    try:
+        editor.setActiveEffectByName(effectName)
+    finally:
+        slicer.util.mainWindow = real
+
+
+#: The hidden widget ``_activateHeadless`` lends the effect its cursor from.
+_STAND_IN_WINDOW = None
+
+
 def _materialInsideArtery(slicer, np, vtk, qt, layoutManager, widget, logic, editor,
                           editorNode, material, allow, who, effects=_OVERLAP_EFFECTS):
     """Each effect puts ``material`` inside the trimmed LAD; the LAD keeps every voxel."""
@@ -2401,7 +2429,7 @@ def _materialInsideArtery(slicer, np, vtk, qt, layoutManager, widget, logic, edi
 
     def logical(operation):
         def apply():
-            editor.setActiveEffectByName("Logical operators")
+            _activateHeadless(slicer, qt, editor, "Logical operators")
             editor.activeEffect().setParameter("Operation", operation)
             editor.activeEffect().setParameter("ModifierSegmentID", logic.segmentIdFor("LAD"))
             editor.activeEffect().self().onApply()

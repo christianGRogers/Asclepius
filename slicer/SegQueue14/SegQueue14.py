@@ -156,7 +156,7 @@ from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.25.9"
+__version__ = "0.25.10"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -1118,7 +1118,8 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         every other class are left as they are, overlaps included, and the other
         segments keep their 3D surfaces. Only a branch, only from one of its own
         parents (``copyparent.parents_for``). The undo step is the caller's
-        (the panel saves the editor's state first). The branch is shown, so it can
+        (the panel saves the editor's state first). The branch is shown, in 3D
+        too with no Show in 3D press (#411, ``surfaces.show_in_3d``), so it can
         be trimmed with Inverse cut. Changes no seeding record (D51/D52).
         Returns whether the branch has voxels afterwards.
         """
@@ -1135,9 +1136,11 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             if not module.GetSegmentBinaryLabelmapRepresentation(node, sourceId, source):
                 return False
             module.SetBinaryLabelmapToSegment(source, node, targetId, merge)
-        display = node.GetDisplayNode()
-        if display is not None:
-            display.SetSegmentVisibility(targetId, True)
+        # Straight into the 3D view (#411): surfaces built if there were none,
+        # visible, and the parent's 3D opacity (a class added after the case
+        # opened has 0, and Show in 3D was the only way to see it).
+        surfaces.show_in_3d(node, targetId, like=sourceId,
+                            default_opacity=PRELABEL_3D_OPACITY)
         return _segmentHasContent(node, branch)
 
     def orderSegments(self, segmentationNode=None):

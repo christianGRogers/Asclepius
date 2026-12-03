@@ -42,3 +42,30 @@ def keeping_closed_surface(segmentation_node):
     finally:
         if had:
             segmentation_node.CreateClosedSurfaceRepresentation()
+
+
+def show_in_3d(segmentation_node, segment_id, like=None, default_opacity=0.85):
+    """Show ``segment_id`` in the 3D view now, with no Show in 3D press (#411).
+
+    For a segment just written outside the Segment Editor (Copy from <parent>):
+    the segmentation gets closed surfaces if it had none (only then are they
+    built, as a press of Show in 3D would), the segment is made visible, in 3D
+    too, and its 3D opacity is that of ``like`` (the parent) when that is
+    non-zero, else ``default_opacity``. Every other segment's visibility and
+    opacity is left as it is. Returns the 3D opacity set, or None for no
+    segment or no display node.
+    """
+    if segmentation_node is None or not segment_id:
+        return None
+    display = segmentation_node.GetDisplayNode()
+    if display is None:
+        return None
+    if not has_closed_surface(segmentation_node):
+        segmentation_node.CreateClosedSurfaceRepresentation()
+    display.SetSegmentVisibility(segment_id, True)
+    display.SetSegmentVisibility3D(segment_id, True)
+    opacity = display.GetSegmentOpacity3D(like) if like else 0.0
+    if not opacity or opacity <= 0.0:
+        opacity = default_opacity
+    display.SetSegmentOpacity3D(segment_id, opacity)
+    return opacity

@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_9_and_protocol_21():
-    assert re.search(r'^__version__ = "0\.25\.9"$', _source(), re.M)
+def test_the_module_is_0_25_10_and_protocol_21():
+    assert re.search(r'^__version__ = "0\.25\.10"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -1694,13 +1694,25 @@ class _Segmentation:
 
 class _Display:
     def __init__(self):
-        self.visible = {}
+        self.visible, self.visible3d, self.opacity3d = {}, {}, {}
 
     def SetSegmentVisibility(self, segmentId, visible):
         self.visible[segmentId] = visible
 
     def GetSegmentVisibility(self, segmentId):
         return self.visible.get(segmentId, True)
+
+    def SetSegmentVisibility3D(self, segmentId, visible):
+        self.visible3d[segmentId] = visible
+
+    def GetSegmentVisibility3D(self, segmentId):
+        return self.visible3d.get(segmentId, True)
+
+    def SetSegmentOpacity3D(self, segmentId, opacity):
+        self.opacity3d[segmentId] = opacity
+
+    def GetSegmentOpacity3D(self, segmentId):
+        return self.opacity3d.get(segmentId, 1.0)
 
 
 class _SegNode:
@@ -1823,7 +1835,7 @@ def _d51_logic(np, assignment=True, extended=True, seed=True, shape=(4, 6, 6)):
     namespace = {"slicer": _fake_slicer(np), "vtk": _Vtk, "labels": labels,
                  "labelfile": labelfile, "inversecut": _inversecut(),
                  "surfaces": _surfaces(), "extendedview": _extendedview(),
-                 "copyparent": _copyparent(),
+                 "copyparent": _copyparent(), "PRELABEL_3D_OPACITY": 0.85,
                  "_geometryOf": lambda node: None}
     module = ast.Module(body=helpers + [ast.ClassDef(
         name="Logic", bases=[], keywords=[], body=body, decorator_list=[])],
@@ -2515,6 +2527,61 @@ def test_406_replace_copies_the_parent_and_leaves_it_and_the_rest_alone():
     assert logic.copyParentInto("D1", "LCx") is False
     assert logic.copyParentInto("LAD", "LM") is False
     assert np.array_equal(node.masks["D1"], lad)
+
+
+def _hidden_in_3d(node, names):
+    """As a case leaves a class added after it opened (#411): no surfaces, the
+    class at 3D opacity 0 and its 3D visibility off."""
+    node.segmentation.surfaces = False
+    for name in names:
+        node.display.SetSegmentOpacity3D(name, 0.0)
+        node.display.SetSegmentVisibility3D(name, False)
+
+
+@pytest.mark.parametrize("mode", ["replace", "add"])
+def test_411_a_copy_shows_the_branch_in_3d_with_no_show_in_3d_press(mode):
+    np = pytest.importorskip("numpy")
+    logic, labels, _, seed = _d51_logic(np)
+    logic.addExtendedClasses()
+    node, display = logic.segmentationNode, logic.segmentationNode.display
+    _lad_work(np, logic, seed)
+    _hidden_in_3d(node, ["D1"])
+    display.SetSegmentOpacity3D("LAD", 0.6)
+    display.SetSegmentOpacity3D("RCA", 0.25)
+    display.SetSegmentVisibility("LCx", False)
+    others = {k: (display.GetSegmentVisibility(k), display.GetSegmentVisibility3D(k),
+                  display.GetSegmentOpacity3D(k))
+              for k in node.segmentation.ids if k != "D1"}
+    assert logic.copyParentInto("D1", "LAD", mode) is True
+    assert node.segmentation.surfaces and node.surfacesBuilt == 1
+    assert display.GetSegmentVisibility("D1") is True
+    assert display.GetSegmentVisibility3D("D1") is True
+    assert display.GetSegmentOpacity3D("D1") == 0.6               # the parent's
+    assert {k: (display.GetSegmentVisibility(k), display.GetSegmentVisibility3D(k),
+                display.GetSegmentOpacity3D(k))
+            for k in node.segmentation.ids if k != "D1"} == others
+
+
+def test_411_a_parent_hidden_in_3d_gives_the_prelabel_opacity_and_surfaces_build_once():
+    np = pytest.importorskip("numpy")
+    logic, labels, _, seed = _d51_logic(np)
+    logic.addExtendedClasses()
+    node, display = logic.segmentationNode, logic.segmentationNode.display
+    _lad_work(np, logic, seed)
+    _hidden_in_3d(node, ["D2", "LAD"])
+    node.segmentation.surfaces = True                  # Show in 3D was pressed
+    assert logic.copyParentInto("D2", "LAD") is True
+    assert display.GetSegmentOpacity3D("D2") == 0.85               # PRELABEL_3D_OPACITY
+    assert display.GetSegmentOpacity3D("LAD") == 0.0               # the parent as it was
+    assert node.surfacesBuilt == 1                     # rebuilt from the new voxels
+
+
+def test_411_copy_parent_into_shows_the_branch_through_the_library():
+    copy = _body("SegQueue14Logic", "copyParentInto")
+    assert ("surfaces.show_in_3d(node, targetId, like=sourceId,\n"
+            "                            default_opacity=PRELABEL_3D_OPACITY)") in copy
+    assert copy.index("surfaces.keeping_closed_surface(node)") < copy.index(
+        "surfaces.show_in_3d(")
 
 
 def test_406_add_is_a_union_that_keeps_the_edits():

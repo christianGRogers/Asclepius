@@ -65,7 +65,9 @@ plaque painted inside the LAD is submitted as plaque, overlapping it; selecting 
 hidden class (own case and reviewer) shows it and only it, with no "segment is
 hidden" question, and the first paint stroke on it lands.
 
-#406 (0.25.9, ``run_copy_parent``), *Copy from <parent>* through the panel on real
+#406 (0.25.9, ``run_copy_parent``; #411, 0.25.10: the branch is in the 3D view after
+the press, surfaces built and the parent's or the prelabel 3D opacity, with no Show
+in 3D), *Copy from <parent>* through the panel on real
 segments: the button shows for the 14 branches only, naming each parent, with RCA or
 LCx for SN, PDA and PLB; an untouched seed copy and an empty branch are replaced with
 no question, the parent and every other class keep every voxel, the branch is shown,
@@ -2341,6 +2343,34 @@ _OVERLAP_EFFECTS = ("Paint", "Draw", "Scissors", "Threshold", "Draw tube", "Isla
                     "Logical copy", "Logical add", "Inverse cut")
 
 
+def _activateHeadless(slicer, qt, editor, effectName):
+    """``editor.setActiveEffectByName(effectName)`` with no main window.
+
+    Slicer 5.12's Logical operators effect takes its cursor from
+    ``slicer.util.mainWindow().cursor`` when it is activated. Under
+    ``--no-main-window`` that is None: the call raises once per view, the effect
+    gets no cursor, and on macOS 15 Slicer then segfaults (#412). For the
+    activation only, ``mainWindow`` answers with a hidden stand-in widget; an
+    annotator always has a main window, so only the self-test needs this.
+    """
+    real = slicer.util.mainWindow
+    if real() is not None:
+        editor.setActiveEffectByName(effectName)
+        return
+    global _STAND_IN_WINDOW
+    if _STAND_IN_WINDOW is None:
+        _STAND_IN_WINDOW = qt.QWidget()
+    slicer.util.mainWindow = lambda *a, **k: _STAND_IN_WINDOW
+    try:
+        editor.setActiveEffectByName(effectName)
+    finally:
+        slicer.util.mainWindow = real
+
+
+#: The hidden widget ``_activateHeadless`` lends the effect its cursor from.
+_STAND_IN_WINDOW = None
+
+
 def _materialInsideArtery(slicer, np, vtk, qt, layoutManager, widget, logic, editor,
                           editorNode, material, allow, who, effects=_OVERLAP_EFFECTS):
     """Each effect puts ``material`` inside the trimmed LAD; the LAD keeps every voxel."""
@@ -2399,7 +2429,7 @@ def _materialInsideArtery(slicer, np, vtk, qt, layoutManager, widget, logic, edi
 
     def logical(operation):
         def apply():
-            editor.setActiveEffectByName("Logical operators")
+            _activateHeadless(slicer, qt, editor, "Logical operators")
             editor.activeEffect().setParameter("Operation", operation)
             editor.activeEffect().setParameter("ModifierSegmentID", logic.segmentIdFor("LAD"))
             editor.activeEffect().self().onApply()
@@ -2872,6 +2902,7 @@ def run_copy_parent():
     realConfirm = slicer.util.confirmYesNoDisplay
     layoutManager, viewport = _ensureLayout(slicer, qt)
     tmp = tempfile.mkdtemp()
+    widget = None
     try:
         widget = module.SegQueue14Widget()
         widget.setup()
@@ -2921,6 +2952,23 @@ def run_copy_parent():
             button.click()
             slicer.app.processEvents()
 
+        def surfacePoints(name):
+            """Points in the segment's closed surface; 0 for none (#411)."""
+            segment = node.GetSegmentation().GetSegment(segIn(node, name))
+            poly = segment.GetRepresentation("Closed surface") if segment else None
+            return poly.GetNumberOfPoints() if poly is not None else 0
+
+        def view3d(names):
+            return {n: (bool(display.GetSegmentVisibility(segIn(node, n))),
+                        bool(display.GetSegmentVisibility3D(segIn(node, n))),
+                        round(display.GetSegmentOpacity3D(segIn(node, n)), 3))
+                    for n in names}
+
+        def hideIn3d(name):
+            """As a class added after the case opened is (#411): 3D opacity 0."""
+            display.SetSegmentOpacity3D(segIn(node, name), 0.0)
+            display.SetSegmentVisibility3D(segIn(node, name), False)
+
         # The annotator's vessel work: each of the four cut down to its own tube,
         # the LAD also extended past the seed. That is what a branch should copy.
         _trim(slicer, np, logic, volume)
@@ -2969,8 +3017,22 @@ def run_copy_parent():
         undoButton = editor.findChild(qt.QToolButton, "UndoButton")
         canUndo = undoButton.enabled if undoButton is not None else None
         display.SetSegmentVisibility(segIn(node, "D1"), False)
+        # #411: no surfaces yet (Show in 3D never pressed) and D1 at 3D opacity 0.
+        node.GetSegmentation().RemoveRepresentation("Closed surface")
+        hideIn3d("D1")
+        display.SetSegmentOpacity3D(segIn(node, "LAD"), 0.6)
+        others = [n for n in labels.ALL_NAMES if n != "D1"]
+        view = view3d(others)
         press()
         after = masks()
+        check("#411: after the press D1 is in the 3D view, with no Show in 3D",
+              surfacePoints("D1") > 0
+              and view3d(["D1"])["D1"] == (True, True, 0.6),
+              (surfacePoints("D1"), view3d(["D1"])))
+        check("  and every other class keeps its visibility and 3D opacity",
+              view3d(others) == view and surfacePoints("LAD") > 0,
+              {n: (view[n], view3d([n])[n]) for n in others
+               if view[n] != view3d([n])[n]})
         check("an untouched seed copy is replaced by its parent, with no question",
               np.array_equal(after["D1"], lad) and not dialogs, dialogs)
         check("  the parent and every other class keep every voxel",
@@ -3005,8 +3067,16 @@ def run_copy_parent():
               == ["Replace D3 with LAD", "Add LAD to D3"]
               and "Cancel" in dialogs[0]["buttons"], dialogs)
         check("  Cancel changes nothing", not _sameMasks(np, start, masks()))
+        hideIn3d("D3")
+        display.SetSegmentOpacity3D(segIn(node, "LAD"), 0.0)
+        pointsBefore = surfacePoints("D3")
         press("Add LAD to D3")
         got = masks()
+        check("#411: after Add, D3's surface is rebuilt from the union and shown, "
+              "at PRELABEL_3D_OPACITY when the LAD has none",
+              surfacePoints("D3") > 0 and surfacePoints("D3") != pointsBefore
+              and view3d(["D3"])["D3"] == (True, True, module.PRELABEL_3D_OPACITY),
+              (pointsBefore, surfacePoints("D3"), view3d(["D3"])))
         check("  Add makes it the union, keeping the edits",
               np.array_equal(got["D3"], np.maximum(edits, lad)) and len(dialogs) == 1,
               (int(got["D3"].sum()), int(np.maximum(edits, lad).sum())))
@@ -3108,6 +3178,14 @@ def run_copy_parent():
         for name, function in patched.items():
             setattr(slicer.util, name, function)
         slicer.util.confirmYesNoDisplay = realConfirm
+        # Stop the panel's autosave, heartbeat, clock and notes timers, as the
+        # other parts do: left running, Slicer crashes on exit after the report
+        # is written, and CI reads that as a failure.
+        if widget is not None:
+            try:
+                widget.cleanup()
+            except Exception:
+                pass
 
 
 #: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).

@@ -33,12 +33,33 @@ class _Segmentation:
         return self.surfaces
 
 
+class _Display:
+    def __init__(self, opacity=None):
+        self.visible, self.visible3d = {}, {}
+        self.opacity3d = dict(opacity or {})
+
+    def SetSegmentVisibility(self, segment_id, visible):
+        self.visible[segment_id] = visible
+
+    def SetSegmentVisibility3D(self, segment_id, visible):
+        self.visible3d[segment_id] = visible
+
+    def GetSegmentOpacity3D(self, segment_id):
+        return self.opacity3d.get(segment_id, 1.0)
+
+    def SetSegmentOpacity3D(self, segment_id, opacity):
+        self.opacity3d[segment_id] = opacity
+
+
 class _Node:
-    def __init__(self, segmentation):
-        self.segmentation, self.built = segmentation, 0
+    def __init__(self, segmentation, display=None):
+        self.segmentation, self.built, self.display = segmentation, 0, display
 
     def GetSegmentation(self):
         return self.segmentation
+
+    def GetDisplayNode(self):
+        return self.display
 
     def CreateClosedSurfaceRepresentation(self):
         self.built += 1
@@ -93,6 +114,33 @@ def test_no_node_is_a_no_op():
     with _surfaces().keeping_closed_surface(None) as had:
         pass
     assert had is False
+
+
+def test_411_show_in_3d_builds_surfaces_and_takes_the_parents_opacity():
+    surfaces = _surfaces()
+    display = _Display({"D1": 0.0, "LAD": 0.6, "RCA": 0.3})
+    node = _Node(_Segmentation(surfaces=False), display)
+    assert surfaces.show_in_3d(node, "D1", like="LAD", default_opacity=0.85) == 0.6
+    assert node.built == 1 and surfaces.has_closed_surface(node)
+    assert display.visible == {"D1": True} and display.visible3d == {"D1": True}
+    assert display.opacity3d == {"D1": 0.6, "LAD": 0.6, "RCA": 0.3}
+
+
+@pytest.mark.parametrize("like", [None, "LAD"])
+def test_411_no_parent_opacity_falls_back_and_existing_surfaces_are_not_rebuilt(like):
+    surfaces = _surfaces()
+    display = _Display({"D1": 0.0, "LAD": 0.0})
+    node = _Node(_Segmentation(surfaces=True), display)
+    assert surfaces.show_in_3d(node, "D1", like=like, default_opacity=0.85) == 0.85
+    assert node.built == 0 and display.opacity3d["LAD"] == 0.0
+
+
+@pytest.mark.parametrize("node,segment", [(None, "D1"), (_Node(_Segmentation()), "D1"),
+                                          (_Node(_Segmentation(), _Display()), "")])
+def test_411_show_in_3d_without_a_node_display_or_segment_does_nothing(node, segment):
+    assert _surfaces().show_in_3d(node, segment) is None
+    if node is not None:
+        assert node.built == 0
 
 
 def test_it_is_python_3_9_clean_and_free_of_slicer():

@@ -185,6 +185,16 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### Copy from <parent> shows the branch in 3D (0.25.10, #411)
+
+After a **Copy from <parent>** press (Replace or Add) the branch is in the 3D view
+straight away; you no longer need to press Show in 3D. If the scene had no 3D
+surfaces yet they are built, the branch's 3D visibility is turned on, and it takes
+its parent's 3D opacity (the prelabel opacity, 0.85, when the parent has none). A
+branch class added after the case opened used to stay at 3D opacity 0. Every other
+class, the seed and the heart helper are left as they were. No server, export or
+submit change; protocol stays 21.
+
 ### Copy from <parent> for branch classes (0.25.9, #406)
 
 For annotators who work the main arteries first: a branch class can now be given

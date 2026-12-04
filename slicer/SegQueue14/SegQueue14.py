@@ -156,7 +156,7 @@ from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.25.10"
+__version__ = "0.25.11"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -938,8 +938,8 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         if node is None or not sourceSegmentId or not segmentId:
             return False
         module = slicer.vtkSlicerSegmentationsModuleLogic
-        source = slicer.vtkOrientedImageData()
-        if not module.GetSegmentBinaryLabelmapRepresentation(node, sourceSegmentId, source):
+        source = _segmentLabelmap(node, sourceSegmentId)
+        if source is None:
             return False
         module.SetBinaryLabelmapToSegment(source, node, segmentId, module.MODE_REPLACE)
         name = node.GetSegmentation().GetSegment(segmentId).GetName()
@@ -1131,10 +1131,12 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             return False
         module = slicer.vtkSlicerSegmentationsModuleLogic
         merge = module.MODE_MERGE_MAX if mode == copyparent.ADD else module.MODE_REPLACE
-        source = slicer.vtkOrientedImageData()
+        # The parent alone, as 0/1 (#414): not its labelmap layer, which after a
+        # draft save holds other classes too.
+        source = _segmentLabelmap(node, sourceId)
+        if source is None:
+            return False
         with surfaces.keeping_closed_surface(node):
-            if not module.GetSegmentBinaryLabelmapRepresentation(node, sourceId, source):
-                return False
             module.SetBinaryLabelmapToSegment(source, node, targetId, merge)
         # Straight into the 3D view (#411): surfaces built if there were none,
         # visible, and the parent's 3D opacity (a class added after the case
@@ -2282,6 +2284,24 @@ def _segmentIdIn(segmentationNode, name):
         if segmentation.GetSegment(segmentId).GetName() == name:
             return segmentId
     return None
+
+
+def _segmentLabelmap(segmentationNode, segmentId):
+    """One segment's voxels as a 0/1 ``vtkOrientedImageData``, or None (#414).
+
+    What a segment-to-segment copy writes from. Not
+    ``vtkSlicerSegmentationsModuleLogic.GetSegmentBinaryLabelmapRepresentation``:
+    that returns the segment's whole labelmap *layer*, and once several classes
+    share one -- a draft save merges every class that does not overlap another
+    into one layer, in Slicer 5.8.1 and 5.12.4 alike -- ``SetBinaryLabelmapToSegment``
+    reads it as label 1 and copies whichever class has that value (the LM), not
+    the one asked for. The node's own ``GetBinaryLabelmapRepresentation`` extracts
+    the segment alone, as the Segment Editor's Logical operators do.
+    """
+    image = slicer.vtkOrientedImageData()
+    if not segmentationNode.GetBinaryLabelmapRepresentation(segmentId, image):
+        return None
+    return image
 
 
 def _segmentHasContent(segmentationNode, name):

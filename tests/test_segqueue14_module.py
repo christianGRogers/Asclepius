@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_10_and_protocol_21():
-    assert re.search(r'^__version__ = "0\.25\.10"$', _source(), re.M)
+def test_the_module_is_0_25_11_and_protocol_21():
+    assert re.search(r'^__version__ = "0\.25\.11"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -1730,6 +1730,11 @@ class _SegNode:
         self.segmentation.surfaces = True
         self.surfacesBuilt = getattr(self, "surfacesBuilt", 0) + 1
 
+    def GetBinaryLabelmapRepresentation(self, segmentId, image):
+        """The segment alone, as 0/1, shared layer or not (#414)."""
+        image.mask = self.masks.get(segmentId)
+        return image.mask is not None
+
 
 class _Volume:
     def __init__(self, shape):
@@ -1766,7 +1771,11 @@ def _fake_slicer(np):
 
         @staticmethod
         def GetSegmentBinaryLabelmapRepresentation(node, segmentId, image):
-            image.mask = node.masks.get(segmentId)
+            # As Slicer does (#414): the segment's whole labelmap *layer*. When it
+            # shares one, ``SetBinaryLabelmapToSegment`` then reads the class with
+            # label 1 there; ``node.sharedLayer`` names it.
+            image.mask = node.masks.get(getattr(node, "sharedLayer", {}).get(
+                segmentId, segmentId))
             return image.mask is not None
 
         @staticmethod
@@ -1830,7 +1839,7 @@ def _d51_logic(np, assignment=True, extended=True, seed=True, shape=(4, 6, 6)):
     body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in _D51_METHODS]
     assert {n.name for n in body} == set(_D51_METHODS)
     helpers = [n for n in _tree().body if isinstance(n, ast.FunctionDef)
-               and n.name in ("_segmentIdIn", "_segmentHasContent")]
+               and n.name in ("_segmentIdIn", "_segmentHasContent", "_segmentLabelmap")]
     labelfile = _LabelFile()
     namespace = {"slicer": _fake_slicer(np), "vtk": _Vtk, "labels": labels,
                  "labelfile": labelfile, "inversecut": _inversecut(),
@@ -2613,6 +2622,40 @@ def test_406_a_contact_branch_copies_from_rca_or_lcx():
     assert logic.parentCopyOf("PDA") == "LCx"
     assert logic.copyParentInto("PDA", "RCA") is True            # RCA is the seed
     assert logic.parentCopyOf("PDA") == "RCA"
+
+
+def test_414_copy_from_lcx_into_om1_and_the_ramus_from_a_shared_layer():
+    """After a draft save the LCx shares a labelmap layer with the LM (label 1
+    there): a copy that read the layer gave OM1 the LM, or nothing with no LM."""
+    np = pytest.importorskip("numpy")
+    logic, labels, _, seed = _d51_logic(np)
+    logic.addExtendedClasses()
+    node = logic.segmentationNode
+    lm, lcx = np.zeros_like(seed), np.zeros_like(seed)
+    lm[0, 0, 1] = 1
+    lcx[2, 3, 2] = lcx[1, 3, 2] = 1
+    node.masks["LM"], node.masks["LCx"] = lm.copy(), lcx.copy()
+    node.sharedLayer = {"LCx": "LM", "LAD": "LM", "RCA": "LM", "~seed": "LM"}
+    for branch in ("OM1", "Ramus"):
+        _select(logic, branch)                      # D52: the seed copy
+        before = {k: v.copy() for k, v in node.masks.items()}
+        assert logic.copyParentInto(branch, "LCx") is True
+        assert np.array_equal(node.masks[branch], lcx), branch
+        assert all(np.array_equal(node.masks[k], before[k])
+                   for k in before if k != branch)
+        assert node.display.GetSegmentVisibility(branch) is True
+        assert node.display.GetSegmentVisibility3D(branch) is True
+
+
+def test_414_segment_copies_read_the_segment_not_its_layer():
+    for name in ("copyParentInto", "copySegmentInto"):
+        code = _body("SegQueue14Logic", name)
+        assert "_segmentLabelmap(node, " in code, name
+        assert "GetSegmentBinaryLabelmapRepresentation" not in code, name
+    helper = ast.get_source_segment(_source(), next(
+        n for n in _tree().body
+        if isinstance(n, ast.FunctionDef) and n.name == "_segmentLabelmap"))
+    assert "segmentationNode.GetBinaryLabelmapRepresentation(segmentId, image)" in helper
 
 
 def test_406_export_sends_a_parent_copy_empty_and_it_is_not_work():

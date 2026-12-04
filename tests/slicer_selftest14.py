@@ -74,6 +74,9 @@ no question, the parent and every other class keep every voxel, the branch is sh
 and one undo puts it back; a branch with edits asks, and Cancel, Add (a union) and
 Replace each do what they say; submit names a branch still an exact copy of its
 parent and sends it empty; a reviewer's panel shows the button too.
+#414 (0.25.11): after a draft save merges the LCx into a layer shared with the LM,
+Copy from LCx into OM1 and the ramus copies the LCx voxel for voxel (it copied the
+LM), every other class unchanged, and the branch is shown in 2D and 3D.
 
 With ``SEGQUEUE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
 from that installed folder instead of the checkout.
@@ -3101,6 +3104,47 @@ def run_copy_parent():
               and np.array_equal(got["RCA"], before["RCA"]))
         check("the parents are unchanged after every press",
               all(np.array_equal(got[n], before[n]) for n in labels.NAMES))
+
+        # 5b. #414: Copy from LCx into OM1 and the ramus after a draft save. The
+        # autosave (slicer.util.saveNode) merges the classes that do not overlap
+        # into one labelmap layer, the LCx with the LM among them; reading the LCx
+        # as its whole layer copied the LM (label 1 there) instead, or nothing on
+        # a case with no LM.
+        lcxBefore = got["LCx"].copy()
+        lcx = lcxBefore.copy()
+        lcx[5:35, 33:36, 30:33] = 1                # the LCx extended past the seed
+        write("LCx", lcx)
+        check("#414: a draft save is written", logic.autosave())
+        segmentation = node.GetSegmentation()
+        lcxLayer = segmentation.GetLayerIndex(segIn(node, "LCx"))
+        check("  and after it the LCx shares its labelmap layer with other classes",
+              [n for n in labels.NAMES if n != "LCx"
+               and segmentation.GetLayerIndex(segIn(node, n)) == lcxLayer],
+              [(n, segmentation.GetLayerIndex(segIn(node, n))) for n in labels.ALL_NAMES])
+        for branch in ("OM1", "Ramus"):
+            select(branch)
+            hideIn3d(branch)
+            display.SetSegmentOpacity3D(segIn(node, "LCx"), 0.6)
+            start = masks()
+            press()
+            got = masks()
+            check("#414: Copy from LCx into {} makes it the LCx, voxel for voxel "
+                  "(not the LM)".format(branch),
+                  button.text == "Copy from LCx" and np.array_equal(got[branch], lcx)
+                  and not dialogs,
+                  (button.text, int(got[branch].sum()), int(lcx.sum()),
+                   [n for n in labels.NAMES if np.array_equal(got[branch], got[n])],
+                   dialogs))
+            check("  the LCx and every other class keep every voxel",
+                  _sameMasks(np, start, got) == [branch], _sameMasks(np, start, got))
+            check("  and {} is shown in 2D and in 3D, at the LCx's 3D opacity".format(branch),
+                  surfacePoints(branch) > 0
+                  and view3d([branch])[branch] == (True, True, 0.6)
+                  and bool(display.GetSegmentVisibility2DFill(segIn(node, branch))),
+                  (surfacePoints(branch), view3d([branch])))
+            # Back to an untouched seed copy, so the submit below is as before.
+            write(branch, seed)
+        write("LCx", lcxBefore)                    # and the LCx PDA was copied from
 
         # 6. Submit: D1 copied and left, PDA left as the LCx, D3 trimmed (work).
         select("D1")

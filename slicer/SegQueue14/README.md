@@ -185,6 +185,16 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### Copy from <parent> copies the parent after a draft save (0.25.11, #414)
+
+**Copy from <parent>** now copies the parent itself. Before, once the draft had been
+saved (the two-minute autosave, or Save draft), a press copied the LM instead, or
+nothing on a case with no left main: OM1, OM2 and the ramus from the LCx, D1 from the
+LAD, every branch alike. The draft save puts classes that do not overlap into one
+shared layer, and the copy read that whole layer. It now reads the parent alone. The
+same fix covers the seed copy a branch gets when first selected (D52). No server,
+export or submit change; protocol stays 21.
+
 ### Copy from <parent> shows the branch in 3D (0.25.10, #411)
 
 After a **Copy from <parent>** press (Replace or Add) the branch is in the 3D view

@@ -152,11 +152,12 @@ from SegQueue14Lib import inversecut, surfaces
 from SegQueue14Lib import extendedview
 from SegQueue14Lib import overlap, selection
 from SegQueue14Lib import copyparent
+from SegQueue14Lib import background, draftstate
 from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.25.11"
+__version__ = "0.25.12"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -169,6 +170,13 @@ UPDATE_CHECK_DELAY_MS = 1200
 AUTOSAVE_SECONDS = 120
 NOTES_REFRESH_SECONDS = 90
 HEARTBEAT_SECONDS = 300
+#: How often the panel collects the answers of its worker-thread calls (#417).
+BACKGROUND_DRAIN_MS = 250
+#: The draft's ``saveNode`` properties (#417): cropped to the extent the segments
+#: occupy, not padded to the CT. Passed on every save: Slicer's writer sets the
+#: storage node's crop from this property each time (off when it is absent), in
+#: 5.8.1 and 5.12.4 alike; setting it on the storage node instead is undone.
+DRAFT_WRITE = {"cropToMinimumExtent": True}
 
 #: Window/level for contrast-enhanced coronary CT, as in the live module.
 CTA_WINDOW = 800
@@ -365,6 +373,9 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         #: The reviewer's "Compare reads" scene (#335), or None: see
         #: ``loadComparison``. Read-only: nothing in it is ever uploaded.
         self.comparison = None
+        #: The segmentation's state at the last draft save (#417): ``autosave``
+        #: skips a save that would write the same draft again.
+        self.draftState = draftstate.DraftState()
 
     # ------------------------------------------------------------ session
 
@@ -1687,6 +1698,7 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
                 slicer.mrmlScene.RemoveNode(node)
         self.segmentationNode = None
         self.volumeNode = None
+        self.draftState.forget()
         if purge and self.assignment is not None:
             self.cache.purge(self.assignment.assignment_id)
         self.assignment = None
@@ -1724,16 +1736,42 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         A failing autosave that threw would pop a modal dialogue over the Segment
         Editor every two minutes, which is a far more effective way to lose an
         annotator than losing their draft would be.
+
+        It runs on the UI thread, so it is kept short (#417, 0.25.12):
+
+        * **Nothing changed, nothing written.** When the segmentation is as it was
+          at the last save to the same file (``draftstate``), the file is left as
+          it is. Before, every two minutes wrote the same draft again.
+        * **Cropped to the classes.** The ``.seg.nrrd`` is written cropped to the
+          extent the segments occupy (``CropToMinimumExtent``), not padded to the
+          CT: with the extended classes on, 7 s became about 1.5 s. Slicer keeps
+          the CT's geometry in the file, so the draft reopens voxel for voxel the
+          same, on the CT. The submission is not this file (``exportSubmission``).
+        * **No redraws while it writes.** Slicer's save redrew every view five
+          times while writing (Slicer 5.8.1 and 5.12.4); with the classes shown in
+          3D each redraw is a full 3D render. Rendering is paused for the write
+          and the views are drawn once after it.
+
+        Returns True when the draft on disk is the scene's: written now, or
+        already written and unchanged since.
         """
         if self.segmentationNode is None or self.assignment is None:
             return False
         self.bankTime()
         path = self.cache.workPath(self.assignment.assignment_id)
+        segmentation = self.segmentationNode.GetSegmentation()
+        if self.draftState.unchanged(segmentation, path):
+            return True
         try:
-            if not slicer.util.saveNode(self.segmentationNode, path):
+            with _renderingPaused():
+                written = slicer.util.saveNode(self.segmentationNode, path, DRAFT_WRITE)
+            if not written:
+                self.draftState.forget()
                 return False
         except Exception:
+            self.draftState.forget()
             return False
+        self.draftState.saved(segmentation, path)
         self.cache.update(self.assignment.assignment_id, workPath=path)
         return True
 
@@ -1781,6 +1819,27 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         if self.assignment is None or not self.loggedIn:
             return False
         return self.client.heartbeat(self.assignment.assignment_id)
+
+    def _workerClient(self):
+        """A client a worker thread may use (#417): its own HTTP session."""
+        detach = getattr(self.client, "detached", None)
+        return detach() if detach is not None else self.client
+
+    def heartbeatCall(self):
+        """``heartbeat`` as a call for a worker thread (#417), or None when there is
+        nothing to send. Everything it needs is read now, on the UI thread."""
+        if self.assignment is None or not self.loggedIn:
+            return None
+        client = self._workerClient()
+        assignmentId = self.assignment.assignment_id
+        return lambda: client.heartbeat(assignmentId)
+
+    def caseNotesCall(self, caseId, limit=None):
+        """``caseNotesFor`` as a call for a worker thread (#417), or None."""
+        if not caseId or not self.loggedIn:
+            return None
+        client = self._workerClient()
+        return lambda: client.caseNotes(caseId, limit=limit)
 
     # ---------------------------------------------------------- validation
 
@@ -2276,6 +2335,31 @@ def _labelValueOf(segment, segmentId):
     return None
 
 
+class _renderingPaused:
+    """Pause Slicer's view rendering for a block (#417): ``slicer.app.pauseRender``,
+    and ``resumeRender`` after, whatever the block raises. Nothing when the
+    application has neither (no main window, older Slicer)."""
+
+    def __enter__(self):
+        self.app = getattr(slicer, "app", None)
+        self.paused = False
+        try:
+            if self.app is not None and hasattr(self.app, "pauseRender"):
+                self.app.pauseRender()
+                self.paused = True
+        except Exception:
+            self.paused = False
+        return self
+
+    def __exit__(self, *exc):
+        if self.paused:
+            try:
+                self.app.resumeRender()
+            except Exception:
+                pass
+        return False
+
+
 def _segmentIdIn(segmentationNode, name):
     """The id of the segment called ``name`` in any segmentation node, or None."""
     segmentation = segmentationNode.GetSegmentation()
@@ -2575,6 +2659,10 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.heartbeatTimer = None
         self.clockTimer = None
         self.notesTimer = None
+        #: The heartbeat and the timed notes refresh run on worker threads (#417);
+        #: ``drainTimer`` hands their results back on the UI thread.
+        self.background = background.Background()
+        self.drainTimer = None
         self._reviewRows = []
         self._reviewCases = []
         self._annotators = []
@@ -2751,11 +2839,34 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._renderNotes([])
 
     def onNotesTimer(self):
+        """The timed refresh, on a worker thread (#417). The thread is redrawn only
+        if the same case is still open when the answer comes; a failure is silent,
+        as it always was for the timer. The Refresh button still fetches at once."""
         if self.logic is None:
             return
-        if self.logic.assignment is not None or (
-                self._claimedSubmission and self._reviewCaseId):
-            self.onRefreshNotes()
+        caseId = self._notesCaseId()
+        if not caseId:
+            return
+        call = self.logic.caseNotesCall(caseId)
+        if call is None:
+            return
+
+        def done(notes, error):
+            if error is None and notes is not None and self._notesCaseId() == caseId:
+                self._renderNotes(notes)
+
+        self.background.run("notes", call, done)
+
+    def _notesCaseId(self):
+        """The case whose thread "Case notes" shows: the open assignment's, else the
+        submission open for review's; "" when neither."""
+        if self.logic is None:
+            return ""
+        if self.logic.assignment is not None:
+            return str(getattr(self.logic.assignment, "case_id", "") or "")
+        if self._claimedSubmission and self._reviewCaseId:
+            return self._reviewCaseId
+        return ""
 
     def _endReview(self):
         """Nothing is open for review any more: forget the submission and its
@@ -4782,6 +4893,11 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.notesTimer.timeout.connect(self.onNotesTimer)
         self.notesTimer.start()
 
+        self.drainTimer = qt.QTimer()
+        self.drainTimer.setInterval(BACKGROUND_DRAIN_MS)
+        self.drainTimer.timeout.connect(self.onDrainBackground)
+        self.drainTimer.start()
+
     def cleanup(self):
         """Slicer is closing or the module is being reloaded.
 
@@ -4789,7 +4905,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         Slicer without submitting, which is a routine end to a session.
         """
         for timer in (self.autosaveTimer, self.heartbeatTimer, self.clockTimer,
-                      self.notesTimer):
+                      self.notesTimer, self.drainTimer):
             if timer is not None:
                 timer.stop()
         self._restorePanelBranding()
@@ -5085,7 +5201,14 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._saveNoteDraft()
 
     def onHeartbeat(self):
-        self.logic.heartbeat()
+        """On a worker thread (#417): a slow server no longer freezes Slicer. The
+        answer is not needed, so nothing waits for it."""
+        call = self.logic.heartbeatCall()
+        if call is not None:
+            self.background.run("heartbeat", call)
+
+    def onDrainBackground(self):
+        self.background.drain()
 
     def _updateClock(self):
         if self.logic is None or self.logic.assignment is None:

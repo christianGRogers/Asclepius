@@ -185,6 +185,43 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### Less lag with the extended classes on (0.25.12, #417)
+
+Performance only: classes, colours, overlap, the panel and the export are as in
+0.25.11. Protocol stays 21, no server change.
+
+- **The two-minute autosave no longer freezes Slicer for seconds.** It is skipped
+  when nothing changed since the last save (a stroke, an undo, a rename or a colour
+  change all count; hiding a class does not), the draft is written cropped to the
+  classes instead of padded to the whole CT, and the views are not redrawn while it
+  writes. *Save draft* behaves the same and still says "Draft saved.".
+- **A slow server no longer freezes Slicer.** The heartbeat (every 5 minutes) and
+  the timed refresh of *Case notes* (every 90 seconds) run in the background; the
+  Refresh button still fetches at once.
+
+Measured with `tests/slicer_bench_editing14.py` (new): a 512 x 512 x 300 CT, its
+seeded case open with the 4 classes, or all 21 with 8 branches filled; Four-Up
+layout; xvfb with software OpenGL, so the 3D numbers are far above a laptop with a
+graphics card. 0.25.11 -> 0.25.12:
+
+| | Slicer 5.8.1 | Slicer 5.12.4 |
+|---|---|---|
+| Draft save, 21 classes | 7.8 s -> 2.5 s | 4.5 s -> 1.6 s |
+| Draft save, 21 classes shown in 3D | 17.2 s -> 3.0 s | 14.7 s -> 2.4 s |
+| Draft save, 4 classes | 2.6 s -> 0.5 s | 1.1 s -> 0.3 s |
+| Draft save with nothing changed | 7.2 s -> 0 s | 4.3 s -> 0 s |
+| Draft file, 21 classes | 1.09 MB -> 0.25 MB | 1.07 MB -> 0.23 MB |
+| Peak memory, 21 classes (the save's) | 3.85 GB -> 2.28 GB | 3.95 GB -> 2.37 GB |
+| Heartbeat / notes refresh, server answering in 3 s | 3.0 s frozen -> 2 ms | 3.0 s frozen -> 2 ms |
+
+Not changed by this release (#417 has the numbers and the options, for the lead):
+with the classes shown in 3D, each stroke rebuilds the painted class's surface --
+on a seeded case the whole tree, 120-140 ms -- and redraws the 3D view with every
+shown class's surface (1.2M points with 12 shown). The bench's 1.8 s (4 classes)
+and 5.5 s (21) per stroke are mostly those redraws in software OpenGL; on a graphics
+card they cost far less. In 2D, each class shown adds about 13 ms to every slice
+step (about 80 ms with 4 shown, 140-200 ms with 12). Both depend on what is shown.
+
 ### Copy from <parent> copies the parent after a draft save (0.25.11, #414)
 
 **Copy from <parent>** now copies the parent itself. Before, once the draft had been

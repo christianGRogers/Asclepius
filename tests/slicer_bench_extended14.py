@@ -224,13 +224,14 @@ def main():
     return result
 
 
-try:
-    report = main()
-except Exception:
-    report = {"error": traceback.format_exc()}
-with open(OUT, "w") as handle:
-    json.dump(report, handle, indent=1)
+if __name__ == "__main__":  # imported by slicer_bench_editing14.py for its case
+    try:
+        report = main()
+    except Exception:
+        report = {"error": traceback.format_exc()}
+    with open(OUT, "w") as handle:
+        json.dump(report, handle, indent=1)
 
-import slicer  # noqa: E402  (only importable inside Slicer)
+    import slicer  # noqa: E402  (only importable inside Slicer)
 
-slicer.app.exit(0 if "error" not in report else 1)
+    slicer.app.exit(0 if "error" not in report else 1)

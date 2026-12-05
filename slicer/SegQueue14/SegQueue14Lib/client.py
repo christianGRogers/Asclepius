@@ -145,6 +145,16 @@ class SegQueue14Client:
         #: for every later upload, so only the first one pays for the probing.
         self.uploadChunkBytes = UPLOAD_CHUNK_BYTES
 
+    def detached(self) -> 'SegQueue14Client':
+        """A client for a worker thread (#417): the same server, login and version,
+        with an HTTP session of its own -- ``requests.Session`` is not safe to share
+        between threads. A later logout here does not reach it; it is made for one
+        call and dropped."""
+        other = SegQueue14Client(self.serverUrl, extensionVersion=self.extensionVersion)
+        other.token = self.token
+        other.user = self.user
+        return other
+
     # ------------------------------------------------------------- plumbing
 
     def _headers(self):

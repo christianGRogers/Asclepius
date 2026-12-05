@@ -77,6 +77,13 @@ parent and sends it empty; a reviewer's panel shows the button too.
 #414 (0.25.11): after a draft save merges the LCx into a layer shared with the LM,
 Copy from LCx into OM1 and the ramus copies the LCx voxel for voxel (it copied the
 LM), every other class unchanged, and the branch is shown in 2D and 3D.
+#417 (0.25.12, ``run_autosave``): the draft is written cropped to the classes and
+reopens voxel for voxel, with every label value and colour; a save with nothing
+changed (or only a class hidden) leaves the file untouched; a stroke written in
+place, its undo, a colour change, a rename and a deleted draft are each saved; a
+case with every class empty saves and reopens with all 21. ``run_background``: the
+heartbeat and the timed notes refresh against a 2-s server hold the UI thread for
+under 0.2 s and still answer.
 
 With ``SEGQUEUE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
 from that installed folder instead of the checkout.
@@ -3232,10 +3239,264 @@ def run_copy_parent():
                 pass
 
 
+def run_autosave():
+    """#417 (0.25.12): the draft save skips an unchanged segmentation and writes the
+    draft cropped to the classes, and the cropped draft reopens voxel for voxel.
+
+    On a seeded case with the extended classes on and three branches filled: the
+    first save writes a ``.seg.nrrd`` smaller than the CT; it reopens (as a resumed
+    case does) with every class's voxels, name, label value and colour; a second
+    save with nothing changed leaves the file untouched, and so does hiding a
+    class; a stroke written in place, an undo of it, a rename and a colour change
+    are each saved; and a case with every class empty saves and reopens whole."""
+    import numpy as np
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+
+    from segqueue14 import labelfile, labels
+
+    say("--- #417: autosave skips an unchanged draft and writes it cropped")
+    tmp = tempfile.mkdtemp()
+    seed = np.zeros(SHAPE, np.uint8)
+    for lo, hi in TUBES.values():
+        seed[5:35, lo:hi, lo:hi] = 1
+    logic, volume = _seededCase(slicer, np, module, labels, tmp, "as417", seed, True)
+    logic.addExtendedClasses()
+    node = logic.segmentationNode
+    for name in ("D1", "OM1", "PDA"):
+        logic.seedOnFirstSelection(logic.segmentIdFor(name))
+    names = [spec.name for spec in logic.classSpecs()]
+    path = logic.cache.workPath("as417")
+
+    def stamp():
+        return os.stat(path).st_mtime_ns if os.path.isfile(path) else None
+
+    def masks(segmentationNode, idFor):
+        return {name: slicer.util.arrayFromSegmentBinaryLabelmap(
+            segmentationNode, idFor(name), volume) > 0 for name in names}
+
+    def reopened():
+        """The draft reopened as a resumed case is, with what it holds per class."""
+        resumed = module.SegQueue14Logic(cacheRoot=os.path.join(tmp, "resumed"))
+        resumed.project = logic.project
+        resumed.extendedClasses = True
+        resumed.volumeNode = volume
+        resumed._loadOrCreateSegmentation({"workPath": path})
+        got = resumed.segmentationNode
+        held = masks(got, resumed.segmentIdFor)
+        meta = {}
+        for name in names:
+            segment = got.GetSegmentation().GetSegment(resumed.segmentIdFor(name))
+            meta[name] = (segment.GetLabelValue(),
+                          tuple(round(c, 3) for c in segment.GetColor()))
+        slicer.mrmlScene.RemoveNode(got)
+        return held, meta
+
+    def metaOf():
+        found = {}
+        for name in names:
+            segment = node.GetSegmentation().GetSegment(logic.segmentIdFor(name))
+            found[name] = (segment.GetLabelValue(),
+                           tuple(round(c, 3) for c in segment.GetColor()))
+        return found
+
+    def same(a, b):
+        return set(a) == set(b) and all(np.array_equal(a[k], b[k]) for k in a)
+
+    check("the first save writes the draft", logic.autosave() and os.path.isfile(path))
+    sizes = [int(n) for n in labelfile.read_header(path).get("sizes", "").split()]
+    ct = list(reversed(SHAPE))  # i, j, k
+    check("  cropped to the classes, not padded to the CT",
+          len(sizes) == 4 and all(sizes[1 + a] < ct[a] for a in range(3)), (sizes, ct))
+    scene = masks(node, logic.segmentIdFor)
+    held, meta = reopened()
+    check("  and it reopens with every class, voxel for voxel",
+          same(held, scene) and sum(int(m.sum()) for m in held.values()) > 0,
+          {n: (int(held[n].sum()), int(scene[n].sum())) for n in names
+           if not np.array_equal(held[n], scene[n])})
+    check("  with every class's label value and colour", meta == metaOf())
+
+    before = stamp()
+    check("a second save with nothing changed writes nothing",
+          logic.autosave() and stamp() == before, (before, stamp()))
+    display = node.GetDisplayNode()
+    display.SetSegmentVisibility(logic.segmentIdFor("LAD"), False)
+    check("  nor does hiding a class", logic.autosave() and stamp() == before)
+    display.SetSegmentVisibility(logic.segmentIdFor("LAD"), True)
+
+    # A stroke as the Segment Editor's effects write it: in place, into the layer.
+    editorNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
+    editor = slicer.qMRMLSegmentEditorWidget()
+    editor.setMRMLScene(slicer.mrmlScene)
+    editor.setMRMLSegmentEditorNode(editorNode)
+    editor.setSegmentationNode(node)
+    try:
+        editor.setSourceVolumeNode(volume)
+    except AttributeError:  # pragma: no cover - Slicer < 5.2 naming
+        editor.setMasterVolumeNode(volume)
+    ladId = logic.segmentIdFor("LAD")
+    editorNode.SetSelectedSegmentID(ladId)
+    unpainted = masks(node, logic.segmentIdFor)
+    editor.saveStateForUndo()
+    stroke = np.zeros(SHAPE, np.uint8)
+    stroke[20, 45:50, 50:55] = 1  # beside the seed, so all 25 voxels are new
+    modifier = slicer.vtkSlicerSegmentationsModuleLogic.CreateOrientedImageDataFromVolumeNode(
+        volume)
+    import vtk
+    from vtk.util import numpy_support
+
+    modifier.AllocateScalars(vtk.VTK_UNSIGNED_CHAR, 1)
+
+    numpy_support.vtk_to_numpy(modifier.GetPointData().GetScalars())[:] = stroke.ravel()
+    modifier.Modified()
+    slicer.vtkSlicerSegmentationsModuleLogic.SetBinaryLabelmapToSegment(
+        modifier, node, ladId, slicer.vtkSlicerSegmentationsModuleLogic.MODE_MERGE_MAX)
+    painted = masks(node, logic.segmentIdFor)
+    check("  (the stroke reached the LAD)",
+          int(painted["LAD"].sum()) == int(unpainted["LAD"].sum()) + 25)
+    before = stamp()
+    check("a stroke written in place is saved", logic.autosave() and stamp() != before)
+    check("  and the draft holds it", same(reopened()[0], painted))
+    editor.undo()
+    check("  (undo took it back)", same(masks(node, logic.segmentIdFor), unpainted))
+    before = stamp()
+    check("an undo is saved", logic.autosave() and stamp() != before)
+    check("  and the draft holds the undone state", same(reopened()[0], unpainted))
+
+    segment = node.GetSegmentation().GetSegment(logic.segmentIdFor("OM1"))
+    before = stamp()
+    segment.SetColor(0.1, 0.2, 0.3)
+    check("a colour change is saved", logic.autosave() and stamp() != before)
+    before = stamp()
+    segment.SetName("OM1 renamed")
+    check("a rename is saved", logic.autosave() and stamp() != before)
+    segment.SetName("OM1")
+    logic.autosave()
+    editor.setSegmentationNode(None)
+    slicer.mrmlScene.RemoveNode(editorNode)
+
+    # The draft deleted behind the module's back is written again.
+    os.remove(path)
+    check("a draft deleted since its save is written again",
+          logic.autosave() and os.path.isfile(path))
+    logic.closeCase()
+
+    # Every class empty: nothing to crop to.
+    empty, emptyVolume = _seededCase(slicer, np, module, labels, tmp, "as417e",
+                                     np.zeros(SHAPE, np.uint8), True)
+    empty.addExtendedClasses()
+    emptyPath = empty.cache.workPath("as417e")
+    check("a case with every class empty saves", empty.autosave()
+          and os.path.isfile(emptyPath))
+    resumed = module.SegQueue14Logic(cacheRoot=os.path.join(tmp, "resumed-e"))
+    resumed.project = empty.project
+    resumed.extendedClasses = True
+    resumed.volumeNode = emptyVolume
+    resumed._loadOrCreateSegmentation({"workPath": emptyPath})
+    present = [n for n in names if resumed.segmentIdFor(n)]
+    voxels = sum(int(np.count_nonzero(slicer.util.arrayFromSegmentBinaryLabelmap(
+        resumed.segmentationNode, resumed.segmentIdFor(n), emptyVolume))) for n in present)
+    check("  and reopens with all 21 classes, empty", len(present) == 21 and voxels == 0,
+          (len(present), voxels))
+    slicer.mrmlScene.RemoveNode(resumed.segmentationNode)
+    empty.closeCase()
+
+
+def run_background():
+    """#417 (0.25.12): the heartbeat and the timed notes refresh against a server that
+    takes 2 s to answer, as the panel makes them -- on a worker thread, collected by
+    the panel's own drain timer -- hold the UI thread for under 0.2 s, never stall
+    Qt's event loop for more than 0.5 s, and their answers still arrive."""
+    import http.server
+    import threading
+
+    import qt
+
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+    from SegQueue14Lib.client import SegQueue14Client
+
+    say("--- #417: heartbeat and notes refresh off the UI thread")
+    delay = 2.0
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def _answer(self):
+            time.sleep(delay)
+            body = b"[]" if "notes" in self.path else b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        logic = module.SegQueue14Logic(cacheRoot=tempfile.mkdtemp())
+        logic.assignment = _Assignment(assignment_id="bg417", case_id="case417")
+        logic.client = SegQueue14Client("http://127.0.0.1:{}".format(server.server_port),
+                                        extensionVersion=module.__version__)
+        logic.client.token = "selftest"
+        runner = module.background.Background()
+        for name, call in (("heartbeat", logic.heartbeatCall()),
+                           ("notes", logic.caseNotesCall("case417"))):
+            loop = qt.QEventLoop()
+            ticks, done = [], []
+
+            def finished(result, error, loop=loop, done=done):
+                done.append((time.perf_counter(), result, error))
+                loop.quit()
+
+            tick = qt.QTimer()
+            tick.setInterval(20)
+            tick.timeout.connect(lambda ticks=ticks: ticks.append(time.perf_counter()))
+            drain = qt.QTimer()
+            drain.setInterval(module.BACKGROUND_DRAIN_MS)
+            drain.timeout.connect(lambda: runner.drain())
+            guard = qt.QTimer()
+            guard.setSingleShot(True)
+            guard.setInterval(int((delay + 20) * 1000))
+            guard.timeout.connect(loop.quit)
+            began = time.perf_counter()
+            runner.run(name, call, finished)
+            held = time.perf_counter() - began
+            for timer in (tick, drain, guard):
+                timer.start()
+            loop.exec_()
+            for timer in (tick, drain, guard):
+                timer.stop()
+            stamps = [began] + ticks
+            gap = max((b - a for a, b in zip(stamps, stamps[1:])), default=0.0)
+            check("{}: starting it holds the UI thread under 0.2 s".format(name),
+                  held < 0.2, round(held, 4))
+            check("  Qt's event loop never stalls for 0.5 s while it waits",
+                  gap < 0.5, round(gap, 3))
+            answered = bool(done) and done[0][2] is None
+            check("  and the answer arrives", answered and (
+                done[0][1] is True if name == "heartbeat" else done[0][1] == []),
+                done[0][1:] if done else "no answer")
+    finally:
+        server.shutdown()
+
+
 #: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).
 _ONLY = [name for name in os.environ.get("SEGQUEUE_SELFTEST_ONLY", "").split(",") if name]
 for part in (run, run_extended, run_d47, run_d51, run_compare, run_my_submissions,
-             run_defect_cases, run_overlap, run_d53, run_copy_parent):
+             run_defect_cases, run_overlap, run_d53, run_copy_parent, run_autosave,
+             run_background):
     if _ONLY and part.__name__ not in _ONLY:
         continue
     try:

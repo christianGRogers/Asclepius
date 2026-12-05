@@ -1171,6 +1171,38 @@ class _NotesLogic:
             raise self.fail
         return ["posted by the annotator"]
 
+    def caseNotesCall(self, caseId, limit=None):
+        """The timer's fetch (#417): a call for a worker thread."""
+        def call():
+            self.asked.append(("timer", caseId))
+            if self.fail is not None:
+                raise self.fail
+            return ["fetched for " + caseId]
+        return call
+
+
+class _NowBackground:
+    """``SegQueue14Lib.background.Background`` with no thread: the call runs at
+    once and its result is handed back at the next ``drain``."""
+
+    def __init__(self):
+        self.finished = []
+
+    def run(self, key, work, on_done=None):
+        try:
+            outcome = (work(), None)
+        except Exception as exc:
+            outcome = (None, exc)
+        self.finished.append((on_done,) + outcome)
+        return True
+
+    def drain(self):
+        finished, self.finished = self.finished, []
+        for on_done, result, error in finished:
+            if on_done is not None:
+                on_done(result, error)
+        return len(finished)
+
 
 class _NotesError(Exception):
     pass
@@ -1189,7 +1221,7 @@ def _notes_widget(logic, claimed=None, caseId=""):
         util = Util
 
     namespace = {"SegQueueError": _NotesError, "slicer": Slicer, "traceback": None}
-    for name in ("onRefreshNotes", "onNotesTimer", "_endReview"):
+    for name in ("onRefreshNotes", "onNotesTimer", "_notesCaseId", "_endReview"):
         exec(compile(ast.Module(body=[_method("SegQueue14Widget", name)], type_ignores=[]),
                      str(MODULE), "exec"), namespace)
 
@@ -1203,7 +1235,8 @@ def _notes_widget(logic, claimed=None, caseId=""):
     widget.rendered = []
     widget.errors = errors
     widget._renderNotes = widget.rendered.append
-    for name in ("onRefreshNotes", "onNotesTimer", "_endReview"):
+    widget.background = _NowBackground()
+    for name in ("onRefreshNotes", "onNotesTimer", "_notesCaseId", "_endReview"):
         setattr(widget, name, namespace[name].__get__(widget))
     return widget
 
@@ -1220,7 +1253,21 @@ def test_the_timer_refreshes_the_reviewed_case_s_thread():
     logic = _NotesLogic()
     widget = _notes_widget(logic, claimed="sub1", caseId="case7")
     widget.onNotesTimer()
-    assert logic.asked == [("review", "case7")]
+    assert logic.asked == [("timer", "case7")]
+    assert widget.rendered == []                  # not until the answer is collected
+    assert widget.background.drain() == 1
+    assert widget.rendered == [["fetched for case7"]]
+
+
+def test_a_timed_answer_for_a_case_no_longer_open_is_dropped():
+    """#417: the timer's fetch runs on a worker thread; by the time it answers the
+    review may be over, and that thread must not be drawn over the next one."""
+    logic = _NotesLogic()
+    widget = _notes_widget(logic, claimed="sub1", caseId="case7")
+    widget.onNotesTimer()
+    widget._endReview()
+    widget.background.drain()
+    assert widget.rendered == [[]]
 
 
 def test_with_nothing_open_no_thread_is_fetched_and_it_stays_empty():
@@ -1243,7 +1290,9 @@ def test_one_s_own_case_still_shows_its_own_thread():
     logic = _NotesLogic(assignment=Assignment())
     widget = _notes_widget(logic)
     widget.onNotesTimer()
-    assert logic.asked == [("own", "own1")]
+    assert logic.asked == [("timer", "own1")]
+    widget.background.drain()
+    assert widget.rendered == [["fetched for own1"]]
 
 
 @pytest.mark.parametrize("fail", [_NotesError("403 not_an_annotator"), RuntimeError("down")])
@@ -1251,6 +1300,7 @@ def test_a_failed_fetch_while_reviewing_is_quiet_on_the_timer(fail):
     logic = _NotesLogic(fail=fail)
     widget = _notes_widget(logic, claimed="sub1", caseId="case7")
     widget.onNotesTimer()
+    widget.background.drain()
     widget.onRefreshNotes(quiet=True)
     assert widget.errors == [] and widget.rendered == []
 

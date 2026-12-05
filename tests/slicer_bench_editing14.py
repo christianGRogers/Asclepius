@@ -428,9 +428,19 @@ def main():
 
     # ------------------------------------------------------------ draft save
     path = logic.cache.workPath("bench")
+    del surfaceEvents[:]
+    renders = []
+    renderTag = threeD.renderWindow().AddObserver(
+        vtk.vtkCommand.EndEvent, lambda *a: renders.append(time.perf_counter()))
     began = time.perf_counter()
     saved = logic.autosave()
     took = time.perf_counter() - began
+    threeD.renderWindow().RemoveObserver(renderTag)
+    # Redraws of the 3D view inside the save: with software OpenGL (xvfb) each
+    # costs what ``paint``'s ``render_3d`` does, so they dominate there.
+    result["autosave_3d_renders"] = len(renders)
+    result["autosave_segments_rebuilt"] = len(set(surfaceEvents))
+    result["autosave_rebuild_events"] = len(surfaceEvents)
     began = time.perf_counter()
     renderAll()
     result["render_after_save_s"] = round(time.perf_counter() - began, 3)

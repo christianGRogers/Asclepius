@@ -3380,6 +3380,24 @@ def run_autosave():
     editor.setSegmentationNode(None)
     slicer.mrmlScene.RemoveNode(editorNode)
 
+    # With the classes in a real 3D view, a save redraws it once, after the write,
+    # not at every step of Slicer's save (five redraws before 0.25.12).
+    import qt
+
+    layoutManager, _viewport = _ensureLayout(slicer, qt)
+    layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
+    slicer.util.setSliceViewerLayers(background=volume, fit=True)
+    logic.showPrelabelIn3d()
+    slicer.app.processEvents()
+    window = layoutManager.threeDWidget(0).threeDView().renderWindow()
+    renders = []
+    tag = window.AddObserver(vtk.vtkCommand.EndEvent, lambda *a: renders.append(1))
+    node.GetSegmentation().GetSegment(logic.segmentIdFor("D1")).SetColor(0.3, 0.2, 0.1)
+    saved = logic.autosave()
+    window.RemoveObserver(tag)
+    check("a save with the classes in 3D redraws the 3D view at most once",
+          saved and len(renders) <= 1, len(renders))
+
     # The draft deleted behind the module's back is written again.
     os.remove(path)
     check("a draft deleted since its save is written again",

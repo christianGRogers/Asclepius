@@ -196,6 +196,9 @@ def test_autosave_consults_the_draft_state_and_crops_the_file():
     body = source[source.index("    def autosave(self):"):source.index(notes)]
     assert "self.draftState.unchanged(segmentation, path)" in body
     assert "slicer.util.saveNode(self.segmentationNode, path, DRAFT_WRITE)" in body
+    assert body.index("with _renderingPaused():") < body.index("slicer.util.saveNode")
+    paused = source[source.index("class _renderingPaused"):source.index("def _segmentIdIn")]
+    assert "self.app.pauseRender()" in paused and "self.app.resumeRender()" in paused
     assert body.index("slicer.util.saveNode") < body.index("self.draftState.saved(")
     assert body.count("self.draftState.forget()") == 2
     close = source[source.index("    def closeCase(self"):source.index("    def bankTime(self)")]

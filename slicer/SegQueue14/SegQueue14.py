@@ -1747,6 +1747,10 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
           CT: with the extended classes on, 7 s became about 1.5 s. Slicer keeps
           the CT's geometry in the file, so the draft reopens voxel for voxel the
           same, on the CT. The submission is not this file (``exportSubmission``).
+        * **No redraws while it writes.** Slicer's save redrew every view five
+          times while writing (Slicer 5.8.1 and 5.12.4); with the classes shown in
+          3D each redraw is a full 3D render. Rendering is paused for the write
+          and the views are drawn once after it.
 
         Returns True when the draft on disk is the scene's: written now, or
         already written and unchanged since.
@@ -1759,7 +1763,9 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         if self.draftState.unchanged(segmentation, path):
             return True
         try:
-            if not slicer.util.saveNode(self.segmentationNode, path, DRAFT_WRITE):
+            with _renderingPaused():
+                written = slicer.util.saveNode(self.segmentationNode, path, DRAFT_WRITE)
+            if not written:
                 self.draftState.forget()
                 return False
         except Exception:
@@ -2327,6 +2333,31 @@ def _labelValueOf(segment, segmentId):
         if tail.isdigit():
             return int(tail)
     return None
+
+
+class _renderingPaused:
+    """Pause Slicer's view rendering for a block (#417): ``slicer.app.pauseRender``,
+    and ``resumeRender`` after, whatever the block raises. Nothing when the
+    application has neither (no main window, older Slicer)."""
+
+    def __enter__(self):
+        self.app = getattr(slicer, "app", None)
+        self.paused = False
+        try:
+            if self.app is not None and hasattr(self.app, "pauseRender"):
+                self.app.pauseRender()
+                self.paused = True
+        except Exception:
+            self.paused = False
+        return self
+
+    def __exit__(self, *exc):
+        if self.paused:
+            try:
+                self.app.resumeRender()
+            except Exception:
+                pass
+        return False
 
 
 def _segmentIdIn(segmentationNode, name):

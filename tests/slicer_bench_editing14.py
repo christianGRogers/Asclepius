@@ -353,9 +353,13 @@ def main():
         effect.setCommonParameter("BrushDiameterIsRelative", 0)
         slicer.app.processEvents()
         before = ladVoxels()
-        rebuilt, edit, slices, view3d, total = [], [], [], [], []
+        rebuilt, edit, slices, view3d, total, redraws = [], [], [], [], [], []
+        window = threeD.renderWindow()
         for n in range(STROKES):
             del surfaceEvents[:]
+            drawn = []
+            tag = window.AddObserver(vtk.vtkCommand.EndEvent,
+                                     lambda *a, drawn=drawn: drawn.append(1))
             offset = 4 * n
             stroke = [(cx - 20 + offset + s, cy - 10 + s // 2) for s in range(0, 40, 2)]
             began = time.perf_counter()
@@ -371,11 +375,14 @@ def main():
             slices.append(sliced - edited)
             view3d.append(done - sliced)
             total.append(done - began)
+            window.RemoveObserver(tag)
+            redraws.append(len(drawn))
             rebuilt.append(len(set(surfaceEvents)))
         editor.setActiveEffectByName("")
         return dict(summary(total), edit=summary(edit), render_2d=summary(slices),
                     render_3d=summary(view3d), lad_voxels_added=ladVoxels() - before,
-                    segments_rebuilt_per_stroke=max(rebuilt) if rebuilt else 0)
+                    segments_rebuilt_per_stroke=max(rebuilt) if rebuilt else 0,
+                    redraws_3d_per_stroke=max(redraws) if redraws else 0)
 
     def undoSnapshot():
         samples = []

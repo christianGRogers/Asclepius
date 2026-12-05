@@ -207,19 +207,20 @@ graphics card. 0.25.11 -> 0.25.12:
 | | Slicer 5.8.1 | Slicer 5.12.4 |
 |---|---|---|
 | Draft save, 21 classes | 7.8 s -> 2.5 s | 4.5 s -> 1.6 s |
-| Draft save, 21 classes shown in 3D | 17.2 s -> SAVE3D58 | 14.7 s -> SAVE3D512 |
+| Draft save, 21 classes shown in 3D | 17.2 s -> 3.0 s | 14.7 s -> 2.4 s |
 | Draft save, 4 classes | 2.6 s -> 0.5 s | 1.1 s -> 0.3 s |
 | Draft save with nothing changed | 7.2 s -> 0 s | 4.3 s -> 0 s |
 | Draft file, 21 classes | 1.09 MB -> 0.25 MB | 1.07 MB -> 0.23 MB |
 | Peak memory, 21 classes (the save's) | 3.85 GB -> 2.28 GB | 3.95 GB -> 2.37 GB |
 | Heartbeat / notes refresh, server answering in 3 s | 3.0 s frozen -> 2 ms | 3.0 s frozen -> 2 ms |
 
-Not changed by this release, and why (#417 has the numbers and the options):
-painting with the classes shown in 3D rebuilds the painted class's surface, which on
-a seeded case is the whole tree (1.8 s per stroke with 4 classes, 5.5 s with 21,
-under software OpenGL); each class shown in 2D adds about 13 ms to every slice step
-(about 80 ms with 4 shown, 150-200 ms with 12). Both depend on what is shown, which
-is a decision for the lead.
+Not changed by this release (#417 has the numbers and the options, for the lead):
+with the classes shown in 3D, each stroke rebuilds the painted class's surface --
+on a seeded case the whole tree, 120-140 ms -- and redraws the 3D view with every
+shown class's surface (1.2M points with 12 shown). The bench's 1.8 s (4 classes)
+and 5.5 s (21) per stroke are mostly those redraws in software OpenGL; on a graphics
+card they cost far less. In 2D, each class shown adds about 13 ms to every slice
+step (about 80 ms with 4 shown, 140-200 ms with 12). Both depend on what is shown.
 
 ### Copy from <parent> copies the parent after a draft save (0.25.11, #414)
 

@@ -365,9 +365,7 @@ def cutInBox(segmentationNode, segmentId, seedId, volumeNode, toDisplay, polygon
     The box's labelmap is written with ``ModificationModeSet`` over the box only.
     The segment has no voxels outside it (its own box), or none at all (the
     seed's box), so the segment comes out the same as a full-CT Set."""
-    logic = slicer.vtkSlicerSegmentationsModuleLogic
-    ct = logic.CreateOrientedImageDataFromVolumeNode(
-        volumeNode, segmentationNode.GetParentTransformNode())
+    ct = _ctGrid(volumeNode, segmentationNode)
     if ct is None:
         return None
     segment = _croppedOnCt(segmentationNode, segmentId, ct)
@@ -385,6 +383,34 @@ def cutInBox(segmentationNode, segmentId, seedId, volumeNode, toDisplay, polygon
     if result is None:
         return None, used, "segment" if segment[0] is not None else "seed"
     return _labelmapInBox(result, offset, ct), used, int(result.sum())
+
+
+def _ctGrid(volumeNode, segmentationNode):
+    """The CT's grid -- extent and voxel-to-world matrix, no voxels -- in the
+    segmentation's coordinates, as a ``vtkOrientedImageData``; None if it cannot be
+    had. ``CreateOrientedImageDataFromVolumeNode`` copies the CT's voxels too
+    (157 MB on a 512 x 512 x 300 CT), so it is used only when a parent transform
+    must be accounted for, and its voxels are dropped."""
+    image = volumeNode.GetImageData()
+    if image is None:
+        return None
+    toWorld = vtk.vtkMatrix4x4()
+    extent = image.GetExtent()
+    if (volumeNode.GetParentTransformNode() is None
+            and segmentationNode.GetParentTransformNode() is None):
+        volumeNode.GetIJKToRASMatrix(toWorld)
+    else:
+        ct = slicer.vtkSlicerSegmentationsModuleLogic.CreateOrientedImageDataFromVolumeNode(
+            volumeNode, segmentationNode.GetParentTransformNode())
+        if ct is None:
+            return None
+        ct.GetImageToWorldMatrix(toWorld)
+        extent = ct.GetExtent()
+        del ct
+    grid = slicer.vtkOrientedImageData()
+    grid.SetImageToWorldMatrix(toWorld)
+    grid.SetExtent(extent)
+    return grid
 
 
 #: ``_croppedOnCt``'s answer for a labelmap that is not on the CT's grid.

@@ -3652,6 +3652,26 @@ def run_inverse_cut_box():
     check("  and computing them changed no segment",
           all(np.array_equal(before[s], after[s]) for s in before))
 
+    # A segmentation under a parent transform: the box path, or its fallback to
+    # the whole CT, still gives the full-CT path's voxels.
+    moved = scene.AddNewNodeByClass("vtkMRMLLinearTransformNode", "box shift")
+    shift = vtk.vtkMatrix4x4()
+    shift.SetElement(0, 3, 3.5)
+    moved.SetMatrixTransformToParent(shift)
+    node.SetAndObserveTransformNodeID(moved.GetID())
+    slicer.app.processEvents()
+    for viewName, _widget, matrix in views():
+        polygon = outline(matrix, [(19.5, 19.5), (30.5, 19.5), (30.5, 30.5), (19.5, 30.5)])
+        boxed = effect.cutInBox(node, lad, seedId, volume, matrix, polygon)
+        full = effect.cutOnCtGrid(node, lad, seedId, volume, matrix, polygon)
+        same = boxed is None or (boxed[1:] == full[1:] and np.array_equal(
+            onCt(boxed[0]), onCt(full[0])))
+        check("{}, under a parent transform: the same voxels, or the whole-CT "
+              "fallback".format(viewName), same,
+              ("fallback" if boxed is None else boxed[1:], full[1:]))
+    node.SetAndObserveTransformNodeID(None)
+    scene.RemoveNode(moved)
+
     scene.RemoveNode(node)
     scene.RemoveNode(volume)
     if viewport is not None:

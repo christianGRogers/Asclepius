@@ -95,14 +95,18 @@ def outline_in_pane(points, device_start, pane_start):
     return pts + offset
 
 
-def inside_region(mask, ijk_to_display, polygon):
+def inside_region(mask, ijk_to_display, polygon, offset=(0, 0, 0)):
     """Boolean array shaped like ``mask``: its voxels whose centre projects inside
     ``polygon``. Only the voxels set in ``mask`` are tested (the rest are False),
     which is what keeps a lasso over a whole CT cheap: a coronary seed is a few
     hundred thousand voxels.
 
     ``mask`` is indexed ``[k, j, i]``, as ``slicer.util.arrayFromVolume`` and
-    ``arrayFromSegmentBinaryLabelmap`` return it.
+    ``arrayFromSegmentBinaryLabelmap`` return it. ``offset`` (``(k0, j0, i0)``) is
+    where ``mask[0, 0, 0]`` sits on the CT, for a mask cropped out of it
+    (``cut_cropped``, #417): the integer offset is added to each voxel's index
+    before it is projected, so a voxel is tested at exactly the floating-point
+    position it has uncropped.
     """
     mask = np.asarray(mask)
     out = np.zeros(mask.shape, bool)
@@ -112,9 +116,69 @@ def inside_region(mask, ijk_to_display, polygon):
     k, j, i = np.nonzero(mask)
     if not len(k):
         return out
-    xy = project(np.stack([i, j, k], axis=1), ijk_to_display)
+    k0, j0, i0 = (int(v) for v in offset)
+    xy = project(np.stack([i + i0, j + j0, k + k0], axis=1), ijk_to_display)
     out[k, j, i] = points_in_polygon(xy, poly)
     return out
+
+
+def bounding_box(mask):
+    """``(offset, shape)`` of the smallest box holding every set voxel of ``mask``
+    (``[k, j, i]``), offset ``(k0, j0, i0)``; None when nothing is set."""
+    mask = np.asarray(mask)
+    if mask.size == 0:
+        return None
+    lo, hi = [], []
+    for axis in range(3):
+        others = tuple(a for a in range(3) if a != axis)
+        hit = np.flatnonzero(mask.any(axis=others))
+        if not len(hit):
+            return None
+        lo.append(int(hit[0]))
+        hi.append(int(hit[-1]) + 1)
+    return tuple(lo), tuple(top - bottom for bottom, top in zip(lo, hi))
+
+
+def crop(mask, offset=(0, 0, 0)):
+    """``(cropped, offset)``: ``mask`` cut to its ``bounding_box``, and where that
+    box sits on the CT, given where ``mask`` itself sits (``offset``). An empty
+    mask comes back as ``(None, None)``."""
+    box = bounding_box(mask)
+    if box is None:
+        return None, None
+    (k0, j0, i0), (nk, nj, ni) = box
+    cropped = np.asarray(mask)[k0:k0 + nk, j0:j0 + nj, i0:i0 + ni] != 0
+    return cropped, (k0 + offset[0], j0 + offset[1], i0 + offset[2])
+
+
+def cut_cropped(segment, segment_offset, seed, seed_offset, ijk_to_display, polygon):
+    """*Inverse cut* on the segment's own box, not the whole CT (#417, 0.25.13).
+
+    ``segment`` and ``seed`` are 0/1 arrays cropped to their ``bounding_box`` (or
+    None when empty), each with the ``(k0, j0, i0)`` of its box on the CT. Returns
+    ``(result, offset, source)``: ``result`` is what the segment becomes inside the
+    box at ``offset`` -- it holds no voxel outside it -- and ``source`` is as for
+    ``inverse_cut`` (``"segment"``, ``"seed"``, ``"outside"`` or None).
+
+    The same outline gives the same voxels as ``inverse_cut`` with
+    ``inside_region`` on the full CT: a segment that has voxels keeps those inside
+    the region, and every one of them is in its box; an empty segment takes the
+    seed's voxels inside the region, every one in the seed's box. Each voxel is
+    projected at its CT index (``inside_region``'s ``offset``), so the test of a
+    voxel on the outline's edge is the same float arithmetic either way.
+    """
+    if segment is not None and np.asarray(segment).any():
+        source, offset = np.asarray(segment) != 0, tuple(segment_offset)
+        result, used = inverse_cut(
+            source, inside_region(source, ijk_to_display, polygon, offset))
+        return result, offset, used
+    if seed is not None and np.asarray(seed).any():
+        source, offset = np.asarray(seed) != 0, tuple(seed_offset)
+        empty = np.zeros(source.shape, bool)
+        result, used = inverse_cut(
+            empty, inside_region(source, ijk_to_display, polygon, offset), source)
+        return result, offset, used
+    return None, None, None
 
 
 def inverse_cut(segment, inside, seed=None):

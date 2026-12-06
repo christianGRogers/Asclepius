@@ -27,6 +27,11 @@ has a vessel seed, it becomes the seed's voxels inside the outline instead.
   segment.
 * The cursor is the effect's icon over the slice views and the 3D view, as for
   Scissors.
+* On the class's own box (0.25.13, #417): the cut reads the selected class (or,
+  for an empty class, the seed) cropped to its voxels, tests and writes that box
+  alone, with each voxel projected at its CT index -- the same voxels as the
+  full-CT arrays 0.25.0-0.25.12 used (``cutOnCtGrid``, still the fallback for a
+  labelmap that is not on the CT's grid), without three 78M-voxel arrays.
 
 Loaded by Slicer through ``qSlicerSegmentEditorScriptedEffect.setPythonSource``
 (``SegQueue14.registerInverseCutEffect``), which looks for the class named after
@@ -186,35 +191,26 @@ class SegmentEditorInverseCutEffect(AbstractScriptedSegmentEditorEffect):
                     "select a class.")
             return False
 
-        segment = slicer.util.arrayFromSegmentBinaryLabelmap(
-            segmentationNode, segmentId, volumeNode)
-        seed = None
-        if segment is None or not segment.any():
-            seedId = _segmentIdNamed(segmentation, SEED_SEGMENT_NAME)
-            if seedId:
-                seed = slicer.util.arrayFromSegmentBinaryLabelmap(
-                    segmentationNode, seedId, volumeNode)
-        shape = slicer.util.arrayFromVolume(volumeNode).shape
-        segment = _onGrid(segment, shape)
-        seed = _onGrid(seed, shape) if seed is not None else None
-
         toDisplay = _ijkToDisplay(viewWidget, volumeNode)
         if toDisplay is None:
             _status("Inverse cut works in the slice views and the 3D view.")
             return False
-        source = segment if segment.any() else seed
-        if source is None or not source.any():
+        seedId = _segmentIdNamed(segmentation, SEED_SEGMENT_NAME)
+        # On the class's own box (#417, 0.25.13); the whole CT only when its
+        # labelmap is not on the CT's grid. The same voxels either way.
+        cut = cutInBox(segmentationNode, segmentId, seedId, volumeNode, toDisplay, polygon)
+        if cut is None:
+            cut = cutOnCtGrid(segmentationNode, segmentId, seedId, volumeNode, toDisplay,
+                              polygon)
+        labelmap, used, kept = cut
+        if used is None:
             _status("Inverse cut: the segment is empty and there is no seed to take "
                     "from.")
             return False
-        inside = inversecut.inside_region(source, toDisplay, polygon)
-        result, used = inversecut.inverse_cut(segment, inside, seed)
         if used == "outside":
             # Fail-safe: never empty the segment (0.25.1).
             _status("Inverse cut: the outline holds none of the {}; nothing was "
-                    "changed.".format("seed" if source is seed else "selected segment"))
-            return False
-        if result is None:
+                    "changed.".format("selected segment" if kept == "segment" else "seed"))
             return False
 
         # Through the editor, as Slicer's own effects write (0.25.2): the segment's
@@ -225,7 +221,6 @@ class SegmentEditorInverseCutEffect(AbstractScriptedSegmentEditorEffect):
         # until Show in 3D. As in Slicer's effects, the effect saves the undo state
         # itself, once, before the write: one Ctrl+Z takes the cut back and leaves
         # nothing more to undo (the self-test checks both).
-        labelmap = _labelmapOnGrid(result, volumeNode, segmentationNode)
         self.scriptedEffect.saveStateForUndo()
         # bypassMasking: only the selected segment changes, whatever the editor's
         # overwrite mode -- the classes overlap (D39) and the helpers are never cut.
@@ -237,7 +232,7 @@ class SegmentEditorInverseCutEffect(AbstractScriptedSegmentEditorEffect):
             # A seeded class starts hidden (D26, D51); show the one just cut.
             display.SetSegmentVisibility(segmentId, True)
         _status("Inverse cut: kept {} voxels{}.".format(
-            int(result.sum()), " of the seed" if used == "seed" else ""))
+            kept, " of the seed" if used == "seed" else ""))
         return True
 
 
@@ -331,6 +326,141 @@ def _onGrid(mask, shape):
                 tuple(mask.shape), tuple(shape)))
         return np.zeros(shape, np.uint8)
     return (mask != 0).astype(np.uint8)
+
+
+def cutOnCtGrid(segmentationNode, segmentId, seedId, volumeNode, toDisplay, polygon):
+    """The cut on full-CT arrays, as 0.25.0-0.25.12 made it: the fallback for a
+    labelmap not on the CT's grid, and what the self-test compares ``cutInBox``
+    with. Returns ``(labelmap, source, detail)``: the ``vtkOrientedImageData`` to
+    write (None unless the cut applies), ``inverse_cut``'s source, and the number
+    of voxels kept -- or, when the outline missed, which mask it missed
+    ("segment" or "seed")."""
+    segment = slicer.util.arrayFromSegmentBinaryLabelmap(
+        segmentationNode, segmentId, volumeNode)
+    seed = None
+    if (segment is None or not segment.any()) and seedId:
+        seed = slicer.util.arrayFromSegmentBinaryLabelmap(
+            segmentationNode, seedId, volumeNode)
+    shape = slicer.util.arrayFromVolume(volumeNode).shape
+    segment = _onGrid(segment, shape)
+    seed = _onGrid(seed, shape) if seed is not None else None
+    source = segment if segment.any() else seed
+    if source is None or not source.any():
+        return None, None, None
+    inside = inversecut.inside_region(source, toDisplay, polygon)
+    result, used = inversecut.inverse_cut(segment, inside, seed)
+    if result is None:
+        return None, used, "seed" if source is seed else "segment"
+    return _labelmapOnGrid(result, volumeNode, segmentationNode), used, int(result.sum())
+
+
+def cutInBox(segmentationNode, segmentId, seedId, volumeNode, toDisplay, polygon):
+    """The cut on the selected segment's own box (#417, 0.25.13), or on the seed's
+    box when the segment is empty: ``cutOnCtGrid``'s result, voxel for voxel,
+    without three full-CT arrays (78M voxels on a 512 x 512 x 300 CT) and a
+    full-CT write. None when a labelmap is not on the CT's grid (a different
+    origin, spacing, direction or parent transform, or one reaching outside the
+    CT): the caller then cuts on the CT grid.
+
+    The box's labelmap is written with ``ModificationModeSet`` over the box only.
+    The segment has no voxels outside it (its own box), or none at all (the
+    seed's box), so the segment comes out the same as a full-CT Set."""
+    ct = _ctGrid(volumeNode, segmentationNode)
+    if ct is None:
+        return None
+    segment = _croppedOnCt(segmentationNode, segmentId, ct)
+    if segment is _NOT_ON_GRID:
+        return None
+    seed = (None, None)
+    if segment[0] is None and seedId:
+        seed = _croppedOnCt(segmentationNode, seedId, ct)
+        if seed is _NOT_ON_GRID:
+            return None
+    if segment[0] is None and seed[0] is None:
+        return None, None, None
+    result, offset, used = inversecut.cut_cropped(
+        segment[0], segment[1], seed[0], seed[1], toDisplay, polygon)
+    if result is None:
+        return None, used, "segment" if segment[0] is not None else "seed"
+    return _labelmapInBox(result, offset, ct), used, int(result.sum())
+
+
+def _ctGrid(volumeNode, segmentationNode):
+    """The CT's grid -- extent and voxel-to-world matrix, no voxels -- in the
+    segmentation's coordinates, as a ``vtkOrientedImageData``; None if it cannot be
+    had. ``CreateOrientedImageDataFromVolumeNode`` copies the CT's voxels too
+    (157 MB on a 512 x 512 x 300 CT), so it is used only when a parent transform
+    must be accounted for, and its voxels are dropped."""
+    image = volumeNode.GetImageData()
+    if image is None:
+        return None
+    toWorld = vtk.vtkMatrix4x4()
+    extent = image.GetExtent()
+    if (volumeNode.GetParentTransformNode() is None
+            and segmentationNode.GetParentTransformNode() is None):
+        volumeNode.GetIJKToRASMatrix(toWorld)
+    else:
+        ct = slicer.vtkSlicerSegmentationsModuleLogic.CreateOrientedImageDataFromVolumeNode(
+            volumeNode, segmentationNode.GetParentTransformNode())
+        if ct is None:
+            return None
+        ct.GetImageToWorldMatrix(toWorld)
+        extent = ct.GetExtent()
+        del ct
+    grid = slicer.vtkOrientedImageData()
+    grid.SetImageToWorldMatrix(toWorld)
+    grid.SetExtent(extent)
+    return grid
+
+
+#: ``_croppedOnCt``'s answer for a labelmap that is not on the CT's grid.
+_NOT_ON_GRID = object()
+
+
+def _croppedOnCt(segmentationNode, segmentId, ct):
+    """One segment, alone (as #414 reads a segment), cropped to its voxels:
+    ``(mask, (k0, j0, i0))`` on the CT's ``[k, j, i]`` grid, ``(None, None)`` when
+    it is empty, or ``_NOT_ON_GRID``."""
+    from vtk.util import numpy_support
+
+    image = slicer.vtkOrientedImageData()
+    if not segmentationNode.GetBinaryLabelmapRepresentation(segmentId, image):
+        return _NOT_ON_GRID
+    scalars = image.GetPointData().GetScalars()
+    i0, i1, j0, j1, k0, k1 = image.GetExtent()
+    if scalars is None or i1 < i0 or j1 < j0 or k1 < k0:
+        return None, None
+    if not slicer.vtkOrientedImageDataResample.DoGeometriesMatch(image, ct):
+        return _NOT_ON_GRID
+    c = ct.GetExtent()
+    if i0 < c[0] or j0 < c[2] or k0 < c[4] or i1 > c[1] or j1 > c[3] or k1 > c[5]:
+        return _NOT_ON_GRID
+    voxels = numpy_support.vtk_to_numpy(scalars).reshape(
+        k1 - k0 + 1, j1 - j0 + 1, i1 - i0 + 1)
+    # Offsets on the CT's index grid: the CT's own extent starts at c[0], c[2], c[4].
+    return inversecut.crop(voxels, (k0 - c[4], j0 - c[2], i0 - c[0]))
+
+
+def _labelmapInBox(mask, offset, ct):
+    """``mask`` (0/1, ``[k, j, i]``, its corner at ``offset`` on the CT) as a
+    ``vtkOrientedImageData`` on the CT's grid, extent the box alone."""
+    import numpy as np
+    from vtk.util import numpy_support
+
+    c = ct.GetExtent()
+    k0, j0, i0 = (int(v) for v in offset)
+    nk, nj, ni = mask.shape
+    labelmap = slicer.vtkOrientedImageData()
+    toWorld = vtk.vtkMatrix4x4()
+    ct.GetImageToWorldMatrix(toWorld)
+    labelmap.SetImageToWorldMatrix(toWorld)
+    labelmap.SetExtent(c[0] + i0, c[0] + i0 + ni - 1, c[2] + j0, c[2] + j0 + nj - 1,
+                       c[4] + k0, c[4] + k0 + nk - 1)
+    labelmap.AllocateScalars(vtk.VTK_UNSIGNED_CHAR, 1)
+    voxels = numpy_support.vtk_to_numpy(labelmap.GetPointData().GetScalars())
+    voxels[:] = (np.asarray(mask) != 0).astype(np.uint8).ravel()
+    labelmap.Modified()
+    return labelmap
 
 
 def _labelmapOnGrid(mask, volumeNode, segmentationNode):

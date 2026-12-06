@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_12_and_protocol_21():
-    assert re.search(r'^__version__ = "0\.25\.12"$', _source(), re.M)
+def test_the_module_is_0_25_13_and_protocol_21():
+    assert re.search(r'^__version__ = "0\.25\.13"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -1507,13 +1507,21 @@ def test_the_effect_changes_only_the_selected_segment_in_one_undo_step():
     # through the editor, as Slicer's effects write (0.25.2): slicer.util's
     # updateSegmentBinaryLabelmapFromArray drops every segment's closed surface,
     # which blanked the 3D view until Show in 3D.
-    assert "HELPER_NAMES" in body and "inversecut.inverse_cut(" in body
+    assert "HELPER_NAMES" in body
+    # The voxels: on the class's own box (#417), the full CT grid only as the
+    # fallback; both from inversecut.
+    assert body.index("cutInBox(") < body.index("cutOnCtGrid(")
+    source = EFFECT.read_text(encoding="utf-8")
+    full = source[source.index("def cutOnCtGrid("):source.index("def cutInBox(")]
+    assert "inversecut.inverse_cut(" in full
+    assert "_labelmapOnGrid(result, volumeNode, segmentationNode)" in full
+    box = source[source.index("def cutInBox("):source.index("def _croppedOnCt(")]
+    assert "inversecut.cut_cropped(" in box and "_labelmapInBox(" in box
+    assert "updateSegmentBinaryLabelmapFromArray(" not in source
     assert body.count("saveStateForUndo()") == 1
-    assert "updateSegmentBinaryLabelmapFromArray(" not in body
     assert body.count("modifySelectedSegmentByLabelmap(") == 1
     assert body.index("saveStateForUndo()") < body.index(
         "modifySelectedSegmentByLabelmap(")
-    assert "_labelmapOnGrid(result, volumeNode, segmentationNode)" in body
     write = body[body.index("modifySelectedSegmentByLabelmap("):]
     write = write[:write.index(")\n")]
     # Set, not Add: the class becomes the result. Masking bypassed: the editor's
@@ -2789,3 +2797,17 @@ def test_406_the_new_library_file_is_in_the_release_manifest():
     assert '"SegQueue14Lib/copyparent.py"' in workflow
     tree = ast.parse((LIB / "copyparent.py").read_text(), feature_version=(3, 9))
     assert tree is not None
+
+
+def test_every_library_file_since_0_25_is_in_the_release_manifest():
+    """The release check names each ``SegQueue14Lib`` file the module needs, so a
+    zip built without one is refused before annotators get it. 0.25.12 added
+    ``background.py`` and ``draftstate.py`` without listing them (#418). Only
+    ``__init__``, ``cache`` and ``client``, which every version since 0.14 has
+    had, are not listed."""
+    workflow = (REPO / ".github" / "workflows" / "segqueue-release.yml").read_text()
+    unlisted = {"__init__.py", "cache.py", "client.py"}
+    for path in sorted(LIB.glob("*.py")):
+        if path.name in unlisted:
+            continue
+        assert '"SegQueue14Lib/{}"'.format(path.name) in workflow, path.name

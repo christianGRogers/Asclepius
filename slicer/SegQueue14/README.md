@@ -185,6 +185,24 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### Inverse cut is faster (0.25.13, #417)
+
+Performance only: the same outline cuts the same voxels, in one undo step, with
+the class still in 3D. Protocol stays 21, no server change. Inverse cut now works on
+the selected class's own box (or the seed's, for an empty class) instead of three
+arrays the size of the whole CT, and writes that box alone. A segmentation that is
+not on the CT's grid (one under a transform) is cut on the whole CT, as before.
+
+Measured with `tests/slicer_bench_editing14.py` as for 0.25.12 (mean of two cuts;
+3D on under software OpenGL, where most of what is left is redrawing the 3D view):
+
+| Inverse cut, 0.25.12 -> 0.25.13 | Slicer 5.8.1 | Slicer 5.12.4 |
+|---|---|---|
+| 4 classes | 1.11 s -> 0.43 s | 1.19 s -> 0.34 s |
+| 4 classes, shown in 3D | 2.64 s -> 1.28 s | 2.79 s -> 1.49 s |
+| 21 classes | 1.37 s -> 0.54 s | 1.20 s -> 0.49 s |
+| 21 classes, shown in 3D | 5.28 s -> 3.72 s | 6.16 s -> 3.28 s |
+
 ### Less lag with the extended classes on (0.25.12, #417)
 
 Performance only: classes, colours, overlap, the panel and the export are as in

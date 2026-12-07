@@ -272,6 +272,17 @@ go to a restic repository on the lead's backup server (same LAN as janus), over
 SFTP. CT volumes are **not** backed up: they are kept in CCTA-Pool. Code:
 `deploy/backup/` and `deploy/systemd/segqueue-backup*`. Issue #283.
 
+**Every snapshot is kept, forever** (D61, issue #422). Nothing forgets or prunes:
+the job's restic wrapper refuses both commands. **An hour in which nothing changed
+adds no snapshot**: each run fingerprints what it would back up (a SHA-256 over the
+dumped database's bytes and the path, size and SHA-256 of every file; not
+`manifest.json`, whose run time changes every hour). Each snapshot carries its
+fingerprint as a `content-<sha256>` tag. If the newest snapshot's tag matches, the
+run logs `unchanged, no snapshot` and records the run as successful. Any changed
+document, any added file and any file whose bytes changed gives a new snapshot.
+File hashes are cached in `/var/lib/segqueue-backup/hash-cache.json` and recomputed
+only when a file's size, mtime or inode changes.
+
 **The repository is not encrypted and has no password** (the lead's decision on
 #283: the data is not sensitive and is to be published). restic runs with
 `--insecure-no-password`, which needs restic 0.17 or newer. Access to the backups is
@@ -302,15 +313,16 @@ the backup server's SFTP login and nothing else.
   than 5 GB free (`BACKUP_MIN_FREE_MB`).
 * The local dump is written to a temp name, renamed when complete, and deleted once
   the snapshot is saved.
-* Retention: 48 hourly, 14 daily, 8 weekly and 12 monthly snapshots. A daily timer
-  (03:40) prunes and runs `restic check --read-data-subset=1%`.
+* No retention: every snapshot is kept (D61). A daily timer (03:40) runs
+  `restic check --read-data-subset=1%`, which reads and deletes nothing.
 
 **Steps** (Actions -> *SegQueue14 on janus*; all idempotent):
 
 | Step | What it does |
 |---|---|
 | `backup-install` | On janus: installs the pinned restic 0.17.3 at `/usr/local/bin/restic` (the official release, its SHA-256 checked; the distro's restic is not used) and creates an SSH key at `/etc/segqueue-backup/id_ed25519` (once). On the backup server: authorises that key, limited to `sftp-server` where the binary is found, `restrict` in any case. Back on janus: tries each route to the backup server, pins its host key, opens or creates the (unencrypted) repository, installs and starts the timers, and takes the first backup. It refuses an existing repository that is encrypted. |
-| `backup-status` | Read-only. Shows the timers, the last run's result, the snapshot count, the newest snapshot's age and size, the repository size and the last log lines. **Fails if the newest snapshot is older than 2 hours.** |
+| `backup-status` | Read-only. Shows the timers, the last run's result, the snapshot count, the newest snapshot's age and size, the repository size and the last log lines. **Fails if the last successful hourly run is older than 2 hours** (recorded in `/var/lib/segqueue-backup/last-run.json`, whether it took a snapshot or found nothing changed). The newest snapshot's age is for information only: a quiet night adds none. |
+| `backup-list` | Read-only. Prints the snapshot count, the first and last snapshot time, and every gap longer than 1 hour between consecutive snapshots (an hour with no change, or janus or the job down). |
 | `backup-restore-test` | Restores the newest snapshot into `/var/lib/segqueue-backup/restore-test`. Loads the database into a scratch `mongod` on 127.0.0.1:27199 (it refuses the live server). Checks every submission's file is present and its SHA-256 matches the one Girder recorded, then deletes the scratch copy. Live data is not touched. Run it once before calling the job live, then monthly. |
 | `backup-off` | Stops and disables both timers. Keeps the repository, every snapshot and the key. `backup-install` turns it back on. |
 

@@ -1,8 +1,8 @@
-# Once a day: prune snapshots past the retention, then `restic check` reading a 1%
-# sample of the data back from the backup server. Same priority and limits as
+# Once a day: `restic check` reading a 1% sample of the data back from the backup
+# server. It deletes nothing: every snapshot is kept (D61). Same priority and limits as
 # the hourly run; the hourly run skips while this holds the lock.
 [Unit]
-Description=SegQueue backup: daily prune and repository check
+Description=SegQueue backup: daily repository check
 After=network-online.target
 Wants=network-online.target
 

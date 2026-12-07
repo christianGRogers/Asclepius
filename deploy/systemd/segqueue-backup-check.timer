@@ -1,6 +1,6 @@
 # Daily at night, when nobody is annotating.
 [Unit]
-Description=Daily SegQueue backup prune and check
+Description=Daily SegQueue backup repository check
 
 [Timer]
 OnCalendar=*-*-* 03:40

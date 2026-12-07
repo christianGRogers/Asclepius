@@ -11,7 +11,9 @@
 #                        janus: find the route that works, pin the host key,
 #                        open/create the (unencrypted) repository, start the timers,
 #                        first backup
-#   backup-status        janus: read-only report; fails if the newest snapshot is > 2 h old
+#   backup-status        janus: read-only report; fails if the last successful run is > 2 h
+#                        old (an unchanged hour adds no snapshot, D61)
+#   backup-list          janus: read-only; snapshot count, first and last, every gap > 1 h
 #   backup-restore-test  janus: restore into a scratch folder + scratch Mongo and check
 #   backup-off           janus: stop and disable the timers (keeps every snapshot)
 #
@@ -115,6 +117,7 @@ EOF
 case "$STEP" in
     backup-install) install ;;
     backup-status) on_janus backup-status ;;
+    backup-list) on_janus backup-list ;;
     backup-restore-test) on_janus backup-restore-test ;;
     backup-off) on_janus backup-off ;;
     *) die "unknown backup step $STEP" ;;

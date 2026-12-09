@@ -38,6 +38,8 @@ What an annotator sees:
 * **Reopened cases** (#315, 0.19.0, protocol 19): a case the lead reopened for the
   annotator's own revision opens from their submitted read, every class whole
   (D39), instead of the prelabel or the seed. Submitting it unchanged is fine (D38).
+  0.25.14 (#424): it opens with every class holding work shown; untouched seed
+  copies and empty classes stay hidden, as D26 starts them.
 * **Compare reads** (#335, 0.21.0, reviewers): two or more annotators' reads of one
   case loaded together, read-only, each in its own colour, with an agreement map of
   any two (both / A only / B only per class, and the Dice, ``segqueue14.compare``).
@@ -157,7 +159,7 @@ from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.25.13"
+__version__ = "0.25.14"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -527,7 +529,11 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             self.seedPrefilled = self._prefillClassesFromSeed(assignment)
         slicer.util.setSliceViewerLayers(background=self.volumeNode, fit=True)
         self.applyViewPreset()
-        if assignment.has_seed and not assignment.has_prelabel:
+        if getattr(assignment, "start_from_own", False) and self.resumedDraft:
+            # #424: their own read, back for revision, is trimmed work, not four
+            # identical copies: hidden as D26's start, it looked empty.
+            self.showWorkedClasses()
+        elif assignment.has_seed and not assignment.has_prelabel:
             # Four identical copies on screen at once would hide each other; the
             # annotator shows one class at a time and trims it (D26).
             self.setClassesVisible(False)
@@ -1214,6 +1220,31 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
                 display.SetSegmentVisibility(segmentId, bool(visible))
                 changed += 1
         return changed
+
+    def showWorkedClasses(self):
+        """Show every class holding work; hide the rest (#424). Returns how many shown.
+
+        For a read reopened for the annotator's own revision: a class with voxels
+        that is not an untouched copy of the seed is shown. Empty classes and
+        untouched seed copies stay hidden, as D26 starts them, so identical copies
+        still never cover each other. The helpers are left alone.
+        """
+        if self.segmentationNode is None or self.project is None:
+            return 0
+        display = self.segmentationNode.GetDisplayNode()
+        if display is None:
+            return 0
+        seed = self.seedMask()
+        shown = 0
+        for spec in self.classSpecs():
+            segmentId = self.segmentIdFor(spec.name)
+            if not segmentId:
+                continue
+            visible = (_segmentHasContent(self.segmentationNode, spec.name)
+                       and not self.isUntouchedSeedCopy(spec.name, seed=seed))
+            display.SetSegmentVisibility(segmentId, visible)
+            shown += int(visible)
+        return shown
 
     def classOverlaps(self):
         """``[(name, name, voxels), ...]``: every pair of classes sharing voxels.

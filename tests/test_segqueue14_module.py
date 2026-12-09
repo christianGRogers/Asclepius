@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_13_and_protocol_21():
-    assert re.search(r'^__version__ = "0\.25\.13"$', _source(), re.M)
+def test_the_module_is_0_25_14_and_protocol_21():
+    assert re.search(r'^__version__ = "0\.25\.14"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -2811,3 +2811,16 @@ def test_every_library_file_since_0_25_is_in_the_release_manifest():
         if path.name in unlisted:
             continue
         assert '"SegQueue14Lib/{}"'.format(path.name) in workflow, path.name
+
+
+def test_a_revised_read_opens_with_its_work_shown():
+    """#424: a read opened from the annotator's own submission is not hidden as a
+    fresh seeded case is (D26); its classes holding work are shown instead."""
+    open_case = _body("SegQueue14Logic", "openCase")
+    own = open_case.index('getattr(assignment, "start_from_own", False) and self.resumedDraft')
+    assert open_case.index("self.showWorkedClasses()") > own
+    assert open_case.index("self.setClassesVisible(False)") > open_case.index(
+        "self.showWorkedClasses()")
+    shown = _body("SegQueue14Logic", "showWorkedClasses")
+    assert "_segmentHasContent(" in shown and "isUntouchedSeedCopy(" in shown
+    assert "self.classSpecs()" in shown

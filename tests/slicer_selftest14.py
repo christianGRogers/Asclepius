@@ -531,7 +531,87 @@ def run():
     counts, _source, _segmentation = mine.exportSubmission(os.path.join(tmp, "again.seg.nrrd"))
     check("  and kept as it is, it saves back the same classes (D38)",
           counts == asSubmitted, counts)
+
+    # #424: the read with RCA left an untouched copy of the seed, submitted, then
+    # opened through openCase as My submissions -> Revise opens it.
+    rcaId = mine.segmentIdFor("RCA")
+    slicer.util.updateSegmentBinaryLabelmapFromArray(seed, mine.segmentationNode, rcaId, ct3)
+    withCopy = os.path.join(tmp, "withcopy.seg.nrrd")
+    copyCounts, _source, _segmentation = mine.exportSubmission(withCopy)
     slicer.mrmlScene.RemoveNode(mine.segmentationNode)
+    _revisedReadIsShown(slicer, module, labels, tmp, logic.project, ct3, seed,
+                        withCopy, copyCounts)
+
+
+def _revisedReadIsShown(slicer, module, labels, tmp, project, ct, seed, read,
+                        submitted):
+    """#424: openCase on a seeded case, as Revise and as a fresh case open it."""
+    import shutil
+
+    from segqueue.checksum import sha256_file
+
+    ctPath = os.path.join(tmp, "ct424.nrrd")
+    slicer.util.saveNode(ct, ctPath)
+    seedNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLabelMapVolumeNode", "seed424")
+    slicer.util.updateVolumeFromArray(seedNode, seed)
+    seedNode.CopyOrientation(ct)
+    seedPath = os.path.join(tmp, "seed424.nii.gz")
+    slicer.util.saveNode(seedNode, seedPath)
+    slicer.mrmlScene.RemoveNode(seedNode)
+
+    class _CaseClient:
+        """The server's volume, seed and own read, from local files."""
+
+        def __init__(self):
+            self.asked = []
+
+        def downloadCase(self, caseId, destPath, progress=None):
+            shutil.copy(ctPath, destPath)
+            return os.path.getsize(destPath)
+
+        def downloadAsset(self, caseId, kind, stem, progress=None):
+            self.asked.append(kind)
+            source = {"own": (read, ".seg.nrrd"), "seed": (seedPath, ".nii.gz")}.get(kind)
+            if source is None:
+                return None
+            shutil.copy(source[0], stem + source[1])
+            return stem + source[1]
+
+    def opened(name, startFromOwn):
+        logic = module.SegQueue14Logic(cacheRoot=os.path.join(tmp, "cache-" + name))
+        logic.project = project
+        logic.client = _CaseClient()
+        logic.openCase(_Assignment(
+            assignment_id=name, case_id="c-" + name, case_name=name, attempt=2,
+            state="assigned", checksum=sha256_file(ctPath),
+            size_bytes=os.path.getsize(ctPath), volume_name="ct.nrrd", has_seed=True,
+            has_prelabel=False, has_region=False, start_from_own=startFromOwn,
+            extended_mode=False, deadline=None, reviewer_comment=""))
+        display = logic.segmentationNode.GetDisplayNode()
+        shown = {n: bool(display.GetSegmentVisibility(logic.segmentIdFor(n)))
+                 for n in TUBES}
+        return logic, shown
+
+    revised, shown = opened("revise424", True)
+    got = _counts(slicer, labels, revised.segmentationNode, revised.volumeNode,
+                  revised.segmentIdFor)
+    check("a revised seeded read opens intact through openCase (#424)",
+          revised.client.asked[:1] == ["own"] and revised.resumedDraft
+          and got == submitted, (revised.client.asked, got, submitted))
+    check("  with every class holding work shown, an untouched seed copy hidden (#424)",
+          shown == {"LM": True, "LAD": True, "LCx": True, "RCA": False}, shown)
+    check("  and the seed still shown as the guide",
+          bool(revised.seedSegmentId) and bool(
+              revised.segmentationNode.GetDisplayNode().GetSegmentVisibility(
+                  revised.seedSegmentId)), revised.seedSegmentId)
+    revised.closeCase(purge=True)
+
+    fresh, shown = opened("fresh424", False)
+    check("a fresh seeded case still opens with every class hidden (D26)",
+          "own" not in fresh.client.asked and not fresh.resumedDraft
+          and fresh.seedPrefilled == len(TUBES) and not any(shown.values()),
+          (fresh.client.asked, fresh.seedPrefilled, shown))
+    fresh.closeCase(purge=True)
 
 
 def _countsOf(slicer, node, volume, names, segmentIdIn):

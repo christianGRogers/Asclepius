@@ -18,7 +18,7 @@
 # D42 (issue #283), the hourly backup of janus to the lead's backup server; see
 # deploy/backup/workflow-backup.sh:
 #   backup-install                         key, password, route, timers, first backup
-#   backup-status | backup-restore-test    read-only on live data
+#   backup-status | backup-list | backup-restore-test    read-only on live data
 #   backup-off                             timers off; every snapshot is kept
 #
 # D43 (issue #286), the annotator benchmark; see server/girder_segqueue14/DEPLOY.md.
@@ -94,7 +94,7 @@ on:
         options: [diagnose, status, install, populate, "populate --apply", worker, off,
                   backup, retire-live, restore-live, retire-groups, "retire-groups --apply",
                   consolidate, "consolidate --apply",
-                  backup-install, backup-status, backup-restore-test, backup-off,
+                  backup-install, backup-status, backup-list, backup-restore-test, backup-off,
                   benchmark-status, benchmark-create, "benchmark-create --apply",
                   benchmark-seed, "benchmark-seed --apply",
                   benchmark-assign, "benchmark-assign --apply",
@@ -138,7 +138,7 @@ jobs:
             diagnose|status|install|populate|"populate --apply"|worker|off) ;;
             backup|retire-live|restore-live|retire-groups|"retire-groups --apply") ;;
             consolidate|"consolidate --apply") ;;
-            backup-install|backup-status|backup-restore-test|backup-off) ;;
+            backup-install|backup-status|backup-list|backup-restore-test|backup-off) ;;
             benchmark-status|benchmark-create|"benchmark-create --apply") ;;
             benchmark-seed|"benchmark-seed --apply") ;;
             benchmark-assign|"benchmark-assign --apply") ;;

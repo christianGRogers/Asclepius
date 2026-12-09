@@ -3,11 +3,19 @@
 # database and every submission / revision file, into a restic repository over SFTP.
 # CT volumes are not backed up (they are kept elsewhere); see segqueue_backup.py.
 #
+# D61: every snapshot is kept, forever. Nothing here forgets or prunes (restic_ refuses
+# both), and an hour in which nothing changed adds no snapshot: the dump's content
+# fingerprint (segqueue_backup.py) is compared with the one the newest snapshot carries
+# as a tag, and if they match the run logs "unchanged, no snapshot".
+#
 # Run by systemd (deploy/systemd/segqueue-backup*.{service,timer}), as root:
-#   segqueue-backup.sh run            hourly: dump, back up, forget (skips if one is running)
-#   segqueue-backup.sh check          daily: prune, restic check on a 1% sample
+#   segqueue-backup.sh run            hourly: dump, back up unless unchanged (skips if one
+#                                     is running)
+#   segqueue-backup.sh check          daily: restic check on a 1% sample (deletes nothing)
 # Run from the "SegQueue14 on janus" workflow, through segqueue14-deploy.sh:
-#   segqueue-backup.sh status         read-only: newest snapshot's age and size; fails if > 2 h
+#   segqueue-backup.sh status         read-only: fails if the last successful run is > 2 h
+#                                     old; the newest snapshot's age and size for information
+#   segqueue-backup.sh list           read-only: snapshot count, first and last, every gap > 1 h
 #   segqueue-backup.sh restore-test   restores the newest snapshot into a scratch folder and a
 #                                     scratch Mongo (port 27199), checks every submission's file
 #                                     and checksum, deletes the scratch copy. Live data untouched.
@@ -45,7 +53,6 @@ BACKUP_ENV="${BACKUP_ENV:-$CONF_DIR/backup.env}"
 : "${BACKUP_LIMIT_DOWNLOAD_KIB:=20480}"
 : "${BACKUP_MAX_EXTRA_MB:=50}"            # largest seed/prelabel/reference file included
 : "${BACKUP_MAX_AGE_HOURS:=2}"
-: "${BACKUP_KEEP:=--keep-hourly 48 --keep-daily 14 --keep-weekly 8 --keep-monthly 12}"
 : "${BACKUP_SCRATCH_PORT:=27199}"
 : "${BACKUP_MONGOD:=}"                    # mongod for the restore drill's scratch database
 : "${BACKUP_SCRATCH_MONGO:=}"             # or an existing scratch server (tests)
@@ -60,6 +67,9 @@ unset RESTIC_PASSWORD RESTIC_PASSWORD_FILE RESTIC_PASSWORD_COMMAND
 
 DUMP="$BACKUP_STATE/dump"
 LOCK="$BACKUP_STATE/run.lock"
+LAST_RUN="$BACKUP_STATE/last-run.json"       # the last successful hourly run (status)
+HASH_CACHE="$BACKUP_STATE/hash-cache.json"   # file hashes, reused while unchanged on disk
+INCOMPLETE="$BACKUP_STATE/incomplete-fingerprint"  # a snapshot restic could not fully read
 UNITS=(segqueue-backup.service segqueue-backup.timer segqueue-backup-check.service
        segqueue-backup-check.timer)
 LIB_DEST="${BACKUP_LIB_DEST:-/usr/local/lib/segqueue-backup}"
@@ -73,7 +83,17 @@ say() { printf '[backup] %s\n' "$*"; }
 die() { printf '[backup] ERROR: %s\n' "$*" >&2; exit 1; }
 py() { "$BACKUP_PYTHON" "$BACKUP_LIB/segqueue_backup.py" "$@"; }
 
+# Every restic call goes through here. D61: nothing may ever delete a snapshot, so
+# the commands that can are refused outright.
 restic_() {
+    local a
+    for a in "$@"; do
+        case "$a" in
+            -*) ;;
+            forget|prune) die "refused: restic $a would delete snapshots (D61 keeps every one)" ;;
+            *) break ;;
+        esac
+    done
     local args=(--insecure-no-password
                 --limit-upload "$BACKUP_LIMIT_UPLOAD_KIB" --limit-download "$BACKUP_LIMIT_DOWNLOAD_KIB")
     [ -n "$BACKUP_SFTP_COMMAND" ] && args+=(-o "sftp.command=$BACKUP_SFTP_COMMAND")
@@ -101,10 +121,10 @@ guard() {
     py guard --min-free-mb "$BACKUP_MIN_FREE_MB" $BACKUP_GUARD_PATHS
 }
 
-latest_id() {
+# "<id> <fingerprint>" of the newest snapshot (either may be empty).
+newest() {
     restic_ --no-lock snapshots --tag "$BACKUP_TAG" --latest 1 --json 2>/dev/null \
-        | "$BACKUP_PYTHON" -c 'import json,sys; s=json.load(sys.stdin) or []; print(s[-1]["id"] if s else "")' \
-        2>/dev/null || true
+        | py newest 2>/dev/null || true
 }
 
 # ------------------------------------------------------------------ the hourly run
@@ -114,15 +134,30 @@ cmd_run() {
     need_repo
     guard || exit $?
     say "$(date -Is) dumping the database (read-only) and listing the files to back up"
-    py dump --out "$DUMP" --max-extra-mb "$BACKUP_MAX_EXTRA_MB"
+    py dump --out "$DUMP" --max-extra-mb "$BACKUP_MAX_EXTRA_MB" --hash-cache "$HASH_CACHE"
     local dump_rc=$?
     [ "$dump_rc" = 0 ] || [ "$dump_rc" = 2 ] || die "dump failed (exit $dump_rc); nothing backed up"
+    local fp parent parent_fp
+    fp=$(cat "$DUMP/fingerprint" 2>/dev/null)
+    [ -n "$fp" ] || die "the dump has no fingerprint; nothing backed up"
+    read -r parent parent_fp <<< "$(newest)"
+
+    # D61: no snapshot for an hour in which nothing changed. Not if restic could not
+    # read everything into the newest one, though: then this run tries again.
+    if [ -n "$parent" ] && [ "$fp" = "${parent_fp:-}" ] \
+            && [ "$fp" != "$(cat "$INCOMPLETE" 2>/dev/null)" ]; then
+        say "$(date -Is) unchanged, no snapshot (same content as $parent, fingerprint ${fp:0:12})"
+        cp "$DUMP/manifest.json" "$BACKUP_STATE/last-manifest.json" 2>/dev/null || true
+        rm -rf "$DUMP"
+        py last-run --file "$LAST_RUN" --result unchanged --snapshot "$parent" --exit "$dump_rc"
+        say "$(date -Is) done"
+        exit "$dump_rc"
+    fi
 
     # The previous snapshot as parent, so unchanged files are recognised by their
     # metadata rather than read again (the file list grows every hour, and restic
     # only finds a parent by itself when the list is identical).
-    local parent args=(--tag "$BACKUP_TAG" --files-from-verbatim "$DUMP/files.txt")
-    parent=$(latest_id)
+    local args=(--tag "$BACKUP_TAG" --tag "content-$fp" --files-from-verbatim "$DUMP/files.txt")
     [ -n "$parent" ] && args+=(--parent "$parent")
     say "$(date -Is) backing up to the repository${parent:+ (parent $parent)}"
     restic_ backup "${args[@]}" "$DUMP"
@@ -130,24 +165,24 @@ cmd_run() {
     if [ "$rc" = 3 ]; then
         say "WARNING: restic could not read some files; the snapshot was saved without them"
         dump_rc=2
+        echo "$fp" > "$INCOMPLETE"
     elif [ "$rc" != 0 ]; then
         die "restic backup failed (exit $rc); the local dump is kept at $DUMP"
+    else
+        rm -f "$INCOMPLETE"
     fi
-    say "$(date -Is) forgetting snapshots beyond the retention ($BACKUP_KEEP; pruned daily)"
-    # shellcheck disable=SC2086
-    restic_ forget --tag "$BACKUP_TAG" $BACKUP_KEEP >/dev/null || say "WARNING: forget failed"
     cp "$DUMP/manifest.json" "$BACKUP_STATE/last-manifest.json" 2>/dev/null || true
     rm -rf "$DUMP"
+    read -r parent _ <<< "$(newest)"
+    py last-run --file "$LAST_RUN" --result snapshot --snapshot "$parent" --exit "$dump_rc"
     say "$(date -Is) done"
     exit "$dump_rc"
 }
 
+# Reads only. D61: no forget, no prune; every snapshot is kept.
 cmd_check() {
     take_lock 1800
     need_repo
-    say "$(date -Is) pruning ($BACKUP_KEEP)"
-    # shellcheck disable=SC2086
-    restic_ forget --tag "$BACKUP_TAG" $BACKUP_KEEP --prune || die "prune failed"
     say "$(date -Is) checking the repository, reading a 1% sample of the data"
     restic_ check --read-data-subset=1% || die "restic check found a problem"
     say "$(date -Is) check passed"
@@ -167,7 +202,7 @@ cmd_status() {
     snaps=$(restic_ --no-lock snapshots --tag "$BACKUP_TAG" --json) \
         || die "could not list the snapshots (repository unreachable?)"
     say "snapshots: $(printf '%s' "$snaps" | "$BACKUP_PYTHON" -c 'import json,sys; print(len(json.load(sys.stdin) or []))')"
-    printf '%s' "$snaps" | py age --max-hours "$BACKUP_MAX_AGE_HOURS"
+    printf '%s' "$snaps" | py health --last-run "$LAST_RUN" --max-hours "$BACKUP_MAX_AGE_HOURS"
     rc=$?
     say "newest snapshot's contents: $(restic_ --no-lock stats latest --tag "$BACKUP_TAG" --mode restore-size 2>/dev/null \
         | grep -E 'Total (File Count|Size)' | xargs)"
@@ -188,7 +223,16 @@ PYEOF
         say "last log lines:"
         journalctl -u segqueue-backup.service -n 12 --no-pager 2>/dev/null | sed 's/^/    /' || true
     fi
-    [ "$rc" = 0 ] || die "the newest snapshot is older than $BACKUP_MAX_AGE_HOURS h (or there is none)"
+    [ "$rc" = 0 ] || die "the last successful run is older than $BACKUP_MAX_AGE_HOURS h (or there is none)"
+}
+
+# Read-only: the whole history, so gaps are visible (D61).
+cmd_list() {
+    need_repo
+    local snaps
+    snaps=$(restic_ --no-lock snapshots --tag "$BACKUP_TAG" --json) \
+        || die "could not list the snapshots (repository unreachable?)"
+    printf '%s' "$snaps" | py history --gap-hours 1
 }
 
 # ------------------------------------------------------------------ the restore drill
@@ -440,9 +484,10 @@ case "${1:-}" in
     run) cmd_run ;;
     check) cmd_check ;;
     status) cmd_status ;;
+    list) cmd_list ;;
     restore-test) cmd_restore_test ;;
     install-prepare) cmd_install_prepare ;;
     install-finish) shift; cmd_install_finish "$@" ;;
     off) cmd_off ;;
-    *) sed -n '2,27p' "$0"; exit 1 ;;
+    *) sed -n '2,34p' "$0"; exit 1 ;;
 esac

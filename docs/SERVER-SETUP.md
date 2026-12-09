@@ -422,8 +422,11 @@ to wait. There is no cron job to forget.
 `backup-install` step of the *SegQueue14 on janus* workflow. It backs up the
 database and every submission and revision file, but not the CT volumes, to a
 restic repository over SFTP. The repository is unencrypted, with no password,
-by the lead's decision. Check it with `backup-status`, run the restore drill
-with `backup-restore-test` and turn it off with `backup-off`. Restoring, the
+by the lead's decision. Every snapshot is kept, forever, and an hour in which
+nothing changed adds none (D61). Check it with `backup-status` (fails if the last
+successful run is more than 2 h old), see the whole history and its gaps with
+`backup-list`, run the restore drill with `backup-restore-test` and turn it off
+with `backup-off`. Restoring, the
 secrets it needs and what it never touches are in
 [`server/girder_segqueue14/DEPLOY.md`](../server/girder_segqueue14/DEPLOY.md#d42-on-janus-hourly-backup-to-the-backup-server)
 (D42, issue #283).

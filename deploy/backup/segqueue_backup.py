@@ -4,9 +4,18 @@
 for the parts that need the database or are easier to get right in Python:
 
     guard   --min-free-mb N PATH...          refuse (exit 3) if any PATH's disk is short
-    dump    --out DIR                         database + the list of files to back up
+    dump    --out DIR [--hash-cache F]        database + the list of files to back up,
+                                              and the content fingerprint (D61)
     verify  --dump DIR --restored ROOT        the restore drill's checks
-    age     (restic snapshots --json on stdin) how old the newest snapshot is
+    newest  (restic snapshots --json on stdin) the newest snapshot's id and fingerprint
+    health  --last-run F (snapshots on stdin) fails if the last successful run is too old
+    history (restic snapshots --json on stdin) count, first, last and every gap > 1 h
+
+D61: every snapshot is kept, forever (nothing here or in the shell script forgets or
+prunes), and an hour in which nothing changed adds no snapshot. "Nothing changed" is
+decided by the **fingerprint**: a SHA-256 over the dumped database's bytes and the
+path, size and SHA-256 of every backed-up file -- not ``manifest.json``, whose run
+time changes every hour. The newest snapshot carries its fingerprint as a tag.
 
 What is backed up (the lead's decision on #283): the whole Girder database, plus
 every assetstore file that belongs to a submission or a reviewer's revision,
@@ -23,7 +32,7 @@ each collection in ``_id`` order, so an hour in which a collection did not
 change produces the same bytes and restic stores nothing new for it.
 
 Runs with the live venv's Python (pymongo is a Girder dependency). The pymongo
-imports are inside the functions so ``guard`` and ``age`` -- and the unit tests
+imports are inside the functions so ``guard``, ``health`` and ``history`` -- and the unit tests
 -- need nothing beyond the standard library.
 """
 
@@ -213,8 +222,69 @@ def dump_database(db, target: str) -> Dict[str, int]:
     return counts
 
 
-def dump(uri: str, out: str, max_extra_bytes: Optional[int]) -> int:
-    """Write ``out/`` (database, ``manifest.json``, ``files.txt``) atomically.
+def file_sha256(path: str, cache: Optional[dict] = None) -> str:
+    """SHA-256 of a file's bytes, reusing ``cache`` while its size, mtime and inode hold.
+
+    Submission files are write-once, so after the first run the hourly cost is a
+    ``stat`` per file. A file rewritten in place changes its mtime and is read again.
+    """
+    st = os.stat(path)
+    key = [st.st_size, st.st_mtime_ns, st.st_ino]
+    if cache is not None:
+        hit = cache.get(path)
+        if hit and hit[:3] == key:
+            return hit[3]
+    digest = _sha256(path)
+    if cache is not None:
+        cache[path] = key + [digest]
+    return digest
+
+
+def fingerprint(dump_dir: str, files: List[dict], cache: Optional[dict] = None) -> str:
+    """The content fingerprint of a dump (D61): what decides "unchanged".
+
+    Covers every byte of the dumped database (``<db>/*.bson`` and
+    ``*.metadata.json``, written in ``_id`` order, so the same content gives the
+    same bytes) and the path, size and SHA-256 of every file to be backed up.
+    ``manifest.json`` is left out: its ``created`` time changes every run, and the
+    rest of it is derived from the database and the files, which are covered.
+    """
+    h = hashlib.sha256(b'segqueue-backup fingerprint v1\n')
+    for name in sorted(os.listdir(dump_dir)):
+        sub = os.path.join(dump_dir, name)
+        if not os.path.isdir(sub):
+            continue
+        for leaf in sorted(os.listdir(sub)):
+            h.update(f'db {name}/{leaf} {_sha256(os.path.join(sub, leaf))}\n'.encode())
+    for f in sorted(files, key=lambda f: f['path']):
+        h.update(f"file {f['path']} {f['size']} {file_sha256(f['path'], cache)}\n".encode())
+    return h.hexdigest()
+
+
+def _load_cache(path: Optional[str]) -> Optional[dict]:
+    if not path:
+        return None
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_cache(path: Optional[str], cache: Optional[dict], keep: Iterable[str]) -> None:
+    if not path or cache is None:
+        return
+    keep = set(keep)
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as handle:
+        json.dump({k: v for k, v in cache.items() if k in keep}, handle)
+    os.replace(tmp, path)
+
+
+def dump(uri: str, out: str, max_extra_bytes: Optional[int],
+         hash_cache: Optional[str] = None) -> int:
+    """Write ``out/`` (database, ``manifest.json``, ``files.txt``, ``fingerprint``) atomically.
 
     Database first, files list second -- but both from the same moment, before
     restic reads a byte, so every file the dumped database refers to is already
@@ -242,11 +312,16 @@ def dump(uri: str, out: str, max_extra_bytes: Optional[int]) -> int:
         'excludedCt': chosen['excludedCt'],
         'liveUri': _strip_credentials(uri),
     }
+    cache = _load_cache(hash_cache)
+    manifest['fingerprint'] = fingerprint(tmp, chosen['files'], cache)
+    _save_cache(hash_cache, cache, (f['path'] for f in chosen['files']))
     with open(os.path.join(tmp, 'manifest.json'), 'w') as handle:
         json.dump(manifest, handle, indent=1, sort_keys=True)
     with open(os.path.join(tmp, 'files.txt'), 'w') as handle:
         for f in chosen['files']:
             handle.write(f['path'] + '\n')
+    with open(os.path.join(tmp, 'fingerprint'), 'w') as handle:
+        handle.write(manifest['fingerprint'] + '\n')
     shutil.rmtree(out, ignore_errors=True)
     os.rename(tmp, out)
 
@@ -396,17 +471,97 @@ def verify(dump_dir: str, restored_root: str, scratch_uri: str = '', live_uri: s
     return 0
 
 
-# ------------------------------------------------------------------ snapshot age
+# ------------------------------------------------------------------ snapshots
+
+#: The tag that carries a snapshot's content fingerprint (D61).
+FP_TAG = 'content-'
+
+
+def _snapshots(snapshots_json: str) -> list:
+    snaps = json.loads(snapshots_json or '[]') or []
+    return sorted(snaps, key=lambda s: _parse_time(s['time']))
+
+
+def newest_snapshot(snapshots_json: str) -> Tuple[str, str]:
+    """``(id, fingerprint)`` of the newest snapshot; ``''`` for what there is not."""
+    snaps = _snapshots(snapshots_json)
+    if not snaps:
+        return '', ''
+    last = snaps[-1]
+    fp = next((t[len(FP_TAG):] for t in last.get('tags') or [] if t.startswith(FP_TAG)), '')
+    return last.get('id', ''), fp
+
 
 def snapshot_age_hours(snapshots_json: str, now: Optional[datetime.datetime] = None
                        ) -> Optional[float]:
     """Age in hours of the newest snapshot in ``restic snapshots --json`` output."""
-    snaps = json.loads(snapshots_json or '[]') or []
+    snaps = _snapshots(snapshots_json)
     if not snaps:
         return None
-    newest = max(_parse_time(s['time']) for s in snaps)
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    return (now - newest).total_seconds() / 3600.0
+    return (now - _parse_time(snaps[-1]['time'])).total_seconds() / 3600.0
+
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def write_last_run(path: str, result: str, snapshot: str = '', exit_code: int = 0,
+                   now: Optional[datetime.datetime] = None) -> None:
+    """Record a successful hourly run: a snapshot taken, or none needed (D61)."""
+    record = {'time': (now or _utcnow()).isoformat(), 'result': result,
+              'snapshot': snapshot, 'exit': exit_code}
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as handle:
+        json.dump(record, handle, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def health(snapshots_json: str, last_run_path: str, max_hours: float,
+           now: Optional[datetime.datetime] = None) -> int:
+    """0 if the last successful run is at most ``max_hours`` old, else 1.
+
+    Under D61 a quiet night adds no snapshot, so the newest snapshot's age is only
+    reported; what must be recent is the last run that finished.
+    """
+    now = now or _utcnow()
+    age = snapshot_age_hours(snapshots_json, now=now)
+    if age is None:
+        log('no snapshots yet')
+    else:
+        log(f'newest snapshot is {age:.1f} hours old (for information: an hour with '
+            'no change adds none)')
+    try:
+        with open(last_run_path) as handle:
+            last = json.load(handle)
+        run_time = _parse_time(last['time'])
+    except (OSError, ValueError, KeyError, TypeError):
+        log(f'no record of a successful run ({last_run_path})')
+        return 1
+    run_age = (now - run_time).total_seconds() / 3600.0
+    what = (f"snapshot {last.get('snapshot', '')[:8]}" if last.get('result') == 'snapshot'
+            else 'unchanged, no snapshot needed')
+    log(f'last successful run is {run_age:.1f} hours old ({what}; limit {max_hours:.1f})')
+    return 0 if run_age <= max_hours else 1
+
+
+def history(snapshots_json: str, gap_hours: float = 1.0) -> List[str]:
+    """Lines describing the snapshot history: count, first, last, and every gap."""
+    snaps = _snapshots(snapshots_json)
+    if not snaps:
+        return ['snapshots: 0']
+    times = [_parse_time(s['time']) for s in snaps]
+    fmt = '%Y-%m-%d %H:%M UTC'
+
+    def utc(t):
+        return t.astimezone(datetime.timezone.utc).strftime(fmt)
+    lines = [f'snapshots: {len(snaps)}', f'first: {utc(times[0])}', f'last:  {utc(times[-1])}']
+    gaps = [(a, b) for a, b in zip(times, times[1:])
+            if (b - a).total_seconds() > gap_hours * 3600]
+    lines.append(f'gaps longer than {gap_hours:g} h between consecutive snapshots: {len(gaps)}')
+    for a, b in gaps:
+        lines.append(f'  {utc(a)} -> {utc(b)}  ({(b - a).total_seconds() / 3600:.1f} h)')
+    return lines
 
 
 def _parse_time(text: str) -> datetime.datetime:
@@ -436,6 +591,8 @@ def main(argv=None) -> int:
                                                    'mongodb://127.0.0.1:27017/girder'))
     d.add_argument('--max-extra-mb', type=float, default=50.0,
                    help='largest seed/prelabel/reference file to include; 0 leaves them out')
+    d.add_argument('--hash-cache', default='',
+                   help='JSON file of file hashes, reused while size/mtime/inode hold')
 
     v = sub.add_parser('verify', help='check a restored snapshot')
     v.add_argument('--dump', required=True)
@@ -443,8 +600,18 @@ def main(argv=None) -> int:
     v.add_argument('--scratch-mongo', default='')
     v.add_argument('--live-uri', default=os.environ.get('GIRDER_MONGO_URI', ''))
 
-    a = sub.add_parser('age', help='hours since the newest snapshot (restic JSON on stdin)')
-    a.add_argument('--max-hours', type=float, default=2.0)
+    sub.add_parser('newest', help="newest snapshot's id and fingerprint (restic JSON on stdin)")
+    lr = sub.add_parser('last-run', help='record a successful hourly run')
+    lr.add_argument('--file', required=True)
+    lr.add_argument('--result', choices=('snapshot', 'unchanged'), required=True)
+    lr.add_argument('--snapshot', default='')
+    lr.add_argument('--exit', type=int, default=0)
+    h = sub.add_parser('health', help='fails if the last successful run is too old '
+                                      '(restic JSON on stdin)')
+    h.add_argument('--last-run', required=True)
+    h.add_argument('--max-hours', type=float, default=2.0)
+    hi = sub.add_parser('history', help='count, first, last, gaps (restic JSON on stdin)')
+    hi.add_argument('--gap-hours', type=float, default=1.0)
 
     args = p.parse_args(argv)
     if args.cmd == 'guard':
@@ -455,16 +622,21 @@ def main(argv=None) -> int:
         return EXIT_GUARD if short else 0
     if args.cmd == 'dump':
         cap = None if args.max_extra_mb < 0 else int(args.max_extra_mb * 1024 * 1024)
-        return dump(args.uri, args.out, cap)
+        return dump(args.uri, args.out, cap, args.hash_cache or None)
     if args.cmd == 'verify':
         return verify(args.dump, args.restored, args.scratch_mongo, args.live_uri)
-    if args.cmd == 'age':
-        hours = snapshot_age_hours(sys.stdin.read())
-        if hours is None:
-            log('no snapshots yet')
-            return 1
-        log(f'newest snapshot is {hours:.1f} hours old (limit {args.max_hours:.1f})')
-        return 0 if hours <= args.max_hours else 1
+    if args.cmd == 'newest':
+        print(' '.join(newest_snapshot(sys.stdin.read())).strip())
+        return 0
+    if args.cmd == 'last-run':
+        write_last_run(args.file, args.result, args.snapshot, args.exit)
+        return 0
+    if args.cmd == 'health':
+        return health(sys.stdin.read(), args.last_run, args.max_hours)
+    if args.cmd == 'history':
+        for line in history(sys.stdin.read(), args.gap_hours):
+            log(line)
+        return 0
     return 2
 
 

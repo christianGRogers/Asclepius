@@ -83,7 +83,10 @@ changed (or only a class hidden) leaves the file untouched; a stroke written in
 place, its undo, a colour change, a rename and a deleted draft are each saved; a
 case with every class empty saves and reopens with all 21. ``run_background``: the
 heartbeat and the timed notes refresh against a 2-s server hold the UI thread for
-under 0.2 s and still answer.
+under 0.2 s and still answer. #417 (0.25.13, ``run_inverse_cut_box``): Inverse cut's
+box path and its full-CT path give the same voxels on real segments, in an oblique
+slice view and the 3D view: partial and irregular outlines, an empty class from the
+seed, the fail-safe, a class in a shared layer.
 
 With ``SEGQUEUE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
 from that installed folder instead of the checkout.
@@ -528,7 +531,87 @@ def run():
     counts, _source, _segmentation = mine.exportSubmission(os.path.join(tmp, "again.seg.nrrd"))
     check("  and kept as it is, it saves back the same classes (D38)",
           counts == asSubmitted, counts)
+
+    # #424: the read with RCA left an untouched copy of the seed, submitted, then
+    # opened through openCase as My submissions -> Revise opens it.
+    rcaId = mine.segmentIdFor("RCA")
+    slicer.util.updateSegmentBinaryLabelmapFromArray(seed, mine.segmentationNode, rcaId, ct3)
+    withCopy = os.path.join(tmp, "withcopy.seg.nrrd")
+    copyCounts, _source, _segmentation = mine.exportSubmission(withCopy)
     slicer.mrmlScene.RemoveNode(mine.segmentationNode)
+    _revisedReadIsShown(slicer, module, labels, tmp, logic.project, ct3, seed,
+                        withCopy, copyCounts)
+
+
+def _revisedReadIsShown(slicer, module, labels, tmp, project, ct, seed, read,
+                        submitted):
+    """#424: openCase on a seeded case, as Revise and as a fresh case open it."""
+    import shutil
+
+    from segqueue.checksum import sha256_file
+
+    ctPath = os.path.join(tmp, "ct424.nrrd")
+    slicer.util.saveNode(ct, ctPath)
+    seedNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLabelMapVolumeNode", "seed424")
+    slicer.util.updateVolumeFromArray(seedNode, seed)
+    seedNode.CopyOrientation(ct)
+    seedPath = os.path.join(tmp, "seed424.nii.gz")
+    slicer.util.saveNode(seedNode, seedPath)
+    slicer.mrmlScene.RemoveNode(seedNode)
+
+    class _CaseClient:
+        """The server's volume, seed and own read, from local files."""
+
+        def __init__(self):
+            self.asked = []
+
+        def downloadCase(self, caseId, destPath, progress=None):
+            shutil.copy(ctPath, destPath)
+            return os.path.getsize(destPath)
+
+        def downloadAsset(self, caseId, kind, stem, progress=None):
+            self.asked.append(kind)
+            source = {"own": (read, ".seg.nrrd"), "seed": (seedPath, ".nii.gz")}.get(kind)
+            if source is None:
+                return None
+            shutil.copy(source[0], stem + source[1])
+            return stem + source[1]
+
+    def opened(name, startFromOwn):
+        logic = module.SegQueue14Logic(cacheRoot=os.path.join(tmp, "cache-" + name))
+        logic.project = project
+        logic.client = _CaseClient()
+        logic.openCase(_Assignment(
+            assignment_id=name, case_id="c-" + name, case_name=name, attempt=2,
+            state="assigned", checksum=sha256_file(ctPath),
+            size_bytes=os.path.getsize(ctPath), volume_name="ct.nrrd", has_seed=True,
+            has_prelabel=False, has_region=False, start_from_own=startFromOwn,
+            extended_mode=False, deadline=None, reviewer_comment=""))
+        display = logic.segmentationNode.GetDisplayNode()
+        shown = {n: bool(display.GetSegmentVisibility(logic.segmentIdFor(n)))
+                 for n in TUBES}
+        return logic, shown
+
+    revised, shown = opened("revise424", True)
+    got = _counts(slicer, labels, revised.segmentationNode, revised.volumeNode,
+                  revised.segmentIdFor)
+    check("a revised seeded read opens intact through openCase (#424)",
+          revised.client.asked[:1] == ["own"] and revised.resumedDraft
+          and got == submitted, (revised.client.asked, got, submitted))
+    check("  with every class holding work shown, an untouched seed copy hidden (#424)",
+          shown == {"LM": True, "LAD": True, "LCx": True, "RCA": False}, shown)
+    check("  and the seed still shown as the guide",
+          bool(revised.seedSegmentId) and bool(
+              revised.segmentationNode.GetDisplayNode().GetSegmentVisibility(
+                  revised.seedSegmentId)), revised.seedSegmentId)
+    revised.closeCase(purge=True)
+
+    fresh, shown = opened("fresh424", False)
+    check("a fresh seeded case still opens with every class hidden (D26)",
+          "own" not in fresh.client.asked and not fresh.resumedDraft
+          and fresh.seedPrefilled == len(TUBES) and not any(shown.values()),
+          (fresh.client.asked, fresh.seedPrefilled, shown))
+    fresh.closeCase(purge=True)
 
 
 def _countsOf(slicer, node, volume, names, segmentIdIn):
@@ -3510,11 +3593,177 @@ def run_background():
         server.shutdown()
 
 
+def run_inverse_cut_box():
+    """#417 (0.25.13): Inverse cut on the class's own box gives the same voxels as on
+    the whole CT. The effect's two paths, ``cutInBox`` and ``cutOnCtGrid`` (the
+    0.25.0-0.25.12 one), on the same real segments, views and outlines: a partial
+    outline and an irregular one in an oblique slice view and in the 3D view, an
+    empty class filled from the seed, the fail-safe (an outline beside the class),
+    and a class in a labelmap layer shared with another (as after a draft save).
+    ``cutInBox`` must take its box path (not fall back) for each of them."""
+    import importlib.util
+
+    import numpy as np
+    import qt
+    import vtk
+    from vtk.util import numpy_support
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+
+    say("--- #417: Inverse cut on the class's box = on the whole CT")
+    path = os.path.join(os.path.dirname(module.__file__), "SegQueue14Lib",
+                        "SegmentEditorInverseCutEffect.py")
+    spec = importlib.util.spec_from_file_location("inverse_cut_effect_417", path)
+    effect = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(effect)
+
+    layoutManager, viewport = _ensureLayout(slicer, qt)
+    scene = slicer.mrmlScene
+    volume = scene.AddNewNodeByClass("vtkMRMLScalarVolumeNode", "box CT")
+    slicer.util.updateVolumeFromArray(volume, np.zeros(_IC_SHAPE, np.int16))
+    volume.SetSpacing(*_IC_SPACING)
+    volume.SetOrigin(*_IC_ORIGIN)
+    turn = np.radians(20)
+    direction = vtk.vtkMatrix4x4()
+    for r, row in enumerate([[np.cos(turn), -np.sin(turn), 0],
+                             [np.sin(turn), np.cos(turn), 0], [0, 0, 1]]):
+        for c, value in enumerate(row):
+            direction.SetElement(r, c, value)
+    volume.SetIJKToRASDirectionMatrix(direction)
+    node = scene.AddNewNodeByClass("vtkMRMLSegmentationNode", "box cut")
+    node.CreateDefaultDisplayNodes()
+    node.SetReferenceImageGeometryParameterFromVolumeNode(volume)
+    segmentation = node.GetSegmentation()
+    rng = np.random.RandomState(417)
+    tree = np.zeros(_IC_SHAPE, np.uint8)
+    tree[5:35, 10:40, 10:50] = 1
+    tree &= (rng.rand(*_IC_SHAPE) < 0.7).astype(np.uint8)
+    lad = segmentation.AddEmptySegment("LAD", "LAD")
+    slicer.util.updateSegmentBinaryLabelmapFromArray(tree, node, lad, volume)
+    seedId = segmentation.AddEmptySegment("seed", SEED_NAME)
+    slicer.util.updateSegmentBinaryLabelmapFromArray(tree, node, seedId, volume)
+    empty = segmentation.AddEmptySegment("D1", "D1")
+    # A class in a layer it shares with another, as a draft save can leave it.
+    lm = segmentation.AddEmptySegment("LM", "LM")
+    side = np.zeros(_IC_SHAPE, np.uint8)
+    side[8:30, 42:48, 12:40] = 1
+    slicer.util.updateSegmentBinaryLabelmapFromArray(side, node, lm, volume)
+    rca = segmentation.AddEmptySegment("RCA", "RCA")
+    other = np.zeros(_IC_SHAPE, np.uint8)
+    other[8:30, 2:8, 12:40] = 1
+    slicer.util.updateSegmentBinaryLabelmapFromArray(other, node, rca, volume)
+    segmentation.CollapseBinaryLabelmaps(False)
+    check("(the LM shares its labelmap layer with the RCA)",
+          segmentation.GetLayerIndex(lm) == segmentation.GetLayerIndex(rca))
+
+    ct = slicer.util.arrayFromVolume(volume).shape
+
+    def onCt(labelmap):
+        """A result labelmap as a full ``[k, j, i]`` CT array."""
+        full = np.zeros(ct, np.uint8)
+        if labelmap is None:
+            return full
+        i0, i1, j0, j1, k0, k1 = labelmap.GetExtent()
+        box = numpy_support.vtk_to_numpy(labelmap.GetPointData().GetScalars()).reshape(
+            k1 - k0 + 1, j1 - j0 + 1, i1 - i0 + 1)
+        full[k0:k1 + 1, j0:j1 + 1, i0:i1 + 1] = box
+        return full
+
+    ijkToRas = vtk.vtkMatrix4x4()
+    volume.GetIJKToRASMatrix(ijkToRas)
+    rasOf = _matrixOf(np, ijkToRas)
+    slicer.util.setSliceViewerLayers(background=volume, fit=True)
+
+    def views():
+        layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUpRedSliceView)
+        slicer.app.processEvents()
+        red = layoutManager.sliceWidget("Red")
+        red.sliceLogic().FitSliceToAll()
+        red.mrmlSliceNode().JumpSliceByCentering(*(rasOf @ [25, 25, 20, 1])[:3])
+        slicer.app.processEvents()
+        yield "slice view", red, effect._ijkToDisplay(red, volume)
+        layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUp3DView)
+        slicer.app.processEvents()
+        threeD = layoutManager.threeDWidget(0)
+        view = threeD.threeDView()
+        view.resetFocalPoint()
+        camera = view.renderWindow().GetRenderers().GetFirstRenderer().GetActiveCamera()
+        camera.Azimuth(35)
+        camera.Elevation(20)
+        camera.OrthogonalizeViewUp()
+        view.forceRender()
+        slicer.app.processEvents()
+        yield "3D view", threeD, effect._ijkToDisplay(threeD, volume)
+
+    def outline(matrix, corners, k=20):
+        from SegQueue14Lib import inversecut
+
+        return inversecut.project(np.array([[i, j, k] for i, j in corners]), matrix)
+
+    before = {s: slicer.util.arrayFromSegmentBinaryLabelmap(node, s, volume).copy()
+              for s in (lad, seedId, empty, lm, rca)}
+    for viewName, _widget, matrix in views():
+        cases = [
+            ("a partial outline", lad, [(19.5, 19.5), (30.5, 19.5), (30.5, 30.5), (19.5, 30.5)]),
+            ("an irregular outline", lad, [(12, 14), (40, 11), (33, 25), (45, 37), (20, 33),
+                                           (25, 22)]),
+            ("an empty class from the seed", empty, [(15, 15), (35, 15), (35, 28), (15, 28)]),
+            ("the fail-safe", lad, [(52.5, 41.5), (58.5, 41.5), (58.5, 48.5), (52.5, 48.5)]),
+            ("a class in a shared layer", lm, [(14, 40), (30, 40), (30, 49), (14, 49)]),
+        ]
+        for label, segmentId, corners in cases:
+            polygon = outline(matrix, corners)
+            boxed = effect.cutInBox(node, segmentId, seedId, volume, matrix, polygon)
+            full = effect.cutOnCtGrid(node, segmentId, seedId, volume, matrix, polygon)
+            took = boxed is not None
+            same = took and boxed[1:] == full[1:] and np.array_equal(
+                onCt(boxed[0]), onCt(full[0]))
+            kept = full[2] if isinstance(full[2], int) else 0
+            want = {"the fail-safe": full[1] == "outside"}.get(label, kept > 0)
+            check("{}, {}: the box gives the same voxels as the whole CT".format(
+                viewName, label), same and want, (took, boxed and boxed[1:], full[1:]))
+    after = {s: slicer.util.arrayFromSegmentBinaryLabelmap(node, s, volume)
+             for s in before}
+    check("  and computing them changed no segment",
+          all(np.array_equal(before[s], after[s]) for s in before))
+
+    # A segmentation under a parent transform: the box path, or its fallback to
+    # the whole CT, still gives the full-CT path's voxels.
+    moved = scene.AddNewNodeByClass("vtkMRMLLinearTransformNode", "box shift")
+    shift = vtk.vtkMatrix4x4()
+    shift.SetElement(0, 3, 3.5)
+    moved.SetMatrixTransformToParent(shift)
+    node.SetAndObserveTransformNodeID(moved.GetID())
+    slicer.app.processEvents()
+    for viewName, _widget, matrix in views():
+        polygon = outline(matrix, [(19.5, 19.5), (30.5, 19.5), (30.5, 30.5), (19.5, 30.5)])
+        boxed = effect.cutInBox(node, lad, seedId, volume, matrix, polygon)
+        full = effect.cutOnCtGrid(node, lad, seedId, volume, matrix, polygon)
+        same = boxed is None or (boxed[1:] == full[1:] and np.array_equal(
+            onCt(boxed[0]), onCt(full[0])))
+        check("{}, under a parent transform: the same voxels, or the whole-CT "
+              "fallback".format(viewName), same,
+              ("fallback" if boxed is None else boxed[1:], full[1:]))
+    node.SetAndObserveTransformNodeID(None)
+    scene.RemoveNode(moved)
+
+    scene.RemoveNode(node)
+    scene.RemoveNode(volume)
+    if viewport is not None:
+        layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUpRedSliceView)
+        viewport.hide()
+
+
 #: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).
 _ONLY = [name for name in os.environ.get("SEGQUEUE_SELFTEST_ONLY", "").split(",") if name]
 for part in (run, run_extended, run_d47, run_d51, run_compare, run_my_submissions,
              run_defect_cases, run_overlap, run_d53, run_copy_parent, run_autosave,
-             run_background):
+             run_background, run_inverse_cut_box):
     if _ONLY and part.__name__ not in _ONLY:
         continue
     try:

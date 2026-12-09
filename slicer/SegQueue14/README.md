@@ -185,6 +185,14 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### A revised read opens with your classes shown (0.25.14, #424)
+
+My submissions -> **Revise** on a seeded case used to open the read with every class
+hidden, as a fresh seeded case starts (D26), so the read looked empty. The voxels
+were always there. It now opens with every class that holds work shown. Empty
+classes and untouched copies of the seed stay hidden. A fresh seeded case and a
+resumed draft open as before. Protocol stays 21, no server change.
+
 ### Inverse cut is faster (0.25.13, #417)
 
 Performance only: the same outline cuts the same voxels, in one undo step, with

@@ -185,6 +185,18 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### A click on a branch selects that branch (0.25.15, #426)
+
+Clicking a branch in the segment list could select, show and seed the branch next
+to it instead, and the list jumped. Cause: the *Copy from <parent>* row above the
+Segment Editor appeared when a branch was selected and disappeared when a vessel
+was, which moved the list about one row while the mouse button was still down. The
+slightest movement before letting go then picked the row that had slid under the
+cursor. The row now keeps its space when hidden, so the list never moves on a
+click. Seeding and Copy from <parent> also restore the segment order if a write
+ever changes it (none does in Slicer 5.8.1 or 5.12.4). Seeding rules (D51/D52) and
+classes are unchanged. Protocol stays 21, no server change.
+
 ### A revised read opens with your classes shown (0.25.14, #424)
 
 My submissions -> **Revise** on a seeded case used to open the read with every class

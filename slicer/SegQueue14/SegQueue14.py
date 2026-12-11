@@ -159,7 +159,7 @@ from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.25.14"
+__version__ = "0.25.15"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -958,7 +958,8 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         source = _segmentLabelmap(node, sourceSegmentId)
         if source is None:
             return False
-        module.SetBinaryLabelmapToSegment(source, node, segmentId, module.MODE_REPLACE)
+        with _segmentOrderKept(node):
+            module.SetBinaryLabelmapToSegment(source, node, segmentId, module.MODE_REPLACE)
         name = node.GetSegmentation().GetSegment(segmentId).GetName()
         return _segmentHasContent(node, name)
 
@@ -1153,7 +1154,7 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         source = _segmentLabelmap(node, sourceId)
         if source is None:
             return False
-        with surfaces.keeping_closed_surface(node):
+        with surfaces.keeping_closed_surface(node), _segmentOrderKept(node):
             module.SetBinaryLabelmapToSegment(source, node, targetId, merge)
         # Straight into the 3D view (#411): surfaces built if there were none,
         # visible, and the parent's 3D opacity (a class added after the case
@@ -2366,6 +2367,53 @@ def _labelValueOf(segment, segmentId):
     return None
 
 
+def _keepSpaceWhenHidden(widget):
+    """Make ``widget`` keep its place in its layout while hidden (#426), so showing
+    or hiding it never moves the widgets after it. Returns whether it was set."""
+    try:
+        policy = widget.sizePolicy
+        policy = policy() if callable(policy) else policy
+        policy.setRetainSizeWhenHidden(True)
+        widget.setSizePolicy(policy)
+    except Exception:  # pragma: no cover - a Qt without the flag
+        return False
+    return True
+
+
+class _segmentOrderKept:
+    """Keep the order of the segments in a segmentation across a write (#426).
+
+    The segment list's rows follow that order, and a row that moved during a
+    click would leave the selection on the wrong class. Slicer 5.8.1 and 5.12.4
+    move none in the writes the module makes (``copySegmentInto``,
+    ``copyParentInto``); this puts back any order a write does change, by id."""
+
+    def __init__(self, segmentationNode):
+        self.node = segmentationNode
+
+    def _ids(self):
+        segmentation = self.node.GetSegmentation()
+        return [segmentation.GetNthSegmentID(i)
+                for i in range(segmentation.GetNumberOfSegments())]
+
+    def __enter__(self):
+        self.before = self._ids() if self.node is not None else []
+        return self
+
+    def __exit__(self, *exc):
+        if self.node is None:
+            return False
+        try:
+            if self._ids() != self.before:
+                segmentation = self.node.GetSegmentation()
+                kept = [s for s in self.before if segmentation.GetSegment(s) is not None]
+                for position, segmentId in enumerate(kept):
+                    segmentation.SetSegmentIndex(segmentId, position)
+        except Exception:  # pragma: no cover - a Slicer without SetSegmentIndex
+            pass
+        return False
+
+
 class _renderingPaused:
     """Pause Slicer's view rendering for a block (#417): ``slicer.app.pauseRender``,
     and ``resumeRender`` after, whatever the block raises. Nothing when the
@@ -3555,7 +3603,14 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         """*Copy from <parent>* (#406): shown while a branch class is selected for
         editing, in the annotator's panel and the reviewer's alike (both edit
         through this one editor). For SN, PDA and PLB a picker offers RCA or LCx,
-        RCA first (D47 Q1). Hidden for the four vessels and the materials."""
+        RCA first (D47 Q1). Hidden for the four vessels and the materials.
+
+        Its space is kept while it is hidden (#426). It sits above the Segment
+        Editor, and it is shown or hidden by a click in the editor's segment list.
+        When it took its space only while shown, the list moved by its height
+        under a mouse button still held, and the smallest movement before the
+        release selected (and seeded, D52) the branch that had slid under the
+        cursor instead of the one clicked."""
         self._copyParentFor = None
         self.copyParentRow = qt.QWidget()
         row = qt.QHBoxLayout(self.copyParentRow)
@@ -3569,6 +3624,8 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         row.addWidget(self.copyParentButton)
         row.addWidget(self.copyParentCombo)
         row.addStretch(1)
+        _keepSpaceWhenHidden(self.copyParentRow)
+        _keepSpaceWhenHidden(self.copyParentCombo)
         self.copyParentRow.setVisible(False)
         layout.addWidget(self.copyParentRow)
 

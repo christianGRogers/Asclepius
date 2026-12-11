@@ -3969,11 +3969,15 @@ def run_first_select():
         check("a write that moves a segment has the order put back, rows included",
               order() == opened and rows() == openedRows, order())
     finally:
+        # Stop the panel's autosave, heartbeat, clock and notes timers, as the
+        # other parts do: left running, Slicer crashes on exit after the report
+        # is written, and CI reads that as a failure.
         if widget is not None:
-            try:
-                widget.parent.hide()
-            except Exception:
-                pass
+            for close in (widget.cleanup, widget.parent.hide):
+                try:
+                    close()
+                except Exception:
+                    pass
         if viewport is not None:
             viewport.hide()
 

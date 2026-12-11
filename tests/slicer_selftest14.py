@@ -88,6 +88,13 @@ box path and its full-CT path give the same voxels on real segments, in an obliq
 slice view and the 3D view: partial and irregular outlines, an empty class from the
 seed, the fail-safe, a class in a shared layer.
 
+#426 (0.25.15, ``run_first_select``): in the real panel, at real geometry, a hand's
+click (press, a 1-px move, release) on each branch in turn, with vessels between,
+selects, shows and seeds exactly the class clicked; the segment list never moves
+and the segment order never changes (the *Copy from <parent>* row above the editor
+keeps its space hidden); Copy from <parent> keeps the selection and the order; and
+the order guard both writes use puts back an order a write changed.
+
 With ``SEGQUEUE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
 from that installed folder instead of the checkout.
 
@@ -3759,11 +3766,234 @@ def run_inverse_cut_box():
         viewport.hide()
 
 
+# ------------------------------------------------------------------ #426 clicks
+
+
+def _pressMoveRelease(qt, view, globalPos, jitter=1):
+    """A click as a hand makes it, on a table view at a screen position: press,
+    let the panel lay itself out with the button down, move ``jitter`` px, release.
+    Each event is placed by the screen position, so it lands on whatever row is
+    under the cursor *now*. Returns the view's screen y before and after the press."""
+    def send(kind, position, held):
+        local = view.viewport().mapFromGlobal(position)
+        button = qt.Qt.NoButton if kind == qt.QEvent.MouseMove else qt.Qt.LeftButton
+        event = qt.QMouseEvent(kind, qt.QPointF(local), qt.QPointF(position), button,
+                               qt.Qt.LeftButton if held else qt.Qt.NoButton,
+                               qt.Qt.NoModifier)
+        qt.QApplication.sendEvent(view.viewport(), event)
+
+    import slicer
+
+    top = view.viewport().mapToGlobal(qt.QPoint(0, 0)).y()
+    send(qt.QEvent.MouseButtonPress, globalPos, True)
+    slicer.app.processEvents()
+    moved = view.viewport().mapToGlobal(qt.QPoint(0, 0)).y()
+    later = qt.QPoint(globalPos.x() + jitter, globalPos.y())
+    send(qt.QEvent.MouseMove, later, True)
+    slicer.app.processEvents()
+    send(qt.QEvent.MouseButtonRelease, later, False)
+    slicer.app.processEvents()
+    return top, moved
+
+
+def run_first_select():
+    """#426 (0.25.15): a click on a branch selects, shows and seeds exactly that one.
+
+    Through the real panel and its segment list, at real geometry, with a hand's
+    click (press, a 1-px move, release): each branch clicked for the first time,
+    in turn, with a vessel clicked between groups. Before 0.25.15 the *Copy from
+    <parent>* row above the editor appeared when a branch was selected (and went
+    when a vessel was), the list moved 28 px under the held button, and the
+    movement selected -- and seeded -- the branch that had slid under the cursor.
+    Checks after every click: the list did not move, the class clicked is the one
+    selected, it alone was newly shown and (a branch) filled from the seed, and
+    the segment order is the one the case opened with. Then *Copy from <parent>*:
+    the same order and selection after the press. And the order guard both writes
+    use puts back an order a write changes."""
+    import numpy as np
+    import qt
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+
+    from segqueue.protocol import ProjectConfig
+    from segqueue14 import labels
+
+    say("--- #426: a click on a branch selects that branch")
+    segIn = module._segmentIdIn
+    seed = np.zeros(SHAPE, np.uint8)
+    for lo, hi in TUBES.values():
+        seed[5:35, lo:hi, lo:hi] = 1
+    nSeed = int(seed.sum())
+    layoutManager, viewport = _ensureLayout(slicer, qt)
+    tmp = tempfile.mkdtemp()
+    widget = None
+    try:
+        widget = module.SegQueue14Widget()
+        widget.setup()
+        widget.parent.resize(420, 1100)
+        widget.parent.show()
+        logic = widget.logic
+        logic.project = ProjectConfig(name="selftest", instructions=labels.INSTRUCTIONS,
+                                      segments=labels.segment_specs())
+        logic.extendedClasses = True
+
+        def openCase(assignment, progress=None):
+            fresh, volume = _seededCase(slicer, np, module, labels, tmp, "click", seed, True)
+            for name in ("volumeNode", "segmentationNode", "seedSegmentId",
+                         "seedFirstSelected", "lastAddedExtended", "_sessionStart",
+                         "cache"):
+                setattr(logic, name, getattr(fresh, name))
+            logic.assignment = assignment
+            slicer.util.setSliceViewerLayers(background=volume, fit=True)
+            logic.setClassesVisible(False)
+
+        logic.openCase = openCase
+        logic.client = _RecordingClient()
+        logic.client.loggedIn = True
+        widget._openAssignment(_Assignment(
+            assignment_id="click", case_name="click", attempt=1, has_seed=True,
+            has_prelabel=False, reviewer_comment="", deadline=None))
+        slicer.app.processEvents()
+        editorNode = widget.editorNode
+        node, volume = logic.segmentationNode, logic.volumeNode
+        segmentation, display = node.GetSegmentation(), node.GetDisplayNode()
+        tables = slicer.util.findChildren(widget.editorWidget,
+                                          className="qMRMLSegmentsTableView")
+        table = max(tables, key=lambda t: t.tableWidget().model().rowCount())
+        view = table.tableWidget()
+        model = view.model()
+        nameColumn = next(c for c in range(model.columnCount())
+                          if model.data(model.index(0, c)) == "LM")
+
+        def order():
+            return [segmentation.GetNthSegment(i).GetName()
+                    for i in range(segmentation.GetNumberOfSegments())]
+
+        def rows():
+            return [model.data(model.index(r, nameColumn)) for r in range(model.rowCount())]
+
+        def selected():
+            segment = segmentation.GetSegment(editorNode.GetSelectedSegmentID() or "")
+            return segment.GetName() if segment is not None else None
+
+        def shown():
+            return {n for n in labels.ALL_NAMES
+                    if display.GetSegmentVisibility(segIn(node, n))}
+
+        def voxels(name):
+            return int((slicer.util.arrayFromSegmentBinaryLabelmap(
+                node, segIn(node, name), volume) > 0).sum())
+
+        scrollBar = view.verticalScrollBar()
+
+        def click(name):
+            """Returns how far the list moved on screen and how far it scrolled."""
+            row = rows().index(name)
+            index = model.index(row, nameColumn)
+            # Centred, as a row is clicked in the list, not at its edge: a held
+            # button moved within Qt's auto-scroll margin there scrolls any list.
+            view.scrollTo(index, qt.QAbstractItemView.PositionAtCenter)
+            slicer.app.processEvents()
+            scrolled = scrollBar.value
+            at = view.viewport().mapToGlobal(view.visualRect(index).center())
+            top, moved = _pressMoveRelease(qt, view, at)
+            return moved - top, scrollBar.value - scrolled
+
+        opened, openedRows = order(), rows()
+        check("the case opens with the list in the classes' order",
+              openedRows == opened and opened[:21] == labels.DISPLAY_ORDER, openedRows)
+        editorNode.SetSelectedSegmentID(segIn(node, "LM"))
+        slicer.app.processEvents()
+
+        # Every branch in turn, first time each, a vessel between the groups (the
+        # moves that showed or hid the Copy row and shifted the list).
+        sequence = ["LAD", "D1", "D2", "D3", "S1", "S2", "S3", "LCx", "OM1", "OM2",
+                    "Ramus", "RCA", "SN", "Conus", "RMA", "PDA", "PLB", "LM", "OM1",
+                    "LAD"]
+        branches = [n for n in labels.EXTRA_NAMES if n not in labels.MATERIALS]
+        record = []
+        for name in sequence:
+            before = shown()
+            filledBefore = {n for n in branches if voxels(n)}
+            moved, scrolled = click(name)
+            got = selected()
+            newlyShown = shown() - before
+            newlyFilled = {n for n in branches if voxels(n)} - filledBefore
+            wantFilled = ({name} if name in branches and name not in filledBefore
+                          else set())
+            ok = (moved == 0 and scrolled == 0 and got == name and newlyShown <= {name}
+                  and name in shown() and newlyFilled == wantFilled
+                  and order() == opened and rows() == openedRows)
+            record.append((name, ok, moved, scrolled, got, sorted(newlyShown),
+                           sorted(newlyFilled)))
+        bad = [r for r in record if not r[1]]
+        check("#426: each click selects the class clicked, the list neither moves nor "
+              "scrolls, and only that class is newly shown and seeded", not bad,
+              [(n, "moved %+d px" % d, "scrolled %+d" % sc, "selected " + str(g),
+                "shown", s, "seeded", f) for n, _, d, sc, g, s, f in bad])
+        check("  every branch clicked holds the seed, once each, and the materials none",
+              all(voxels(n) == nSeed for n in branches if n in sequence)
+              and all(voxels(n) == 0 for n in branches if n not in sequence)
+              and all(voxels(n) == 0 for n in labels.MATERIALS),
+              {n: voxels(n) for n in labels.EXTRA_NAMES})
+        check("  and the segment order and the list's rows never changed",
+              order() == opened and rows() == openedRows, (order(), rows()))
+
+        # The Copy row keeps its space hidden or shown: the list does not move.
+        def listTop():
+            slicer.app.processEvents()
+            return view.viewport().mapToGlobal(qt.QPoint(0, 0)).y()
+
+        editorNode.SetSelectedSegmentID(segIn(node, "LAD"))
+        vessel = listTop()
+        editorNode.SetSelectedSegmentID(segIn(node, "PDA"))
+        branch = listTop()
+        check("selecting a branch (the Copy row and its picker shown) or a vessel "
+              "(hidden) leaves the segment list where it is", vessel == branch
+              and widget.copyParentRow.isVisible() and widget.copyParentCombo.isVisible(),
+              (vessel, branch))
+
+        # Copy from <parent>: the order and the selection stay.
+        editorNode.SetSelectedSegmentID(segIn(node, "D1"))
+        slicer.app.processEvents()
+        top = listTop()
+        widget.copyParentButton.click()
+        slicer.app.processEvents()
+        check("Copy from LAD keeps the selection, the order and the list in place",
+              selected() == "D1" and order() == opened and rows() == openedRows
+              and listTop() == top and voxels("D1") == voxels("LAD"),
+              (selected(), order() == opened, listTop() - top))
+
+        # The order guard: a write that moves a segment has the order put back.
+        with module._segmentOrderKept(node):
+            segmentation.SetSegmentIndex(segIn(node, "OM2"), 0)
+        slicer.app.processEvents()
+        check("a write that moves a segment has the order put back, rows included",
+              order() == opened and rows() == openedRows, order())
+    finally:
+        # Stop the panel's autosave, heartbeat, clock and notes timers, as the
+        # other parts do: left running, Slicer crashes on exit after the report
+        # is written, and CI reads that as a failure.
+        if widget is not None:
+            for close in (widget.cleanup, widget.parent.hide):
+                try:
+                    close()
+                except Exception:
+                    pass
+        if viewport is not None:
+            viewport.hide()
+
+
 #: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).
 _ONLY = [name for name in os.environ.get("SEGQUEUE_SELFTEST_ONLY", "").split(",") if name]
 for part in (run, run_extended, run_d47, run_d51, run_compare, run_my_submissions,
              run_defect_cases, run_overlap, run_d53, run_copy_parent, run_autosave,
-             run_background, run_inverse_cut_box):
+             run_background, run_inverse_cut_box, run_first_select):
     if _ONLY and part.__name__ not in _ONLY:
         continue
     try:

@@ -2397,11 +2397,14 @@ class _segmentOrderKept:
                 for i in range(segmentation.GetNumberOfSegments())]
 
     def __enter__(self):
-        self.before = self._ids() if self.node is not None else []
+        try:
+            self.before = self._ids() if self.node is not None else None
+        except Exception:  # pragma: no cover - never in the way of the write
+            self.before = None
         return self
 
     def __exit__(self, *exc):
-        if self.node is None:
+        if self.before is None:
             return False
         try:
             if self._ids() != self.before:

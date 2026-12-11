@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_14_and_protocol_21():
-    assert re.search(r'^__version__ = "0\.25\.14"$', _source(), re.M)
+def test_the_module_is_0_25_15_and_protocol_21():
+    assert re.search(r'^__version__ = "0\.25\.15"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -1896,8 +1896,10 @@ def _d51_logic(np, assignment=True, extended=True, seed=True, shape=(4, 6, 6)):
     cls = next(c for c in _classes() if c.name == "SegQueue14Logic")
     body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in _D51_METHODS]
     assert {n.name for n in body} == set(_D51_METHODS)
-    helpers = [n for n in _tree().body if isinstance(n, ast.FunctionDef)
-               and n.name in ("_segmentIdIn", "_segmentHasContent", "_segmentLabelmap")]
+    helpers = [n for n in _tree().body if (
+        isinstance(n, ast.FunctionDef)
+        and n.name in ("_segmentIdIn", "_segmentHasContent", "_segmentLabelmap")) or (
+        isinstance(n, ast.ClassDef) and n.name == "_segmentOrderKept")]
     labelfile = _LabelFile()
     namespace = {"slicer": _fake_slicer(np), "vtk": _Vtk, "labels": labels,
                  "labelfile": labelfile, "inversecut": _inversecut(),
@@ -2824,3 +2826,89 @@ def test_a_revised_read_opens_with_its_work_shown():
     shown = _body("SegQueue14Logic", "showWorkedClasses")
     assert "_segmentHasContent(" in shown and "isUntouchedSeedCopy(" in shown
     assert "self.classSpecs()" in shown
+
+
+# --------------------------------------------------------------- #426 (0.25.15)
+
+
+def _helper_class(name):
+    return next(n for n in _tree().body if isinstance(n, ast.ClassDef) and n.name == name)
+
+
+def test_426_the_copy_row_keeps_its_space_while_hidden():
+    """The Copy from <parent> row sits above the Segment Editor and is shown or
+    hidden by a click in its segment list; it must keep its space hidden, or the
+    list moves under the held mouse button and the click lands on another row."""
+    section = _body("SegQueue14Widget", "_buildEditorSection")
+    assert section.index("self._buildCopyParentRow(layout)") < section.index(
+        "layout.addWidget(self.editorWidget)")
+    row = _body("SegQueue14Widget", "_buildCopyParentRow")
+    for widget in ("self.copyParentRow", "self.copyParentCombo"):
+        assert "_keepSpaceWhenHidden({})".format(widget) in row
+    assert row.index("_keepSpaceWhenHidden(self.copyParentRow)") < row.index(
+        "layout.addWidget(self.copyParentRow)")
+    helper = next(n for n in _tree().body
+                  if isinstance(n, ast.FunctionDef) and n.name == "_keepSpaceWhenHidden")
+    assert "setRetainSizeWhenHidden(True)" in ast.unparse(helper)
+
+
+def test_426_both_writes_keep_the_segment_order():
+    for method in ("copySegmentInto", "copyParentInto"):
+        code = _body("SegQueue14Logic", method)
+        guard = code.index("_segmentOrderKept(node)")
+        assert guard < code.index("SetBinaryLabelmapToSegment("), method
+
+
+class _OrderedSegmentation:
+    def __init__(self, ids):
+        self.ids = list(ids)
+
+    def GetNumberOfSegments(self):
+        return len(self.ids)
+
+    def GetNthSegmentID(self, i):
+        return self.ids[i]
+
+    def GetSegment(self, segment_id):
+        return object() if segment_id in self.ids else None
+
+    def SetSegmentIndex(self, segment_id, position):
+        self.ids.remove(segment_id)
+        self.ids.insert(position, segment_id)
+
+
+class _OrderedNode:
+    def __init__(self, ids):
+        self.segmentation = _OrderedSegmentation(ids)
+
+    def GetSegmentation(self):
+        return self.segmentation
+
+
+def _order_guard():
+    namespace = {}
+    module = ast.Module(body=[_helper_class("_segmentOrderKept")], type_ignores=[])
+    exec(compile(ast.fix_missing_locations(module), str(MODULE), "exec"), namespace)
+    return namespace["_segmentOrderKept"]
+
+
+def test_426_the_order_guard_puts_back_an_order_a_write_changed():
+    guard = _order_guard()
+    node = _OrderedNode(["LM", "LAD", "D1", "D2", "seed"])
+    with guard(node):
+        node.segmentation.SetSegmentIndex("D2", 0)       # a write that moved one
+        node.segmentation.ids.remove("D1")               # and one taken out
+        node.segmentation.ids.append("D1")               # and re-added at the end
+    assert node.segmentation.ids == ["LM", "LAD", "D1", "D2", "seed"]
+
+
+def test_426_the_order_guard_leaves_an_unchanged_order_and_no_node_alone():
+    guard = _order_guard()
+    node = _OrderedNode(["LM", "LAD", "D1"])
+    calls = []
+    node.segmentation.SetSegmentIndex = lambda *a: calls.append(a)
+    with guard(node):
+        pass
+    assert calls == [] and node.segmentation.ids == ["LM", "LAD", "D1"]
+    with guard(None):
+        pass

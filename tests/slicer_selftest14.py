@@ -3889,13 +3889,20 @@ def run_first_select():
             return int((slicer.util.arrayFromSegmentBinaryLabelmap(
                 node, segIn(node, name), volume) > 0).sum())
 
+        scrollBar = view.verticalScrollBar()
+
         def click(name):
+            """Returns how far the list moved on screen and how far it scrolled."""
             row = rows().index(name)
             index = model.index(row, nameColumn)
-            view.scrollTo(index)
+            # Centred, as a row is clicked in the list, not at its edge: a held
+            # button moved within Qt's auto-scroll margin there scrolls any list.
+            view.scrollTo(index, qt.QAbstractItemView.PositionAtCenter)
             slicer.app.processEvents()
+            scrolled = scrollBar.value
             at = view.viewport().mapToGlobal(view.visualRect(index).center())
-            return _pressMoveRelease(qt, view, at)
+            top, moved = _pressMoveRelease(qt, view, at)
+            return moved - top, scrollBar.value - scrolled
 
         opened, openedRows = order(), rows()
         check("the case opens with the list in the classes' order",
@@ -3913,22 +3920,22 @@ def run_first_select():
         for name in sequence:
             before = shown()
             filledBefore = {n for n in branches if voxels(n)}
-            top, moved = click(name)
+            moved, scrolled = click(name)
             got = selected()
             newlyShown = shown() - before
             newlyFilled = {n for n in branches if voxels(n)} - filledBefore
             wantFilled = ({name} if name in branches and name not in filledBefore
                           else set())
-            ok = (moved == top and got == name and newlyShown <= {name}
+            ok = (moved == 0 and scrolled == 0 and got == name and newlyShown <= {name}
                   and name in shown() and newlyFilled == wantFilled
                   and order() == opened and rows() == openedRows)
-            record.append((name, ok, moved - top, got, sorted(newlyShown),
+            record.append((name, ok, moved, scrolled, got, sorted(newlyShown),
                            sorted(newlyFilled)))
         bad = [r for r in record if not r[1]]
-        check("#426: each click selects the class clicked, the list does not move, "
-              "and only that class is newly shown and seeded", not bad,
-              [(n, "moved %+d px" % d, "selected " + str(g), "shown", s, "seeded", f)
-               for n, _, d, g, s, f in bad])
+        check("#426: each click selects the class clicked, the list neither moves nor "
+              "scrolls, and only that class is newly shown and seeded", not bad,
+              [(n, "moved %+d px" % d, "scrolled %+d" % sc, "selected " + str(g),
+                "shown", s, "seeded", f) for n, _, d, sc, g, s, f in bad])
         check("  every branch clicked holds the seed, once each, and the materials none",
               all(voxels(n) == nSeed for n in branches if n in sequence)
               and all(voxels(n) == 0 for n in branches if n not in sequence)

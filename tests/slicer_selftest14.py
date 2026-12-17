@@ -4002,7 +4002,8 @@ class _SavedLoginClient:
     """A logged-in client for ``run_saved_login``: makes and deletes API keys, holds
     no reviewer queue and no assignments."""
 
-    def __init__(self, login="ann"):
+    def __init__(self, errorClass, login="ann"):
+        self.errorClass = errorClass
         self.loggedIn = True
         self.user = {"login": login}
         self.token = "session-token-not-saved"
@@ -4017,9 +4018,7 @@ class _SavedLoginClient:
         self.deleted.append(keyId)
 
     def reviewQueue(self, limit=1):
-        from SegQueue14Lib import SegQueue14Error
-
-        raise SegQueue14Error("not a reviewer", status=403)
+        raise self.errorClass("not a reviewer", status=403)
 
     def myAssignments(self, includeFinished=False):
         return []
@@ -4046,8 +4045,11 @@ def run_saved_login():
         sys.path.insert(0, os.path.join(REPO, "src"))
         sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
     import SegQueue14 as module
-    from SegQueue14Lib import SegQueue14Error
-    from SegQueue14Lib import savedlogin as sl
+
+    # Through the module, not ``from SegQueue14Lib import``: on Slicer 5.13 the
+    # name ``SegQueue14Lib`` can resolve to the registered Inverse cut effect file.
+    SegQueue14Error = module.SegQueueError
+    sl = module.savedlogin
 
     from segqueue.protocol import ProjectConfig
     from segqueue14 import labels
@@ -4126,7 +4128,7 @@ def run_saved_login():
               and not box.checkBox().checked, (box.text, buttons))
         box.deleteLater()
 
-        client = _SavedLoginClient()
+        client = _SavedLoginClient(SegQueue14Error)
         widget.logic.client = client
         answers = []
         widget._askStayLoggedIn = lambda: answers.pop(0)
@@ -4156,7 +4158,7 @@ def run_saved_login():
 
         # A saved login logs in when the panel opens.
         fresh = panel()
-        signIn(fresh, _SavedLoginClient())
+        signIn(fresh, _SavedLoginClient(SegQueue14Error))
         for _ in range(5):
             slicer.app.processEvents()
         check("a saved login logs in when the panel opens, the name on the status line",

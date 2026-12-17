@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_15_and_protocol_21():
-    assert re.search(r'^__version__ = "0\.25\.15"$', _source(), re.M)
+def test_the_module_is_0_25_16_and_protocol_21():
+    assert re.search(r'^__version__ = "0\.25\.16"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -721,7 +721,8 @@ def test_the_section_is_hidden_on_a_server_too_old_for_it():
     shown = _body("SegQueue14Widget", "_updateMySubmissionsVisible")
     assert "self.logic.supportsRecall()" in shown
     assert "self.mySubmissionsBox.setVisible(shown)" in shown
-    for name in ("onLogin", "onLogout", "onSubmit", "onRelease"):
+    # Login (password or saved, D62) ends in _loggedIn, logout (or forget me) in _logOut.
+    for name in ("_loggedIn", "_logOut", "onSubmit", "onRelease"):
         assert "self._updateMySubmissionsVisible()" in _body("SegQueue14Widget", name), name
     # The list is never asked of a server that does not have it.
     assert "if not self.supportsRecall():" in _body("SegQueue14Logic", "mySubmissions")
@@ -856,7 +857,7 @@ def test_the_label_follows_the_open_case_through_recall_resubmit_and_close():
 
 def test_every_change_of_the_open_case_relabels_the_button():
     assert "self._updateReleaseButton()" in _body("SegQueue14Widget", "_updateEnabled")
-    for name in ("onLogout", "onSubmit", "onRelease", "_openAssignment"):
+    for name in ("_logOut", "onSubmit", "onRelease", "_openAssignment"):
         assert "self._updateEnabled()" in _body("SegQueue14Widget", name), name
     # Revise opens through _openAssignment.
     assert "self._openAssignment(assignment)" in _body("SegQueue14Widget", "onRevise")
@@ -1019,7 +1020,7 @@ def test_the_defect_controls_are_hidden_on_a_server_too_old_for_them():
     assert "self.defectButton.setVisible(supported)" in controls
     assert "self.defectOnlyCheck.setChecked(False)" in controls
     assert 'case.get("benchmark")' in controls, "the benchmark's button is disabled"
-    for name in ("onLogin", "onLogout"):
+    for name in ("_loggedIn", "_logOut"):
         assert "self._updateDefectControls()" in _body("SegQueue14Widget", name), name
     assert "self._updateDefectControls()" in _body("SegQueue14Widget",
                                                     "_updateReviewEnabled")
@@ -1324,7 +1325,7 @@ def test_every_way_out_of_a_review_goes_through_end_review():
             continue
         body = ast.get_source_segment(_source(), fn)
         assert "self._claimedSubmission = None" not in body, fn.name
-    for name in ("onReviseSubmission", "onReturnToPool", "onVerdict", "onLogout"):
+    for name in ("onReviseSubmission", "onReturnToPool", "onVerdict", "_logOut"):
         assert "self._endReview()" in _body("SegQueue14Widget", name), name
 
 

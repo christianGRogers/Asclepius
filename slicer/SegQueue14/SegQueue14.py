@@ -88,6 +88,7 @@ of date (``segqueue14.PROTOCOL_VERSION``).
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -155,11 +156,12 @@ from SegQueue14Lib import extendedview
 from SegQueue14Lib import overlap, selection
 from SegQueue14Lib import copyparent
 from SegQueue14Lib import background, draftstate
+from SegQueue14Lib import savedlogin
 from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.25.15"
+__version__ = "0.25.16"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -385,6 +387,16 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         """Log in and fetch the project. Returns the Girder user document."""
         self.client = SegQueueClient(serverUrl, extensionVersion=__version__)
         user = self.client.login(username, password)
+        self.project = self.client.project()
+        self.cache.maxCases = max(1, int(self.project.max_concurrent))
+        return user
+
+    def connectWithApiKey(self, serverUrl, key):
+        """Log in with a saved login's API key (D62) and fetch the project, as
+        ``connect`` does. Returns the Girder user document."""
+        client = SegQueueClient(serverUrl, extensionVersion=__version__)
+        user = client.loginWithApiKey(key)
+        self.client = client
         self.project = self.client.project()
         self.cache.maxCases = max(1, int(self.project.max_concurrent))
         return user
@@ -2801,6 +2813,9 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
 
         self._startTimers()
         self._updateEnabled()
+        # A saved login (D62): deferred so the panel is drawn before the network call.
+        if savedlogin.hasSavedLogin(self._settings()):
+            qt.QTimer.singleShot(0, self._autoLogin)
 
 
 
@@ -3315,8 +3330,11 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.passwordEdit.setEchoMode(qt.QLineEdit.Password)
         self.passwordEdit.returnPressed.connect(self.onLogin)
         # Never persisted: on a shared machine, a remembered password means
-        # every submission is attributed to whoever logged in last.
-        self.passwordEdit.setToolTip("Not saved. You log in once per Slicer session.")
+        # every submission is attributed to whoever logged in last. The opt-in
+        # saved login (D62) saves an API key instead, never this.
+        self.passwordEdit.setToolTip(
+            "Never saved. You log in once per Slicer session, unless you chose to "
+            "stay logged in on this computer.")
         form.addRow("Password:", self.passwordEdit)
 
         self.loginButton = _primary(qt.QPushButton("Log in"))
@@ -3348,6 +3366,23 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.checkUpdateButton.clicked.connect(self.onCheckForUpdates)
         statusRow.addWidget(self.checkUpdateButton)
         form.addRow(statusRow)
+
+        # D62: both opt-in, and both undone here.
+        self.openAtStartupCheck = qt.QCheckBox(savedlogin.OPEN_AT_STARTUP)
+        self.openAtStartupCheck.setToolTip(
+            "Makes SegQueue the module Slicer shows when it starts. Untick to put "
+            "back the module Slicer opened before.")
+        self.openAtStartupCheck.setChecked(savedlogin.openAtStartupOn(self._settings()))
+        self.openAtStartupCheck.toggled.connect(self.onOpenAtStartupToggled)
+        form.addRow(self.openAtStartupCheck)
+
+        self.forgetButton = _link(qt.QPushButton(savedlogin.FORGET_ME))
+        self.forgetButton.setToolTip(
+            "You are logged in automatically on this computer. This deletes the "
+            "saved login (on the server too), logs out, and deletes every locally "
+            "cached case.")
+        self.forgetButton.clicked.connect(self.onForgetMe)
+        form.addRow(self.forgetButton)
 
     def _buildCaseSection(self):
         box = ctk.ctkCollapsibleButton()
@@ -5037,16 +5072,23 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                 self.passwordEdit.setText("")
 
         qt.QSettings().setValue(_SETTING_SERVER, server)
+        self._loggedIn(user.get("login", username), saved=False)
+        self._offerStayLoggedIn(server)
+        self._offerResume()
 
+    def _loggedIn(self, login, saved):
+        """The panel after a login, by password or with a saved login (D62)."""
         project = self.logic.project
-        login = user.get("login", username)
         self._loadExtendedSetting(login)
         quota = ("" if project.quota_remaining is None
                  else "  ·  {} left in quota".format(project.quota_remaining))
+        # The name is always the first thing on the line, saved login or not:
+        # on a remembered login it is how the annotator sees who they are.
         self.statusLabel.setText(login + quota)
         self.statusLabel.setToolTip(
-            "Logged in as {}{}".format(
+            "Logged in as {}{}{}".format(
                 login,
+                " (saved login on this computer)" if saved else "",
                 "" if project.quota_remaining is None
                 else ". {} case(s) left in your quota.".format(
                     project.quota_remaining)))
@@ -5056,7 +5098,104 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._updateDefectControls()
         self._updateMySubmissionsVisible()
         self._updateEnabled()
-        self._offerResume()
+
+    # ------------------------------------------------- open at startup (D62)
+
+    def _settings(self):
+        """Where D62's choices live: Slicer's settings, per OS user. The
+        self-test replaces this with a scratch file."""
+        return qt.QSettings()
+
+    def _stayLoggedInBox(self):
+        """The D62 offer, built but not shown: Yes, No, "Don't show this again"."""
+        box = qt.QMessageBox(slicer.util.mainWindow())
+        box.setWindowTitle("SegQueue")
+        box.setIcon(qt.QMessageBox.Question)
+        box.setText(savedlogin.OFFER_TEXT)
+        box.setStandardButtons(qt.QMessageBox.Yes | qt.QMessageBox.No)
+        box.setDefaultButton(qt.QMessageBox.No)
+        box.setCheckBox(qt.QCheckBox(savedlogin.DONT_SHOW_AGAIN))
+        return box
+
+    def _askStayLoggedIn(self):
+        """Show the offer. Returns ``(yes, dontShowAgain)``."""
+        box = self._stayLoggedInBox()
+        yes = box.exec_() == qt.QMessageBox.Yes
+        return yes, bool(box.checkBox().checked)
+
+    def _offerStayLoggedIn(self, server):
+        """After a password login: offer D62 unless it was answered for good."""
+        settings = self._settings()
+        if not savedlogin.offerPending(settings):
+            return
+        yes, dontShowAgain = self._askStayLoggedIn()
+        client = self.logic.client
+
+        def saveNow():
+            savedlogin.saveLogin(settings, client, server, socket.gethostname())
+
+        with _busy():
+            error = savedlogin.answerOffer(settings, yes, dontShowAgain, saveNow)
+        if error:
+            slicer.util.errorDisplay(error)
+        self._syncSavedLoginControls()
+
+    def _autoLogin(self):
+        """Log in with the saved login, or show the login form saying why not."""
+        if self.logic is None or self.logic.loggedIn:
+            return
+        settings = self._settings()
+        saved = savedlogin.savedLogin(settings)
+        if saved is None:
+            return
+        self.serverEdit.setText(saved["serverUrl"])
+        self.statusLabel.setText("Logging in as {}...".format(saved["login"] or "?"))
+        with _busy():
+            outcome, user, message = savedlogin.autoLogin(
+                settings, self.logic.connectWithApiKey)
+        if outcome == savedlogin.AUTO_OK:
+            self._loggedIn((user or {}).get("login", saved["login"]), saved=True)
+            self._offerResume()
+            return
+        # The form, with the reason. Nothing was lost: no case was opened.
+        if self.logic.client is not None:
+            self.logic.client.logout()
+        self.userEdit.setText(saved["login"])
+        self.statusLabel.setText({
+            savedlogin.AUTO_EXPIRED: savedlogin.EXPIRED_MESSAGE,
+            savedlogin.AUTO_UNREACHABLE: "Could not reach the server.",
+        }.get(outcome, "Saved login failed, please log in."))
+        self.statusLabel.setToolTip(message)
+        self.loginBox.collapsed = False
+        self._updateEnabled()
+        if outcome == savedlogin.AUTO_FAILED:
+            # The server's own words: an out-of-date module is told to update.
+            slicer.util.errorDisplay(message)
+
+    def onOpenAtStartupToggled(self, on):
+        savedlogin.setOpenAtStartup(self._settings(), bool(on))
+
+    def onForgetMe(self):
+        if not slicer.util.confirmYesNoDisplay(
+                "Log out, forget your login on this computer, and delete all "
+                "locally cached cases?\n\nAny unsubmitted work will be lost, and "
+                "open cases stay assigned to you on the server until they expire. "
+                "Next time, you log in with your password."):
+            return
+        with _busy():
+            savedlogin.forget(
+                self._settings(), self.logic.client,
+                lambda url: SegQueueClient(url, extensionVersion=__version__))
+            self._logOut()
+
+    def _syncSavedLoginControls(self):
+        settings = self._settings()
+        self.forgetButton.setVisible(savedlogin.hasSavedLogin(settings))
+        on = savedlogin.openAtStartupOn(settings)
+        if bool(self.openAtStartupCheck.checked) != on:
+            self.openAtStartupCheck.blockSignals(True)
+            self.openAtStartupCheck.checked = on
+            self.openAtStartupCheck.blockSignals(False)
 
     def onLogout(self):
         if not slicer.util.confirmYesNoDisplay(
@@ -5065,8 +5204,12 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                 "server until they expire."):
             return
         with _busy():
-            self.logic.disconnect()
+            self._logOut()
+
+    def _logOut(self):
+        self.logic.disconnect()
         self.statusLabel.setText("Not logged in.")
+        self.statusLabel.setToolTip("")
         self.caseLabel.setText("No case open.")
         self._endReview()
         self._clearNotes()
@@ -5399,6 +5542,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
 
         self.loginButton.setEnabled(not loggedIn)
         self.logoutButton.setEnabled(loggedIn)
+        self._syncSavedLoginControls()
         self.serverEdit.setEnabled(not loggedIn)
         self.userEdit.setEnabled(not loggedIn)
         self.passwordEdit.setEnabled(not loggedIn)

@@ -75,6 +75,19 @@ UPLOAD_CHUNK_REFUSED_MESSAGE = (
 #: server can take a few seconds.
 TIMEOUT = (10, 120)
 
+#: Girder core's route that turns an API key into a token.
+API_KEY_TOKEN_PATH = 'api_key/token'
+#: The scope of a saved login's API key (D62): ``None``, which Girder reads as
+#: full user scope. Every SegQueue14 route is ``@access.user``, which only a
+#: ``core.user_auth`` token passes; Girder refuses the narrower scopes there
+#: (``core.data.read`` and the rest) and refuses ``core.user_auth`` itself as a
+#: key scope ("Invalid scopes"), so a key with no scope is the only one that works.
+API_KEY_SCOPE = None
+#: How long a token minted from a saved login's key lasts, in days (D62): a
+#: token copied off the machine is useless by tomorrow, and the client mints a
+#: fresh one from the key on 401, so a long session never notices.
+API_KEY_TOKEN_DAYS = 1
+
 #: ``progress(bytesDone, bytesTotal)``; total is 0 when the server sent no length.
 Progress = Optional[Callable[[int, int], None]]
 
@@ -139,6 +152,10 @@ class SegQueue14Client:
         self.session = session or requests.Session()
         self.token = None
         self.user = None
+        #: The saved login's Girder API key (D62), held only after
+        #: ``loginWithApiKey``. Its tokens are short-lived (``API_KEY_TOKEN_DAYS``),
+        #: so a 401 is answered by minting a fresh token from it once.
+        self.apiKey = None
         self.extensionVersion = extensionVersion
         #: Upload chunk size for this session. Starts at ``UPLOAD_CHUNK_BYTES``
         #: and is halved on HTTP 413 by ``uploadFile``; the reduced size is kept
@@ -153,6 +170,7 @@ class SegQueue14Client:
         other = SegQueue14Client(self.serverUrl, extensionVersion=self.extensionVersion)
         other.token = self.token
         other.user = self.user
+        other.apiKey = self.apiKey
         return other
 
     # ------------------------------------------------------------- plumbing
@@ -166,11 +184,12 @@ class SegQueue14Client:
             headers['Girder-Token'] = self.token
         return headers
 
-    def _request(self, method, path, stream=False, **kwargs):
+    def _request(self, method, path, stream=False, _retried=False, **kwargs):
         url = f'{self.serverUrl}/{path.lstrip("/")}'
         kwargs.setdefault('timeout', TIMEOUT)
         headers = self._headers()
-        headers.update(kwargs.pop('headers', None) or {})
+        extraHeaders = kwargs.pop('headers', None)
+        headers.update(extraHeaders or {})
         try:
             response = self.session.request(method, url, headers=headers,
                                             stream=stream, **kwargs)
@@ -181,6 +200,21 @@ class SegQueue14Client:
                 'If it keeps happening, tell the project lead.'
             ) from exc
 
+        if (response.status_code == 401 and self.apiKey and not _retried
+                and path.lstrip('/') != API_KEY_TOKEN_PATH):
+            # A saved login's token outlived its short life (D62): mint a fresh
+            # one from the key and ask again, once. Every body this client sends
+            # is bytes or query parameters, so the retry sends the same request.
+            # A key revoked since gives the usual "session expired" message.
+            expired = self._error(response)
+            if hasattr(response, 'close'):
+                response.close()
+            try:
+                self._tokenFromApiKey(self.apiKey)
+            except SegQueue14Error as exc:
+                raise expired from exc
+            return self._request(method, path, stream=stream, _retried=True,
+                                 headers=extraHeaders, **kwargs)
         if response.status_code >= 400:
             raise self._error(response)
         return response
@@ -276,11 +310,41 @@ class SegQueue14Client:
         return self.user
 
     def loginWithApiKey(self, key: str) -> Dict[str, Any]:
-        """Token from a Girder API key -- for reviewers running unattended."""
-        data = self._json('POST', 'api_key/token', params={'key': key})
-        self.token = data['authToken']['token']
-        self.user = self.whoami()
+        """Log in with a Girder API key: a saved login (D62), or a reviewer
+        running unattended. The key is kept in memory, to renew the token."""
+        try:
+            self.token = None
+            self._tokenFromApiKey(key)
+            self.apiKey = key
+            self.user = self.whoami()
+        except BaseException:
+            self.logout()
+            raise
         return self.user
+
+    def _tokenFromApiKey(self, key: str) -> None:
+        data = self._json('POST', API_KEY_TOKEN_PATH, params={'key': key})
+        self.token = data['authToken']['token']
+
+    def createApiKey(self, name: str) -> Dict[str, Any]:
+        """A Girder API key for this user, for "stay logged in" (D62). Returns
+        Girder's key document (``_id``, ``key``, ...).
+
+        Full user scope (``API_KEY_SCOPE``: no ``scope`` is sent). Tokens made
+        from it last ``API_KEY_TOKEN_DAYS``; Girder gives a key itself no
+        expiry, so "forget me" deletes it."""
+        params = {
+            'name': name,
+            'tokenDuration': API_KEY_TOKEN_DAYS,
+            'active': 'true',
+        }
+        if API_KEY_SCOPE is not None:
+            params['scope'] = json.dumps(API_KEY_SCOPE)
+        return self._json('POST', 'api_key', params=params)
+
+    def deleteApiKey(self, keyId: str) -> None:
+        """Delete one of this user's API keys on the server (D62 "forget me")."""
+        self._json('DELETE', f'api_key/{keyId}')
 
     def whoami(self) -> Optional[Dict[str, Any]]:
         """The logged-in user's Girder document."""
@@ -290,6 +354,7 @@ class SegQueue14Client:
         """Forget the token locally; nothing is sent to the server."""
         self.token = None
         self.user = None
+        self.apiKey = None
 
     @property
     def loggedIn(self) -> bool:

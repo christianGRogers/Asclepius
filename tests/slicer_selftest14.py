@@ -4132,9 +4132,11 @@ def run_saved_login():
         def clicking(which, tick):
             built = originalBox(widget)
             box, yesB, noB = built
+            # Ticked before it opens: on macOS, Qt 6 shows a native dialog that
+            # copies the box in when shown and back when closed.
+            box.checkBox().checked = tick
 
             def answer():
-                box.checkBox().checked = tick
                 (yesB if which == "yes" else noB).click()
 
             qt.QTimer.singleShot(100, answer)

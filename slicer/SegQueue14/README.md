@@ -185,6 +185,40 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### Open at startup and stay logged in, if you choose (0.25.16, D62, #429)
+
+The first time you log in with your password, SegQueue asks: *"Open SegQueue when
+Slicer starts, and keep you logged in on this computer? Only choose Yes on a
+computer that only you use."*
+
+- **Yes:** Slicer opens on SegQueue from now on, and SegQueue logs you in by itself
+  when it opens. Your name is at the start of the status line, so you can always
+  see who is logged in. You are not asked again.
+- **No:** nothing changes, and you are asked again at your next login. Tick
+  **Don't show this again** first to stop the question.
+
+**Your password is never saved.** Yes makes a separate key on the server for this
+computer only (it appears under your Girder account's API keys as
+`SegQueue14 on <computer name>`) and saves that key, your username and the server
+address in your Slicer settings on this computer. The file is plain text and
+readable by anyone who can log in to this computer as you. That is why it is only
+for a computer that only you use: anyone who opens Slicer as you can submit work
+under your name.
+
+**To undo it,** open the **Server** section:
+
+- **Log out and forget me on this computer** logs you out, deletes the key on the
+  server and removes everything saved. Next time you log in with your password.
+  Like *Log out*, it also deletes the cases cached on this computer, so submit or
+  save your work first.
+- Untick **Open SegQueue when Slicer starts** to have Slicer open the module it
+  opened before. This setting works separately from staying logged in.
+
+If the saved login stops working (the key was deleted, or the server changed),
+SegQueue shows the login form and says *"Saved login expired, please log in."*
+Nothing is lost: just log in again. If the server cannot be reached, the saved
+login is kept for next time.
+
 ### A click on a branch selects that branch (0.25.15, #426)
 
 Clicking a branch in the segment list could select, show and seed the branch next

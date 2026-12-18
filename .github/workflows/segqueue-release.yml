@@ -185,6 +185,7 @@ jobs:
               "SegQueue14Lib/copyparent.py",          # 0.25.9, #406
               "SegQueue14Lib/background.py",          # 0.25.12, #417
               "SegQueue14Lib/draftstate.py",          # 0.25.12, #417
+              "SegQueue14Lib/savedlogin.py",          # 0.25.16, D62
               "SegQueue14Lib/SegmentEditorInverseCutEffect.py",   # D51
               "segqueue/release.py",
               "segqueue14/protocol.py",

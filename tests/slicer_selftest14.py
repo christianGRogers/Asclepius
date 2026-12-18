@@ -95,6 +95,15 @@ and the segment order never changes (the *Copy from <parent>* row above the edit
 keeps its space hidden); Copy from <parent> keeps the selection and the order; and
 the order guard both writes use puts back an order a write changed.
 
+D62 (0.25.16, ``run_saved_login``, no server): against a scratch settings file, never
+Slicer's own: open at startup sets ``Modules/HomeModule`` and unticking puts the
+previous one back, across a re-read of the file; the offer after a login is Yes, No
+and "Don't show this again" with D62's text; No asks again, No with the box ticked
+never does, and Yes opens at startup, saves the key (never the password) and shows
+"Log out and forget me"; a saved login logs in when the panel opens and the name is
+on the status line; a refused key shows the form and "Saved login expired, please
+log in." and is forgotten; and "forget me" deletes the key and every saved setting.
+
 With ``SEGQUEUE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
 from that installed folder instead of the checkout.
 
@@ -3989,11 +3998,262 @@ def run_first_select():
             viewport.hide()
 
 
+class _SavedLoginClient:
+    """A logged-in client for ``run_saved_login``: makes and deletes API keys, holds
+    no reviewer queue and no assignments."""
+
+    def __init__(self, errorClass, login="ann"):
+        self.errorClass = errorClass
+        self.loggedIn = True
+        self.user = {"login": login}
+        self.token = "session-token-not-saved"
+        self.apiKey = None
+        self.deleted = []
+
+    def createApiKey(self, name):
+        self.keyName = name
+        return {"_id": "key1", "key": "K" * 40, "name": name}
+
+    def deleteApiKey(self, keyId):
+        self.deleted.append(keyId)
+
+    def reviewQueue(self, limit=1):
+        raise self.errorClass("not a reviewer", status=403)
+
+    def myAssignments(self, includeFinished=False):
+        return []
+
+    def mySubmissions(self, offset=0):
+        return [], 0
+
+    def logout(self):
+        self.loggedIn = False
+        self.token = None
+
+
+def run_saved_login():
+    """D62 (0.25.16): open at startup and stay logged in, in the real panel.
+
+    Everything is read and written through a scratch ``QSettings`` file, swapped in
+    for the panel's ``_settings``: a self-test must never change the Slicer it runs
+    in, and a developer's own startup module or saved login must survive it."""
+    import qt
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+
+    # Through the module, not ``from SegQueue14Lib import``: on Slicer 5.13 the
+    # name ``SegQueue14Lib`` can resolve to the registered Inverse cut effect file.
+    SegQueue14Error = module.SegQueueError
+    sl = module.savedlogin
+
+    from segqueue.protocol import ProjectConfig
+    from segqueue14 import labels
+
+    say("--- D62: open at startup and stay logged in")
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "Slicer.ini")
+
+    def scratch():
+        return qt.QSettings(path, qt.QSettings.IniFormat)
+
+    # Real QSettings: values come back as strings after a re-read of the file.
+    first = scratch()
+    first.setValue(sl.HOME_MODULE_KEY, "Data")
+    sl.setOpenAtStartup(first, True)
+    first.sync()
+    check("open at startup makes SegQueue14 Slicer's home module, read back from disk",
+          scratch().value(sl.HOME_MODULE_KEY) == "SegQueue14"
+          and sl.openAtStartupOn(scratch()), scratch().value(sl.HOME_MODULE_KEY))
+    off = scratch()
+    sl.setOpenAtStartup(off, False)
+    off.sync()
+    check("turning it off puts back the home module it replaced",
+          scratch().value(sl.HOME_MODULE_KEY) == "Data"
+          and not scratch().contains(sl.KEY_PREVIOUS_HOME), scratch().value(sl.HOME_MODULE_KEY))
+    answered = scratch()
+    sl.answerOffer(answered, False, True, lambda: None)
+    answered.sync()
+    check("No with \"Don't show this again\" is kept across a re-read",
+          not sl.offerPending(scratch()), scratch().value(sl.KEY_OFFER_ANSWERED))
+    os.remove(path)
+
+    widgetClass = module.SegQueue14Widget
+    originalSettings = widgetClass._settings
+    originalConfirm = slicer.util.confirmYesNoDisplay
+    widgetClass._settings = lambda self: scratch()
+    slicer.util.confirmYesNoDisplay = lambda *a, **k: True
+    widgets = []
+
+    def panel():
+        widget = widgetClass()
+        widget.setup()
+        # A scratch cache, so logout's purge never touches a real one. The logic is
+        # kept: replacing it left the setup's logic to be collected under Slicer.
+        widget.logic.cache = module.CaseCache(os.path.join(tmp, "cache"))
+        widgets.append(widget)
+        return widget
+
+    def signIn(widget, client):
+        def connect(serverUrl, key):
+            widget.logic.client = client
+            widget.logic.project = ProjectConfig(name="selftest", segments=labels.segment_specs())
+            return client.user
+        widget.logic.connectWithApiKey = connect
+
+    try:
+        scratch().setValue(sl.HOME_MODULE_KEY, "Welcome")
+        widget = panel()
+        check("the panel has the \"Open SegQueue when Slicer starts\" box, unticked",
+              widget.openAtStartupCheck.text == sl.OPEN_AT_STARTUP
+              and not widget.openAtStartupCheck.checked)
+        check("and no \"forget me\" without a saved login",
+              widget.forgetButton.isHidden() and widget.forgetButton.text == sl.FORGET_ME)
+        widget.openAtStartupCheck.checked = True
+        check("ticking it sets Modules/HomeModule",
+              scratch().value(sl.HOME_MODULE_KEY) == "SegQueue14")
+        widget.openAtStartupCheck.checked = False
+        check("unticking it puts Welcome back", scratch().value(sl.HOME_MODULE_KEY) == "Welcome")
+
+        dialog, yesButton, noButton, dontShow = widget._stayLoggedInBox()
+        labels_ = [w.text for w in dialog.findChildren(qt.QLabel)]
+        check("the offer is D62's text with Yes, No and \"Don't show this again\"",
+              sl.OFFER_TEXT in labels_ and yesButton.text == "Yes"
+              and noButton.text == "No" and noButton.default
+              and dontShow.text == sl.DONT_SHOW_AGAIN and not dontShow.checked,
+              labels_)
+        dialog.deleteLater()
+
+        # The real dialog, open, answered as a person would: the box ticked while
+        # it is on screen, then a click. Also Escape, which is No.
+        def answering(which, tick):
+            built = originalBox(widget)
+            dialog, yesB, noB, box = built
+
+            def answer():
+                if not dialog.visible:
+                    qt.QTimer.singleShot(50, answer)
+                    return
+                if tick:
+                    box.click()
+                if which == "escape":
+                    dialog.reject()
+                else:
+                    (yesB if which == "yes" else noB).click()
+
+            qt.QTimer.singleShot(100, answer)
+            return built
+
+        originalBox = widgetClass._stayLoggedInBox
+        got = {}
+        for which, tick in (("yes", False), ("no", True), ("no", False), ("escape", True)):
+            widget._stayLoggedInBox = lambda which=which, tick=tick: answering(which, tick)
+            got[(which, tick)] = widget._askStayLoggedIn()
+        del widget._stayLoggedInBox
+        check("the open dialog reads back Yes, No with the box ticked, No, and Escape",
+              got == {("yes", False): (True, False), ("no", True): (False, True),
+                      ("no", False): (False, False), ("escape", True): (False, True)},
+              got)
+
+        client = _SavedLoginClient(SegQueue14Error)
+        widget.logic.client = client
+        answers = []
+        widget._askStayLoggedIn = lambda: answers.pop(0)
+        answers.append((False, False))
+        widget._offerStayLoggedIn("https://server.example")
+        check("No changes nothing and asks again", sl.offerPending(scratch())
+              and not sl.hasSavedLogin(scratch())
+              and scratch().value(sl.HOME_MODULE_KEY) == "Welcome")
+        answers.append((True, False))
+        widget._offerStayLoggedIn("https://server.example")
+        saved = sl.savedLogin(scratch())
+        check("Yes opens at startup and saves a key, the login and the server",
+              scratch().value(sl.HOME_MODULE_KEY) == "SegQueue14" and saved is not None
+              and saved["key"] == "K" * 40 and saved["login"] == "ann"
+              and saved["serverUrl"] == "https://server.example"
+              and client.keyName.startswith("SegQueue14 on "), saved)
+        check("and the panel now shows \"forget me\" and the ticked box",
+              not widget.forgetButton.isHidden() and widget.openAtStartupCheck.checked)
+        scratch().sync()
+        with open(path) as handle:
+            ini = handle.read()
+        check("the settings file holds no password and no session token",
+              "session-token-not-saved" not in ini and "assword" not in ini)
+        answers.append((False, False))
+        widget._offerStayLoggedIn("https://server.example")
+        check("after Yes the offer is not made again", answers == [(False, False)])
+
+        # A saved login logs in when the panel opens.
+        fresh = panel()
+        signIn(fresh, _SavedLoginClient(SegQueue14Error))
+        for _ in range(5):
+            slicer.app.processEvents()
+        check("a saved login logs in when the panel opens, the name on the status line",
+              fresh.logic.loggedIn and fresh.statusLabel.text.startswith("ann")
+              and fresh.loginBox.collapsed, fresh.statusLabel.text)
+        fresh.parent.show()
+        slicer.app.processEvents()
+        folded = fresh.forgetButton.isVisible()
+        fresh.loginBox.collapsed = False
+        slicer.app.processEvents()
+        check("  and says so in the tooltip, with \"forget me\" in the Server section",
+              "saved login" in fresh.statusLabel.toolTip and fresh.forgetButton.isVisible()
+              and not folded, (fresh.statusLabel.toolTip, folded,
+                               fresh.forgetButton.isVisible()))
+
+        # Forget me: the key is deleted on the server, every saved setting goes.
+        loggedInClient = fresh.logic.client
+        fresh.onForgetMe()
+        left = [k for k in sl.SAVED_LOGIN_KEYS if scratch().contains(k)]
+        check("\"forget me\" deletes the key on the server and every saved setting",
+              loggedInClient.deleted == ["key1"] and not left
+              and not fresh.logic.loggedIn and not fresh.forgetButton.isVisible(), left)
+        fresh.loginBox.collapsed = True
+        fresh.loginBox.collapsed = False
+        slicer.app.processEvents()
+        check("  and it stays hidden when the Server section is folded and unfolded",
+              not fresh.forgetButton.isVisible() and fresh.openAtStartupCheck.isVisible())
+
+        # A refused key: the form, the message, and the key forgotten.
+        refused = scratch()
+        for key, value in ((sl.KEY_SAVED_API_KEY, "R" * 40), (sl.KEY_SAVED_KEY_ID, "k2"),
+                           (sl.KEY_SAVED_LOGIN, "ann"), (sl.KEY_SAVED_SERVER, "https://s")):
+            refused.setValue(key, value)
+        refused.sync()
+        stale = panel()
+
+        def refuse(serverUrl, key):
+            raise SegQueue14Error("Invalid API key. (HTTP 400)", status=400)
+
+        stale.logic.connectWithApiKey = refuse
+        for _ in range(5):
+            slicer.app.processEvents()
+        check("a refused saved login shows the form and \"Saved login expired, please log in.\"",
+              not stale.logic.loggedIn and stale.statusLabel.text == sl.EXPIRED_MESSAGE
+              and not stale.loginBox.collapsed and stale.loginButton.enabled
+              and stale.userEdit.text == "ann", stale.statusLabel.text)
+        check("  and the saved login is gone", not sl.hasSavedLogin(scratch())
+              and stale.forgetButton.isHidden())
+    finally:
+        widgetClass._settings = originalSettings
+        slicer.util.confirmYesNoDisplay = originalConfirm
+        for widget in widgets:
+            for close in (widget.cleanup, widget.parent.hide):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+
 #: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).
 _ONLY = [name for name in os.environ.get("SEGQUEUE_SELFTEST_ONLY", "").split(",") if name]
 for part in (run, run_extended, run_d47, run_d51, run_compare, run_my_submissions,
              run_defect_cases, run_overlap, run_d53, run_copy_parent, run_autosave,
-             run_background, run_inverse_cut_box, run_first_select):
+             run_background, run_inverse_cut_box, run_first_select, run_saved_login):
     if _ONLY and part.__name__ not in _ONLY:
         continue
     try:

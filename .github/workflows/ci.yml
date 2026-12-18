@@ -268,6 +268,8 @@ jobs:
           # test_segqueue_server14_notes.py: reviewers read the case thread (plugin 0.7.1).
           # test_segqueue_server14_upload_chunks.py: Girder's minimum upload chunk size to
           # 0, applied, re-applied, restored, refused beside S3 (deploy step `upload-chunks`).
+          # test_segqueue_server14_apikey.py: the module's saved-login API key, as Girder makes
+          # and SegQueue14's routes accept it (D62, #429).
           pytest -q -rs tests/test_segqueue_server.py tests/test_d36_consolidate.py \
             tests/test_segqueue_server_janusm.py tests/test_janusm_reads.py \
             tests/test_segqueue_server14.py tests/test_segqueue_server14_benchmark.py \
@@ -275,7 +277,7 @@ jobs:
             tests/test_segqueue_server14_readers.py tests/test_segqueue_server14_sweep.py \
             tests/test_segqueue_server14_recall.py tests/test_segqueue_server14_branding.py \
             tests/test_segqueue_server14_defect.py tests/test_segqueue_server14_notes.py \
-            tests/test_segqueue_server14_upload_chunks.py \
+            tests/test_segqueue_server14_upload_chunks.py tests/test_segqueue_server14_apikey.py \
             -k "not test_janusm_reads or r4s17 or r5s or ps3s11" --junitxml=junit.xml \
             2>&1 | tee server-tests.log
       - name: Fail if these skipped

@@ -5107,21 +5107,25 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         return qt.QSettings()
 
     def _stayLoggedInBox(self):
-        """The D62 offer, built but not shown: Yes, No, "Don't show this again"."""
+        """The D62 offer, built but not shown: ``(box, yes, no)``, with Yes, No and
+        "Don't show this again". The answer is read from ``clickedButton``, not
+        ``exec_``'s return, which Qt 6's Slicer does not compare to the enum."""
         box = qt.QMessageBox(slicer.util.mainWindow())
         box.setWindowTitle("SegQueue")
         box.setIcon(qt.QMessageBox.Question)
         box.setText(savedlogin.OFFER_TEXT)
-        box.setStandardButtons(qt.QMessageBox.Yes | qt.QMessageBox.No)
-        box.setDefaultButton(qt.QMessageBox.No)
+        yes = box.addButton(qt.QMessageBox.Yes)
+        no = box.addButton(qt.QMessageBox.No)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
         box.setCheckBox(qt.QCheckBox(savedlogin.DONT_SHOW_AGAIN))
-        return box
+        return box, yes, no
 
     def _askStayLoggedIn(self):
         """Show the offer. Returns ``(yes, dontShowAgain)``."""
-        box = self._stayLoggedInBox()
-        yes = box.exec_() == qt.QMessageBox.Yes
-        return yes, bool(box.checkBox().checked)
+        box, yes, _ = self._stayLoggedInBox()
+        box.exec_()
+        return box.clickedButton() == yes, bool(box.checkBox().checked)
 
     def _offerStayLoggedIn(self, server):
         """After a password login: offer D62 unless it was answered for good."""

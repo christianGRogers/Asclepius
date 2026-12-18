@@ -441,7 +441,10 @@ def test_the_offer_follows_a_password_login_and_never_an_auto_login():
 def test_the_offer_is_yes_no_and_dont_show_again():
     box = _body("_stayLoggedInBox")
     assert "savedlogin.OFFER_TEXT" in box
-    assert "qt.QMessageBox.Yes | qt.QMessageBox.No" in box
+    assert "yes = box.addButton(qt.QMessageBox.Yes)" in box
+    assert "no = box.addButton(qt.QMessageBox.No)" in box
+    assert "box.setDefaultButton(no)" in box
+    assert "box.clickedButton() == yes" in _body("_askStayLoggedIn")
     assert "setCheckBox(qt.QCheckBox(savedlogin.DONT_SHOW_AGAIN))" in box
     assert sl.OFFER_TEXT == ("Open SegQueue when Slicer starts, and keep you logged in on "
                              "this computer? Only choose Yes on a computer that only you use.")

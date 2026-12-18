@@ -4117,16 +4117,36 @@ def run_saved_login():
         widget.openAtStartupCheck.checked = False
         check("unticking it puts Welcome back", scratch().value(sl.HOME_MODULE_KEY) == "Welcome")
 
-        box = widget._stayLoggedInBox()
-        buttons = box.standardButtons  # a property in PythonQt
-        buttons = int(buttons() if callable(buttons) else buttons)
+        box, yesButton, noButton = widget._stayLoggedInBox()
+        # By button, not by int(standardButtons): Qt 6's enums are not ints.
         check("the offer is D62's text with Yes, No and \"Don't show this again\"",
-              box.text == sl.OFFER_TEXT
-              and buttons == int(qt.QMessageBox.Yes | qt.QMessageBox.No)
+              box.text == sl.OFFER_TEXT and len(box.buttons()) == 2
+              and yesButton is not None and noButton is not None
+              and box.defaultButton() == noButton
               and box.checkBox() is not None
               and box.checkBox().text == sl.DONT_SHOW_AGAIN
-              and not box.checkBox().checked, (box.text, buttons))
+              and not box.checkBox().checked, (box.text, len(box.buttons())))
         box.deleteLater()
+
+        # The real dialog, answered by a click while it is open.
+        def clicking(which, tick):
+            built = originalBox(widget)
+            box, yesB, noB = built
+
+            def answer():
+                box.checkBox().checked = tick
+                (yesB if which == "yes" else noB).click()
+
+            qt.QTimer.singleShot(100, answer)
+            return built
+
+        originalBox = widgetClass._stayLoggedInBox
+        widget._stayLoggedInBox = lambda: clicking("yes", False)
+        gotYes = widget._askStayLoggedIn()
+        widget._stayLoggedInBox = lambda: clicking("no", True)
+        gotNo = widget._askStayLoggedIn()
+        check("clicking Yes, and No with the box ticked, read back as those answers",
+              gotYes == (True, False) and gotNo == (False, True), (gotYes, gotNo))
 
         client = _SavedLoginClient(SegQueue14Error)
         widget.logic.client = client

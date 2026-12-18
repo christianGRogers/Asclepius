@@ -5114,7 +5114,10 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         checkbox's state there, so "Don't show this again" must not depend on Qt
         copying it back. Here the box is a Qt widget on every platform, read
         directly; Yes accepts, No, Escape and closing the window reject."""
-        dialog = qt.QDialog(slicer.util.mainWindow())
+        # Always parented (the panel when there is no main window): Qt then owns
+        # it, and deleteLater is safe. Parentless, PythonQt owns it too, and the
+        # deleteLater below crashed Slicer at exit.
+        dialog = qt.QDialog(slicer.util.mainWindow() or self.parent)
         dialog.setWindowTitle("SegQueue")
         dialog.setModal(True)
         layout = qt.QVBoxLayout(dialog)

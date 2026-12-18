@@ -441,6 +441,8 @@ def test_the_offer_follows_a_password_login_and_never_an_auto_login():
 def test_the_offer_is_yes_no_and_dont_show_again():
     box = _body("_stayLoggedInBox")
     assert "qt.QDialog(" in box and "savedlogin.OFFER_TEXT" in box
+    # Never parentless: PythonQt would own it, and deleteLater crashed Slicer at exit.
+    assert "qt.QDialog(slicer.util.mainWindow() or self.parent)" in box
     assert "qt.QCheckBox(savedlogin.DONT_SHOW_AGAIN)" in box
     assert 'qt.QPushButton("Yes")' in box and 'qt.QPushButton("No")' in box
     assert "no.setDefault(True)" in box

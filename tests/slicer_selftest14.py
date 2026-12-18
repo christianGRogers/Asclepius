@@ -4092,7 +4092,9 @@ def run_saved_login():
     def panel():
         widget = widgetClass()
         widget.setup()
-        widget.logic = module.SegQueue14Logic(cacheRoot=os.path.join(tmp, "cache"))
+        # A scratch cache, so logout's purge never touches a real one. The logic is
+        # kept: replacing it left the setup's logic to be collected under Slicer.
+        widget.logic.cache = module.CaseCache(os.path.join(tmp, "cache"))
         widgets.append(widget)
         return widget
 

@@ -5107,25 +5107,45 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         return qt.QSettings()
 
     def _stayLoggedInBox(self):
-        """The D62 offer, built but not shown: ``(box, yes, no)``, with Yes, No and
-        "Don't show this again". The answer is read from ``clickedButton``, not
-        ``exec_``'s return, which Qt 6's Slicer does not compare to the enum."""
-        box = qt.QMessageBox(slicer.util.mainWindow())
-        box.setWindowTitle("SegQueue")
-        box.setIcon(qt.QMessageBox.Question)
-        box.setText(savedlogin.OFFER_TEXT)
-        yes = box.addButton(qt.QMessageBox.Yes)
-        no = box.addButton(qt.QMessageBox.No)
-        box.setDefaultButton(no)
-        box.setEscapeButton(no)
-        box.setCheckBox(qt.QCheckBox(savedlogin.DONT_SHOW_AGAIN))
-        return box, yes, no
+        """The D62 offer, built but not shown: ``(dialog, yes, no, dontShow)``.
+
+        A plain ``QDialog`` with our own checkbox, not ``QMessageBox.setCheckBox``:
+        on macOS, Qt 6 draws a ``QMessageBox`` as a native alert and keeps the
+        checkbox's state there, so "Don't show this again" must not depend on Qt
+        copying it back. Here the box is a Qt widget on every platform, read
+        directly; Yes accepts, No, Escape and closing the window reject."""
+        dialog = qt.QDialog(slicer.util.mainWindow())
+        dialog.setWindowTitle("SegQueue")
+        dialog.setModal(True)
+        layout = qt.QVBoxLayout(dialog)
+        text = qt.QLabel(savedlogin.OFFER_TEXT)
+        text.setWordWrap(True)
+        layout.addWidget(text)
+        dontShow = qt.QCheckBox(savedlogin.DONT_SHOW_AGAIN)
+        layout.addWidget(dontShow)
+        row = qt.QHBoxLayout()
+        row.addStretch(1)
+        no = qt.QPushButton("No")
+        yes = qt.QPushButton("Yes")
+        no.setDefault(True)
+        # Through a lambda: PythonQt passes clicked's ``checked`` and then does not
+        # call the no-argument slot, which left the dialog open (0.25.16 self-test).
+        no.clicked.connect(lambda: dialog.reject())
+        yes.clicked.connect(lambda: dialog.accept())
+        row.addWidget(no)
+        row.addWidget(yes)
+        layout.addLayout(row)
+        return dialog, yes, no, dontShow
 
     def _askStayLoggedIn(self):
         """Show the offer. Returns ``(yes, dontShowAgain)``."""
-        box, yes, _ = self._stayLoggedInBox()
-        box.exec_()
-        return box.clickedButton() == yes, bool(box.checkBox().checked)
+        dialog, yes, _, dontShow = self._stayLoggedInBox()
+        clicked = []
+        yes.clicked.connect(lambda: clicked.append(True))
+        dialog.exec_()
+        answer = (bool(clicked), bool(dontShow.checked))
+        dialog.deleteLater()
+        return answer
 
     def _offerStayLoggedIn(self, server):
         """After a password login: offer D62 unless it was answered for good."""

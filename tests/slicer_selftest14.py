@@ -4117,38 +4117,45 @@ def run_saved_login():
         widget.openAtStartupCheck.checked = False
         check("unticking it puts Welcome back", scratch().value(sl.HOME_MODULE_KEY) == "Welcome")
 
-        box, yesButton, noButton = widget._stayLoggedInBox()
-        # By button, not by int(standardButtons): Qt 6's enums are not ints.
+        dialog, yesButton, noButton, dontShow = widget._stayLoggedInBox()
+        labels_ = [w.text for w in dialog.findChildren(qt.QLabel)]
         check("the offer is D62's text with Yes, No and \"Don't show this again\"",
-              box.text == sl.OFFER_TEXT and len(box.buttons()) == 2
-              and yesButton is not None and noButton is not None
-              and box.defaultButton() == noButton
-              and box.checkBox() is not None
-              and box.checkBox().text == sl.DONT_SHOW_AGAIN
-              and not box.checkBox().checked, (box.text, len(box.buttons())))
-        box.deleteLater()
+              sl.OFFER_TEXT in labels_ and yesButton.text == "Yes"
+              and noButton.text == "No" and noButton.default
+              and dontShow.text == sl.DONT_SHOW_AGAIN and not dontShow.checked,
+              labels_)
+        dialog.deleteLater()
 
-        # The real dialog, answered by a click while it is open.
-        def clicking(which, tick):
+        # The real dialog, open, answered as a person would: the box ticked while
+        # it is on screen, then a click. Also Escape, which is No.
+        def answering(which, tick):
             built = originalBox(widget)
-            box, yesB, noB = built
-            # Ticked before it opens: on macOS, Qt 6 shows a native dialog that
-            # copies the box in when shown and back when closed.
-            box.checkBox().checked = tick
+            dialog, yesB, noB, box = built
 
             def answer():
-                (yesB if which == "yes" else noB).click()
+                if not dialog.visible:
+                    qt.QTimer.singleShot(50, answer)
+                    return
+                if tick:
+                    box.click()
+                if which == "escape":
+                    dialog.reject()
+                else:
+                    (yesB if which == "yes" else noB).click()
 
             qt.QTimer.singleShot(100, answer)
             return built
 
         originalBox = widgetClass._stayLoggedInBox
-        widget._stayLoggedInBox = lambda: clicking("yes", False)
-        gotYes = widget._askStayLoggedIn()
-        widget._stayLoggedInBox = lambda: clicking("no", True)
-        gotNo = widget._askStayLoggedIn()
-        check("clicking Yes, and No with the box ticked, read back as those answers",
-              gotYes == (True, False) and gotNo == (False, True), (gotYes, gotNo))
+        got = {}
+        for which, tick in (("yes", False), ("no", True), ("no", False), ("escape", True)):
+            widget._stayLoggedInBox = lambda which=which, tick=tick: answering(which, tick)
+            got[(which, tick)] = widget._askStayLoggedIn()
+        del widget._stayLoggedInBox
+        check("the open dialog reads back Yes, No with the box ticked, No, and Escape",
+              got == {("yes", False): (True, False), ("no", True): (False, True),
+                      ("no", False): (False, False), ("escape", True): (False, True)},
+              got)
 
         client = _SavedLoginClient(SegQueue14Error)
         widget.logic.client = client

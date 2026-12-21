@@ -244,6 +244,12 @@ class Assignment14(AccessControlledModel):
         )
         if result is None:
             raise st.TransitionError(assignment['state'], event)
+        if assignment['state'] in st.OPEN_STATES and newState not in st.OPEN_STATES:
+            # Submitted (the submission supersedes it), released or expired: the
+            # latest draft a reviewer could open (D63) goes with the open lease.
+            from .activity import discardDraft
+
+            discardDraft(assignment['_id'])
         return result
 
     def heartbeat(self, assignment):

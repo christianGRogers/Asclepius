@@ -354,7 +354,7 @@ def test_the_archive_is_the_segqueue_extension_and_is_self_sufficient(tmp_path):
             "print(segqueue14.PROTOCOL_VERSION)")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "21"
+    assert out.stdout.strip() == "22"
 
 
 def test_a_half_downloaded_helper_is_never_a_cache_hit(tmp_path):
@@ -587,7 +587,7 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_16_and_protocol_21():
+def test_the_module_is_0_25_16_and_protocol_22():
     assert re.search(r'^__version__ = "0\.25\.16"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
@@ -596,7 +596,7 @@ def test_the_module_is_0_25_16_and_protocol_21():
         sys.path.append(sys_path)
     from segqueue14 import PROTOCOL_VERSION
 
-    assert PROTOCOL_VERSION == 21
+    assert PROTOCOL_VERSION == 22
 
 
 def test_comparing_never_writes_a_submission_a_draft_or_a_decision():

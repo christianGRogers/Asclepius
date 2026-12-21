@@ -785,6 +785,32 @@ mongosh --quiet girder --eval '
 earlier export's `manifest.json` (and whose `read.json` has no `exportedRole`) was
 exported from the annotator's read; export again and replace it.
 
+## Annotator activity for reviewers (plugin 0.8.0, protocol 22, D63)
+
+No step to run beyond `install`; **the deploy waits for the lead** (D63). What it adds:
+
+* Three new Mongo collections, created on first use: `segqueue14_activity`
+  (append-only login, heartbeat and case-open events), `segqueue14_session` (one
+  document per session) and `segqueue14_draft` (the latest draft per open
+  assignment). No password, token or key is stored: logins, times, counts, case ids
+  and the module version.
+* A new admin-only folder, `SegQueue/drafts/`, created on the first draft upload.
+  It holds at most one draft per open assignment; a draft is deleted when its
+  assignment is submitted, released or expires (and when a recalled read is put
+  back).
+* New routes: `POST session`, `POST session/heartbeat`, `POST assignment/{id}/open`,
+  `POST assignment/{id}/draft` (annotators), and `GET activity/annotators`,
+  `GET activity/annotator/{login}`, `GET activity/draft/{id}` and `.../download`
+  (reviewer group or admin; anyone else gets 403).
+
+Existing routes answer exactly as before. `assignment/{id}/heartbeat` takes an
+optional `activeSeconds` and now also counts as time online, from any module. A
+protocol-21 module (0.25.x) never calls the new routes; a protocol-22 module
+(0.26.0) records nothing and hides the reviewer section against a 0.7.x plugin.
+
+To remove the data: `db.segqueue14_activity.drop(); db.segqueue14_session.drop();
+db.segqueue14_draft.drop()` and delete `SegQueue/drafts/` in the Girder web UI.
+
 ## Rollback
 
 Nothing below touches the live SegQueue: SegQueue14 never wrote to `segqueue_*`, the
@@ -818,7 +844,8 @@ project lead decides SegQueue14's reads are not wanted. The CT volumes are in th
 
 ```sh
 mongosh mongodb://127.0.0.1:27017/girder --eval '
-  ["segqueue14_case","segqueue14_assignment","segqueue14_submission","segqueue14_review","segqueue14_note"]
+  ["segqueue14_case","segqueue14_assignment","segqueue14_submission","segqueue14_review","segqueue14_note",
+   "segqueue14_activity","segqueue14_session","segqueue14_draft"]
     .forEach(c => db.getCollection(c).drop());
   db.setting.deleteMany({key: /^segqueue14\./});
   db.user.updateMany({}, {$unset: {segqueue14Quota: ""}});'

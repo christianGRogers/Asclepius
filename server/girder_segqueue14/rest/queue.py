@@ -38,6 +38,7 @@ from segqueue.checksum import matches
 from segqueue14 import plan as sqplan
 from segqueue14 import protocol
 
+from ..activity import recordHeartbeatQuietly
 from ..constants import (
     BENCHMARK_NO_RELEASE_MESSAGE,
     ERR_BENCHMARK_NO_RELEASE,
@@ -64,6 +65,7 @@ from ..utils import (
     storedLabelHeader,
     submissionsFolder,
 )
+from .activity import clientVersionFrom
 
 
 def quotaRemaining(user):
@@ -501,12 +503,22 @@ class QueueResource14(Resource):
     @access.user
     @autoDescribeRoute(
         Description('Report that I am still working on this case.')
+        .notes('Also counts as time online (D63). A protocol-22 module sends '
+               '``activeSeconds``; an older one sends nothing and is answered as '
+               'before.')
         .param('assignmentId', 'The assignment being worked on.', paramType='path')
+        .param('activeSeconds', 'Seconds since the previous heartbeat in a minute '
+               'with an edit, effect use or view interaction (protocol 22).',
+               dataType='integer', required=False, default=0)
+        .param('clientVersion', 'The module version.', required=False)
     )
-    def heartbeat(self, assignmentId):
+    def heartbeat(self, assignmentId, activeSeconds, clientVersion):
         user = requireAnnotator(self.getCurrentUser())
         assignment = loadOwnAssignment(Assignment14(), assignmentId, user)
         Assignment14().heartbeat(assignment)
+        if assignment['userId'] == user['_id']:
+            recordHeartbeatQuietly(user, activeSeconds, assignment,
+                                   version=clientVersionFrom(clientVersion))
         return {'ok': True}
 
     # --------------------------------------------------------------- notes

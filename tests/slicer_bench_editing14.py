@@ -37,6 +37,11 @@ Measured, in order:
 * resident and peak memory (``/proc/self/status``) after each step.
 
 ``BENCH_MODULE`` picks the module version, as in the other bench.
+
+``BENCH_ACTIVITY=1`` (0.26.0 on, D63) turns the active-time counter on for the whole
+run, observed as the panel observes it: a press, wheel or key in any view and every
+``SegmentModified`` mark the current minute. Run it with 0 and 1 and compare scroll,
+paint and inverse cut; ``activity`` also records the cost of one ``markActive``.
 """
 
 import http.server
@@ -59,6 +64,7 @@ BRANCHES = int(os.environ.get("BENCH_BRANCHES", "8"))
 SCROLL_STEPS = int(os.environ.get("BENCH_SCROLL_STEPS", "30"))
 STROKES = int(os.environ.get("BENCH_STROKES", "5"))
 SERVER_DELAY = float(os.environ.get("BENCH_SERVER_DELAY", "3"))
+ACTIVITY = os.environ.get("BENCH_ACTIVITY", "0") == "1"
 
 #: The branches filled by a first selection, most of the tree.
 FILLED = ["D1", "D2", "S1", "OM1", "OM2", "PDA", "PLB", "Ramus", "D3", "S2", "RMA", "SN"]
@@ -264,6 +270,24 @@ def main():
 
     centre()
     renderAll()
+
+    # ------------------------------------------------- the activity counter
+    activity = {"on": False}
+    if ACTIVITY and getattr(module, "ACTIVITY_VIEW_EVENTS", None) and module.act:
+        logic.activeMinutes = module.act.ActiveMinutes()
+        interactors = [w.sliceView().interactor() for w in views.values()]
+        interactors.append(threeD.interactor())
+        for interactor in interactors:
+            for event in module.ACTIVITY_VIEW_EVENTS:
+                interactor.AddObserver(event, lambda *a: logic.markActive())
+        node.GetSegmentation().AddObserver(slicer.vtkSegmentation.SegmentModified,
+                                           lambda *a: logic.markActive())
+        began = time.perf_counter()
+        for _ in range(100000):
+            logic.markActive()
+        activity = {"on": True, "mark_us": round(
+            1e6 * (time.perf_counter() - began) / 100000, 3)}
+    result["activity"] = activity
 
     # ---------------------------------------------------------------- scroll
     scroll = {}
@@ -484,6 +508,8 @@ def main():
         network.update(background_calls(module, logic))
     server.shutdown()
     result["network"] = network
+    if activity["on"]:
+        activity["active_seconds_counted"] = logic.activeMinutes.take(time.time() + 120)
     result["memory"] = case.memory()
     return result
 

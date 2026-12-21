@@ -128,6 +128,7 @@ try:
     from segqueue.dataset import sniff_suffix, suffix_for
     from segqueue.segcheck import Geometry
     from segqueue import release as rel
+    from segqueue14 import activity as act
     from segqueue14 import compare
     from segqueue14 import labelfile
     from segqueue14 import labels
@@ -141,6 +142,7 @@ except ImportError as exc:  # pragma: no cover - surfaced in the UI instead
     labels = None
     labelfile = None
     compare = None
+    act = None
     _IMPORT_ERROR = str(exc)
 
 from SegQueue14Lib import (
@@ -157,11 +159,12 @@ from SegQueue14Lib import overlap, selection
 from SegQueue14Lib import copyparent
 from SegQueue14Lib import background, draftstate
 from SegQueue14Lib import savedlogin
+from SegQueue14Lib import activitylog
 from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.25.16"
+__version__ = "0.26.0"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -172,6 +175,11 @@ UPDATE_CHECK_HOURS = 6
 UPDATE_CHECK_DELAY_MS = 1200
 
 AUTOSAVE_SECONDS = 120
+#: D63: the view events that count as interaction for the active-time counter.
+ACTIVITY_VIEW_EVENTS = (
+    "LeftButtonPressEvent", "RightButtonPressEvent", "MiddleButtonPressEvent",
+    "MouseWheelForwardEvent", "MouseWheelBackwardEvent", "KeyPressEvent",
+)
 NOTES_REFRESH_SECONDS = 90
 HEARTBEAT_SECONDS = 300
 #: How often the panel collects the answers of its worker-thread calls (#417).
@@ -380,6 +388,13 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         #: The segmentation's state at the last draft save (#417): ``autosave``
         #: skips a save that would write the same draft again.
         self.draftState = draftstate.DraftState()
+        #: D63: the seconds in a minute with an edit, effect use or view
+        #: interaction, taken by each heartbeat (``segqueue14.activity``).
+        self.activeMinutes = act.ActiveMinutes() if act is not None else None
+        #: D63: which drafts still have to go to the server, and when they may.
+        self.draftUploads = activitylog.DraftUploads()
+        #: Whether the last ``autosave`` wrote a new draft (not "unchanged").
+        self.autosaveWrote = False
 
     # ------------------------------------------------------------ session
 
@@ -456,6 +471,70 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         hidden: there, a case marked by hand would still be served."""
         return bool(self.loggedIn and self.project is not None
                     and protocol.supports_defect(self.project.protocol_version))
+
+    def supportsActivity(self):
+        """Whether the server records activity for reviewers (protocol 22, D63).
+        An older server reports an older protocol at login: then nothing is
+        recorded and the reviewer's "Logins and live sessions" stays hidden."""
+        return bool(self.project is not None and act is not None
+                    and protocol.supports_activity(self.project.protocol_version)
+                    and self.loggedIn)
+
+    def markActive(self):
+        """An edit, an effect use or a view interaction just happened (D63). One
+        integer comparison; called from observers, so it never raises."""
+        if self.activeMinutes is not None:
+            self.activeMinutes.mark()
+
+    def sessionStartCall(self):
+        """Recording this login (D63) as a call for a worker thread, or None."""
+        if not self.supportsActivity():
+            return None
+        client = self._workerClient()
+        # Activity before this login is not this session's.
+        self.activeMinutes = act.ActiveMinutes()
+        return client.startSession
+
+    def caseOpenedCall(self, kind):
+        """Recording the case just opened (D63) as a call for a worker, or None."""
+        if self.assignment is None or not self.supportsActivity():
+            return None
+        client = self._workerClient()
+        assignmentId = self.assignment.assignment_id
+        return lambda: client.caseOpened(assignmentId, kind)
+
+    def draftUploadCall(self, now=None):
+        """``(assignmentId, call)`` uploading the latest draft (D63) on a worker
+        thread, or None when there is nothing new or it is too soon. The draft is
+        copied first, here on the UI thread, so the next autosave can never
+        rewrite the file under the upload."""
+        if self.assignment is None or not self.supportsActivity():
+            return None
+        assignmentId = self.assignment.assignment_id
+        if not self.draftUploads.due(assignmentId, now=now):
+            return None
+        path = self.cache.workPath(assignmentId)
+        folderId = getattr(self.project, "upload_folder_id", "") or ""
+        if not folderId or not os.path.isfile(path):
+            return None
+        handle, copy = tempfile.mkstemp(suffix=".seg.nrrd", prefix="segqueue14-draft-")
+        os.close(handle)
+        try:
+            shutil.copyfile(path, copy)
+        except OSError:
+            _removeQuietly(copy)
+            return None
+        self.draftUploads.started(assignmentId, now=now)
+        client = self._workerClient()
+
+        def upload():
+            try:
+                return client.saveDraft(assignmentId, copy, folderId,
+                                        labelFormat="slicer-seg-nrrd")
+            finally:
+                _removeQuietly(copy)
+
+        return assignmentId, upload
 
     def mySubmissions(self, offset=0):
         """``(rows, total)``: my submitted, not yet approved reads, newest first."""
@@ -1745,6 +1824,7 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         self.draftState.forget()
         if purge and self.assignment is not None:
             self.cache.purge(self.assignment.assignment_id)
+            self.draftUploads.forget(self.assignment.assignment_id)
         self.assignment = None
         self._sessionStart = None
         self.caseExtendedMode = False
@@ -1804,6 +1884,7 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         self.bankTime()
         path = self.cache.workPath(self.assignment.assignment_id)
         segmentation = self.segmentationNode.GetSegmentation()
+        self.autosaveWrote = False
         if self.draftState.unchanged(segmentation, path):
             return True
         try:
@@ -1817,6 +1898,10 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             return False
         self.draftState.saved(segmentation, path)
         self.cache.update(self.assignment.assignment_id, workPath=path)
+        self.autosaveWrote = True
+        # D63: a changed draft also goes to the server, off the UI thread and at
+        # most every five minutes (``draftUploadCall``).
+        self.draftUploads.changed(self.assignment.assignment_id)
         return True
 
     # ------------------------------------------------------------- notes
@@ -1871,12 +1956,25 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
 
     def heartbeatCall(self):
         """``heartbeat`` as a call for a worker thread (#417), or None when there is
-        nothing to send. Everything it needs is read now, on the UI thread."""
-        if self.assignment is None or not self.loggedIn:
-            return None
+        nothing to send. Everything it needs is read now, on the UI thread.
+
+        On a protocol-22 server (D63) it carries the active seconds since the last
+        one, and is sent with no case open too (``sessionHeartbeat``), so time
+        online counts. On an older server it is exactly what it was.
+        """
+        if not self.supportsActivity():
+            # The old call, in the old order: nothing to send without a case.
+            if self.assignment is None or not self.loggedIn:
+                return None
+            client = self._workerClient()
+            assignmentId = self.assignment.assignment_id
+            return lambda: client.heartbeat(assignmentId)
+        active = self.activeMinutes.take() if self.activeMinutes is not None else 0
         client = self._workerClient()
+        if self.assignment is None:
+            return lambda: client.sessionHeartbeat(active)
         assignmentId = self.assignment.assignment_id
-        return lambda: client.heartbeat(assignmentId)
+        return lambda: client.heartbeat(assignmentId, active)
 
     def caseNotesCall(self, caseId, limit=None):
         """``caseNotesFor`` as a call for a worker thread (#417), or None."""
@@ -2341,6 +2439,18 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
             if node is not None and slicer.mrmlScene.IsNodePresent(node):
                 slicer.mrmlScene.RemoveNode(node)
 
+    def fetchDraft(self, case):
+        """Download an annotator's latest draft and its CT for a reviewer (D63):
+        ``(volumePath, draftPath, DraftInfo)``. Read-only: nothing is ever written
+        back to the annotator's draft or assignment."""
+        info = self.client.draftInfo(case.assignment_id)
+        directory = self.reviewDir()
+        volumePath = os.path.join(directory, "draft-volume.nii.gz")
+        draftPath = os.path.join(directory, "draft.seg.nrrd")
+        self.client.downloadCaseVolume(info.case_id or case.case_id, volumePath)
+        self.client.downloadDraft(case.assignment_id, draftPath)
+        return self.correctSuffix(volumePath), draftPath, info
+
     def reviewDir(self):
         """The scratch directory under the cache root that review work goes to."""
         directory = os.path.join(self.cache.root, "review")
@@ -2528,6 +2638,14 @@ def _geometryOf(node):
     return Geometry(size=tuple(image.GetDimensions()),
                     spacing=tuple(node.GetSpacing()),
                     origin=tuple(node.GetOrigin()))
+
+
+def _removeQuietly(path):
+    """Delete a scratch file; a file already gone, or locked, is not an error."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def _storedCacheRoot():
@@ -2741,6 +2859,18 @@ def _newestFirst(rows):
 
 class SegQueue14Widget(ScriptedLoadableModuleWidget):
     def __init__(self, parent=None):
+        # D63, before the base class: without a parent it calls ``setup`` from
+        # its own ``__init__``, and ``setup`` adds observers to the first list.
+        #: ``[(vtk object, observer tag)]`` feeding the active-time counter
+        #: from the slice and 3D views and the segmentation being edited.
+        self._activityObservations = []
+        #: D63, reviewers: the "Logins and live sessions" rows, the sort the header
+        #: asked for, the selected annotator's cases, and the draft on screen.
+        self._activityRows = []
+        self._activitySort = (1, False)
+        self._activityCases = []
+        self._viewingDraft = None
+        self._segmentActivityObservation = None
         ScriptedLoadableModuleWidget.__init__(self, parent)
         self.logic = None
         self.editorWidget = None
@@ -2809,9 +2939,16 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._buildEditorSection()
         self._buildSubmitSection()
         self._buildReviewSection()
+        self._buildActivitySection()
         self.layout.addStretch(1)
 
         self._startTimers()
+        self._watchActivity()
+        # D63: views a layout change creates are watched too. No layout manager
+        # without a main window (--no-main-window): nothing to watch then.
+        layoutManager = slicer.app.layoutManager()
+        if layoutManager is not None:
+            layoutManager.layoutChanged.connect(self._onLayoutChanged)
         self._updateEnabled()
         # A saved login (D62): deferred so the panel is drawn before the network call.
         if savedlogin.hasSavedLogin(self._settings()):
@@ -2970,6 +3107,10 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         case, and empty the thread unless a case of one's own is showing it."""
         self._claimedSubmission = None
         self._reviewCaseId = ""
+        self._viewingDraft = None
+        label = getattr(self, "draftLabel", None)
+        if label is not None:
+            label.setVisible(False)
         if self.logic is None or self.logic.assignment is None:
             self._renderNotes([])
 
@@ -3600,7 +3741,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             slicer.util.errorDisplay(str(exc))
             self.onRefreshMySubmissions()
             return
-        self._openAssignment(assignment)
+        self._openAssignment(assignment, recalled=True)
         self.onRefreshMySubmissions()
 
     def _buildEditorSection(self):
@@ -4136,6 +4277,212 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.assignButton.clicked.connect(self.onAssignCase)
         assignRow.addWidget(self.assignButton)
         layout.addLayout(assignRow)
+
+    # -------------------------------------------- logins and live sessions (D63)
+
+    def _buildActivitySection(self):
+        """"Logins and live sessions" (D63, protocol 22), for reviewers.
+
+        One row per annotator: online now, last login, last active, time active
+        and online, cases opened, submissions and the case open now. Selecting one
+        lists every case they opened -- with "Open draft (not submitted)" where a
+        draft is on the server -- and their sessions. Fetched when the section is
+        opened and on Refresh only: folded, it never polls.
+        """
+        box = ctk.ctkCollapsibleButton()
+        box.text = "Logins and live sessions"
+        box.collapsed = True
+        box.setVisible(False)
+        self.layout.addWidget(box)
+        self.activityBox = box
+        layout = qt.QVBoxLayout(box)
+        layout.setSpacing(6)
+
+        top = qt.QHBoxLayout()
+        self.activityStatus = _muted(qt.QLabel(""))
+        top.addWidget(self.activityStatus, 1)
+        self.refreshActivityButton = qt.QPushButton("Refresh")
+        self.refreshActivityButton.setToolTip(
+            "Reload. The list is fetched when this section is opened and when you "
+            "press Refresh, never in the background.")
+        self.refreshActivityButton.clicked.connect(self.onRefreshActivity)
+        top.addWidget(self.refreshActivityButton)
+        layout.addLayout(top)
+
+        self.activityTable = qt.QTableWidget()
+        headers = [h for h, _, _ in activitylog.ANNOTATOR_COLUMNS]
+        self.activityTable.setColumnCount(len(headers))
+        self.activityTable.setHorizontalHeaderLabels(headers)
+        _tidyTable(self.activityTable, [18, 90, 128, 128, 80, 80, 80, 60, 60, 120], 140)
+        self.activityTable.setSelectionBehavior(qt.QAbstractItemView.SelectRows)
+        self.activityTable.setSelectionMode(qt.QAbstractItemView.SingleSelection)
+        self.activityTable.setToolTip(
+            "Click a column header to sort by it; click it again to reverse. Times "
+            "are US Eastern; the week starts Monday 00:00.")
+        self.activityTable.horizontalHeader().sectionClicked.connect(
+            self.onActivitySort)
+        self.activityTable.itemSelectionChanged.connect(self.onActivitySelected)
+        layout.addWidget(self.activityTable)
+
+        layout.addWidget(_caption("Every case the selected annotator opened."))
+        self.activityCasesTable = qt.QTableWidget()
+        self.activityCasesTable.setColumnCount(len(activitylog.CASE_COLUMNS))
+        self.activityCasesTable.setHorizontalHeaderLabels(list(activitylog.CASE_COLUMNS))
+        _tidyTable(self.activityCasesTable, [120, 128, 128, 44, 64, 80, 150], 110)
+        self.activityCasesTable.setSelectionMode(qt.QAbstractItemView.NoSelection)
+        layout.addWidget(self.activityCasesTable)
+
+        layout.addWidget(_caption("Their sessions, newest first."))
+        self.activitySessionsTable = qt.QTableWidget()
+        self.activitySessionsTable.setColumnCount(len(activitylog.SESSION_COLUMNS))
+        self.activitySessionsTable.setHorizontalHeaderLabels(
+            list(activitylog.SESSION_COLUMNS))
+        _tidyTable(self.activitySessionsTable, [128, 128, 70, 70], 90)
+        self.activitySessionsTable.setSelectionMode(qt.QAbstractItemView.NoSelection)
+        layout.addWidget(self.activitySessionsTable)
+
+        self.draftLabel = qt.QLabel("")
+        self.draftLabel.setWordWrap(True)
+        self.draftLabel.setVisible(False)
+        layout.addWidget(self.draftLabel)
+
+        box.toggled.connect(self.onActivityToggled)
+
+    def _updateActivityVisible(self, reviewer=None):
+        """Shown only to a reviewer on a protocol-22 server (D63)."""
+        if reviewer is None:
+            reviewer = not self.reviewBox.isHidden()
+        shown = bool(reviewer and self.logic is not None and self.logic.supportsActivity())
+        self.activityBox.setVisible(shown)
+        if not shown:
+            self._activityRows, self._activityCases = [], []
+            self.activityTable.setRowCount(0)
+            self.activityCasesTable.setRowCount(0)
+            self.activitySessionsTable.setRowCount(0)
+            self.activityStatus.setText("")
+        elif not self.activityBox.collapsed:
+            self.onRefreshActivity()
+
+    def onActivityToggled(self, expanded):
+        if expanded:
+            self.onRefreshActivity()
+
+    def onRefreshActivity(self):
+        if self.logic is None or not self.logic.supportsActivity():
+            return
+        selected = self._selectedActivityLogin()
+        with _busy():
+            try:
+                self._activityRows = self.logic.client.activityAnnotators()
+            except SegQueueError as exc:
+                self.activityStatus.setText("Could not load: {}".format(exc))
+                return
+        online = sum(1 for r in self._activityRows if r.online_now)
+        self.activityStatus.setText("{} annotators, {} online now".format(
+            len(self._activityRows), online))
+        self._fillActivityTable(selected)
+
+    def onActivitySort(self, column):
+        current, descending = self._activitySort
+        self._activitySort = (column, not descending if column == current else False)
+        self._fillActivityTable(self._selectedActivityLogin())
+
+    def _fillActivityTable(self, selectLogin=""):
+        column, descending = self._activitySort
+        rows = activitylog.sort_annotators(self._activityRows, column, descending)
+        self._activityRows = rows
+        table = self.activityTable
+        table.blockSignals(True)
+        table.clearSelection()
+        table.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            for c, text in enumerate(activitylog.annotator_cells(row)):
+                item = qt.QTableWidgetItem(text)
+                if c == 0:
+                    item.setToolTip("Online now" if row.online_now else "Not online")
+                    if row.online_now:
+                        item.setForeground(qt.QBrush(qt.QColor("#2e7d32")))
+                table.setItem(r, c, item)
+        table.blockSignals(False)
+        index = next((i for i, row in enumerate(rows) if row.login == selectLogin), -1)
+        if index >= 0:
+            table.selectRow(index)
+        else:
+            self.onActivitySelected()
+
+    def _selectedActivityLogin(self):
+        rows = self.activityTable.selectionModel().selectedRows()
+        if not rows:
+            return ""
+        index = rows[0].row()
+        return self._activityRows[index].login if 0 <= index < len(self._activityRows) else ""
+
+    def onActivitySelected(self):
+        login = self._selectedActivityLogin()
+        self._activityCases = []
+        sessions = []
+        if login and self.logic is not None and self.logic.supportsActivity():
+            try:
+                detail = self.logic.client.activityAnnotator(login)
+                self._activityCases, _ = detail["cases"]
+                sessions, _ = detail["sessions"]
+            except SegQueueError as exc:
+                self.activityStatus.setText("Could not load {}: {}".format(login, exc))
+        self._fillActivityCases()
+        table = self.activitySessionsTable
+        table.setRowCount(len(sessions))
+        for r, session in enumerate(sessions):
+            for c, text in enumerate(activitylog.session_cells(session)):
+                table.setItem(r, c, qt.QTableWidgetItem(text))
+
+    def _fillActivityCases(self):
+        table = self.activityCasesTable
+        last = len(activitylog.CASE_COLUMNS) - 1
+        table.setRowCount(0)
+        table.setRowCount(len(self._activityCases))
+        for r, case in enumerate(self._activityCases):
+            for c, text in enumerate(activitylog.case_cells(case)):
+                table.setItem(r, c, qt.QTableWidgetItem(text))
+            if activitylog.draft_openable(case):
+                button = _link(qt.QPushButton("Open draft (not submitted)"))
+                button.setToolTip(
+                    "Loads the annotator's latest saved draft and the CT, read-only. "
+                    "Nothing is submitted, scored or written back.")
+                button.clicked.connect(
+                    lambda _checked=False, index=r: self.onOpenDraft(index))
+                table.setCellWidget(r, last, button)
+            else:
+                table.setItem(r, last, qt.QTableWidgetItem(""))
+
+    def onOpenDraft(self, index):
+        """Load an annotator's latest draft and its CT, read-only (D63): no
+        submit, no score, and the Segment Editor stays disabled."""
+        if not 0 <= index < len(self._activityCases):
+            return
+        case = self._activityCases[index]
+        if self.logic.assignment is not None:
+            slicer.util.errorDisplay(
+                "You have a case of your own open. Submit it or give it back "
+                "before opening a draft -- opening it clears the scene.")
+            return
+        with _busy():
+            try:
+                volumePath, draftPath, info = self.logic.fetchDraft(case)
+            except SegQueueError as exc:
+                slicer.util.errorDisplay(str(exc))
+                return
+            self._endReview()
+            if not self._loadReviewScene(volumePath, draftPath, {}, what="draft"):
+                return
+        self._viewingDraft = info
+        label = activitylog.draft_label(info.saved_at)
+        self.draftLabel.setText("<b>{}</b>: {} by {}".format(
+            _escape(label), _escape(info.case_name or case.case_name),
+            _escape(info.login)))
+        self.draftLabel.setVisible(True)
+        self.reviewStatusLabel.setText("<b>{}</b>".format(_escape(label)))
+        self._updateReviewEnabled()
+        self._updateEnabled()
 
     # ------------------------------------------------- compare reads (#335)
 
@@ -4701,6 +5048,60 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                 os.path.join(directory, _safeName(entry.get("submissionName"),
                                                   "submission.seg.nrrd")))
 
+    def _loadReviewScene(self, volumePath, segPath, entry, what="submission"):
+        """Clear the scene and load a read over its CT, as "Open submission" does:
+        the project names, the read's ticks and extended classes, the four-up
+        layout and the 3D view. Shared by "Open submission" and "Open draft (not
+        submitted)" (D63). Returns False when Slicer could not open the files."""
+        self.logic.closeComparison()
+        slicer.mrmlScene.Clear(False)
+        try:
+            volumeNode = slicer.util.loadVolume(volumePath)
+            segmentationNode = slicer.util.loadSegmentation(segPath)
+        except Exception:
+            slicer.util.errorDisplay(
+                "The {} downloaded but Slicer could not open it:\n\n".format(what)
+                + traceback.format_exc())
+            return False
+        slicer.util.setSliceViewerLayers(background=volumeNode, fit=True)
+        self.logic.volumeNode = volumeNode
+        self.logic.segmentationNode = segmentationNode
+        # D53: the CT as the read's reference geometry, as an own case has it, so
+        # every per-class read (``_segmentHasContent``) works on a reviewer's
+        # panel too; without one Slicer refuses them.
+        segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)
+        # A class stack (0.17.0 on, D39) loads as the four named classes,
+        # each whole, overlaps visible. An older labelmap submission comes
+        # back as Segment_1, Segment_2 ... in colours Slicer chose; its label
+        # values are the protocol's, which is enough to put the names back.
+        self.logic.applyProjectNames()
+        # D47: the read's ticks (kept on revise, not shown: D54), and the case's
+        # extended-mode flag, from the server's row; the file's header if the
+        # server is too old to send them.
+        self.logic.setCompleteGroups(self._reviewCompleteGroups(entry, segPath))
+        self.logic.caseExtendedMode = bool(entry.get("extendedMode"))
+        self.logic.caseFlaggedExtended = self.logic.caseExtendedMode
+        # D44: an extended read loads with all its classes, whatever the toggle
+        # says; with the toggle on (or a flagged case), a four-class read gets
+        # the 17, empty -- never from the seed, in a reviewer's panel (D51 b).
+        # D53: a read with work in its extended classes shows them, toggle or
+        # not (it was always opened whole, D44); nothing is ever removed.
+        self.logic.extendedView.reset()
+        self.logic.extendedWorkOpened = False
+        self.logic.showExtendedIfWorked()
+        if self.logic.extendedOn():
+            self.logic.addExtendedClasses()
+        self.logic.applyViewPreset()
+        self._bindEditor(segmentationNode, volumeNode)
+        slicer.app.layoutManager().setLayout(
+            slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
+        # Built and shown before centring, not after: the camera is fitted to
+        # the bounds of the actors in the renderer, so centring an empty 3D
+        # view frames nothing and the submission opens off screen.
+        self.logic.showSubmissionIn3d()
+        self.logic.centre3d()
+        return True
+
     def onOpenReview(self):
         """Load a submission into the scene, whichever one is selected."""
         entry = self._selectedSubmission()
@@ -4728,53 +5129,8 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             # Last line of defence on the name, for a server too old to send it.
             volumePath = self.logic.correctSuffix(volumePath)
 
-            self.logic.closeComparison()
-            slicer.mrmlScene.Clear(False)
-            try:
-                volumeNode = slicer.util.loadVolume(volumePath)
-                segmentationNode = slicer.util.loadSegmentation(segPath)
-            except Exception:
-                slicer.util.errorDisplay(
-                    "The submission downloaded but Slicer could not open it:\n\n"
-                    + traceback.format_exc())
+            if not self._loadReviewScene(volumePath, segPath, entry):
                 return
-            slicer.util.setSliceViewerLayers(background=volumeNode, fit=True)
-            self.logic.volumeNode = volumeNode
-            self.logic.segmentationNode = segmentationNode
-            # D53: the CT as the read's reference geometry, as an own case has it, so
-            # every per-class read (``_segmentHasContent``) works on a reviewer's
-            # panel too; without one Slicer refuses them.
-            segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)
-            # A class stack (0.17.0 on, D39) loads as the four named classes,
-            # each whole, overlaps visible. An older labelmap submission comes
-            # back as Segment_1, Segment_2 ... in colours Slicer chose; its label
-            # values are the protocol's, which is enough to put the names back.
-            self.logic.applyProjectNames()
-            # D47: the read's ticks (kept on revise, not shown: D54), and the case's
-            # extended-mode flag, from the server's row; the file's header if the
-            # server is too old to send them.
-            self.logic.setCompleteGroups(self._reviewCompleteGroups(entry, segPath))
-            self.logic.caseExtendedMode = bool(entry.get("extendedMode"))
-            self.logic.caseFlaggedExtended = self.logic.caseExtendedMode
-            # D44: an extended read loads with all its classes, whatever the toggle
-            # says; with the toggle on (or a flagged case), a four-class read gets
-            # the 17, empty -- never from the seed, in a reviewer's panel (D51 b).
-            # D53: a read with work in its extended classes shows them, toggle or
-            # not (it was always opened whole, D44); nothing is ever removed.
-            self.logic.extendedView.reset()
-            self.logic.extendedWorkOpened = False
-            self.logic.showExtendedIfWorked()
-            if self.logic.extendedOn():
-                self.logic.addExtendedClasses()
-            self.logic.applyViewPreset()
-            self._bindEditor(segmentationNode, volumeNode)
-            slicer.app.layoutManager().setLayout(
-                slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
-            # Built and shown before centring, not after: the camera is fitted to
-            # the bounds of the actors in the renderer, so centring an empty 3D
-            # view frames nothing and the submission opens off screen.
-            self.logic.showSubmissionIn3d()
-            self.logic.centre3d()
 
         self._claimedSubmission = submissionId
         self._reviewCaseId = str(entry.get("caseId") or "")
@@ -5038,6 +5394,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._saveNoteDraft()
         if self.logic is not None:
             self.logic.autosave()
+        self._unwatchActivity()
         self._watchSelection(None)
         if self.editorWidget is not None:
             self.editorWidget.setMRMLScene(None)
@@ -5094,9 +5451,15 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                     project.quota_remaining)))
         self.loginBox.collapsed = True
 
-        self.reviewBox.setVisible(self.logic.isReviewer())
+        reviewer = self.logic.isReviewer()
+        self.reviewBox.setVisible(reviewer)
         self._updateDefectControls()
         self._updateMySubmissionsVisible()
+        self._updateActivityVisible(reviewer)
+        # D63: the login is recorded on a protocol-22 server, off the UI thread.
+        call = self.logic.sessionStartCall()
+        if call is not None:
+            self.background.run("session", call)
         self._updateEnabled()
 
     # ------------------------------------------------- open at startup (D62)
@@ -5244,6 +5607,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.reviewBox.setVisible(False)
         self._updateDefectControls()
         self._updateMySubmissionsVisible()
+        self._updateActivityVisible(False)
         self._bindEditor(None, None)
         self._loadExtendedSetting("")
         self._updateEnabled()
@@ -5286,6 +5650,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                 # fresh cases is exactly what the concurrency limit exists to
                 # prevent, and the server would refuse anyway.
                 outstanding = self.logic.outstanding()
+                fresh = not outstanding
                 assignment = outstanding[0] if outstanding else self.logic.requestNext()
             except SegQueueError as exc:
                 slicer.util.errorDisplay(str(exc))
@@ -5296,9 +5661,12 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
                 "means the pool is finished, or every remaining case has already "
                 "been shown to you. Check with the study coordinator.")
             return
-        self._openAssignment(assignment)
+        self._openAssignment(assignment, fresh=fresh)
 
-    def _openAssignment(self, assignment):
+    def _openAssignment(self, assignment, fresh=False, recalled=False):
+        """Open one of my cases. ``fresh``: just served by /next; ``recalled``:
+        just taken back from "My submissions" -- both only say how it was opened,
+        for the reviewers' record (D63)."""
         self.progressBar.setVisible(True)
         self.progressBar.setValue(0)
 
@@ -5341,6 +5709,12 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self.logic.centre3d()
         self._updateExtendedBox()
         self._applyExtendedView()
+
+        # D63: which case was opened, and how, on a protocol-22 server.
+        call = self.logic.caseOpenedCall(
+            activitylog.open_kind(assignment, fresh=fresh, recalled=recalled))
+        if call is not None:
+            self.background.run("opened", call)
 
         self.caseBox.collapsed = False
         # Left open on purpose: it is now the whole interface. Every effect, the
@@ -5430,6 +5804,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         except AttributeError:  # pragma: no cover - Slicer < 5.2 naming
             self.editorWidget.setMasterVolumeNode(volumeNode)
 
+        self._watchSegmentActivity(segmentationNode)
         if segmentationNode is not None:
             # "Modify other segments: Allow overlap" (D39, D44): painting one class
             # never erases another. Slicer's default is "Overwrite all", which took
@@ -5448,22 +5823,102 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
             self._showSelected.update(self.editorNode, force=True)
         self._updateCopyParent()
 
+    # ------------------------------------------------------ active time (D63)
+
+    def _watchActivity(self):
+        """Feed the active-time counter from every slice and 3D view: a button
+        press, a wheel step or a key in a view marks the current minute
+        (``SegQueue14Logic.markActive``). Mouse moves are not watched: hovering is
+        not working, and they are the one event frequent enough to cost anything.
+        Idempotent; a layout change adds the views it created."""
+        layoutManager = slicer.app.layoutManager()
+        if layoutManager is None:
+            return
+        interactors = []
+        for name in layoutManager.sliceViewNames():
+            widget = layoutManager.sliceWidget(name)
+            if widget is not None:
+                interactors.append(widget.sliceView().interactor())
+        for index in range(layoutManager.threeDViewCount):
+            interactors.append(layoutManager.threeDWidget(index).threeDView().interactor())
+        for interactor in interactors:
+            if interactor is None or any(o is interactor
+                                         for o, _ in self._activityObservations):
+                continue
+            for event in ACTIVITY_VIEW_EVENTS:
+                tag = interactor.AddObserver(event, self._onActivity)
+                self._activityObservations.append((interactor, tag))
+
+    def _watchSegmentActivity(self, segmentationNode):
+        """An edit to the segmentation being worked on marks the minute too: the
+        end of every paint, scissors or effect stroke (D63)."""
+        if self._segmentActivityObservation is not None:
+            old, tag = self._segmentActivityObservation
+            try:
+                old.RemoveObserver(tag)
+            except Exception:
+                pass
+            self._segmentActivityObservation = None
+        if segmentationNode is None:
+            return
+        segmentation = segmentationNode.GetSegmentation()
+        tag = segmentation.AddObserver(slicer.vtkSegmentation.SegmentModified,
+                                       self._onActivity)
+        self._segmentActivityObservation = (segmentation, tag)
+
+    def _unwatchActivity(self):
+        for observed, tag in self._activityObservations:
+            try:
+                observed.RemoveObserver(tag)
+            except Exception:
+                pass
+        self._activityObservations = []
+        self._watchSegmentActivity(None)
+
+    def _onActivity(self, caller=None, event=None):
+        logic = self.logic
+        if logic is not None:
+            logic.markActive()
+
+    def _onLayoutChanged(self, layout=None):
+        self._watchActivity()
+
     # -------------------------------------------------------------- actions
 
     def onSaveDraft(self):
         self._saveNoteDraft()
         if self.logic.autosave():
             self.saveStatusLabel.setText("Draft saved.")
+            self._uploadDraft()
         else:
             self.saveStatusLabel.setText("Nothing to save yet.")
 
     def onAutosave(self):
         self.logic.autosave()
         self._saveNoteDraft()
+        self._uploadDraft()
+
+    def _uploadDraft(self):
+        """D63: the latest changed draft goes to the server on a worker thread, at
+        most every five minutes per case. A failure is silent and tried again at a
+        later autosave; nothing waits for it and nothing is shown."""
+        if self.background.busy("draft"):
+            return
+        pending = self.logic.draftUploadCall()
+        if pending is None:
+            return
+        assignmentId, call = pending
+        uploads = self.logic.draftUploads
+        self.background.run(
+            "draft", call,
+            lambda result, error: uploads.finished(assignmentId, error is None))
 
     def onHeartbeat(self):
         """On a worker thread (#417): a slow server no longer freezes Slicer. The
-        answer is not needed, so nothing waits for it."""
+        answer is not needed, so nothing waits for it. Skipped while the last one
+        is still running, so its active seconds are not taken and lost (D63)."""
+        if self.background.busy("heartbeat"):
+            return
         call = self.logic.heartbeatCall()
         if call is not None:
             self.background.run("heartbeat", call)

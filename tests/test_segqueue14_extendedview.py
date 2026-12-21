@@ -125,7 +125,8 @@ def test_a_class_that_cannot_be_read_is_never_taken_for_empty():
     fallback = body[body.index("except Exception:"):]
     assert "GetSegmentBinaryLabelmapRepresentation" in fallback
     assert fallback.rstrip().split("\n")[-2].strip() == "return True"
+    # "Open submission" loads through the scene load it shares with drafts (D63).
     review = next(n for n in ast.walk(tree)
-                  if isinstance(n, ast.FunctionDef) and n.name == "onOpenReview")
+                  if isinstance(n, ast.FunctionDef) and n.name == "_loadReviewScene")
     assert "SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)" in \
         ast.get_source_segment(source, review)

@@ -1774,16 +1774,20 @@ def run_my_submissions():
             say("no screenshot:", traceback.format_exc().splitlines()[-1])
 
         slicer.util.errorDisplay = lambda text, *a, **k: shown.append(text)
-        widget._openAssignment = lambda assignment: opened.append(assignment)
+        openKinds = []
+        # 0.26.0 (D63): the open is reported as a recall, so the stub takes the kind.
+        widget._openAssignment = lambda assignment, fresh=False, recalled=False: (
+            openKinds.append((fresh, recalled)) or opened.append(assignment))
         buttons[2].click()
         check("  a refusal shows the server's sentence and opens nothing",
               shown == [protocol.RECALL_MESSAGES[protocol.ERR_RECALL_HOLDING]]
               and opened == [], shown)
         # The refusal reloaded the list, so the row's button is a new one.
         table.cellWidget(0, 2).click()
-        check("  Revise opens the recalled case",
+        check("  Revise opens the recalled case, recorded as a recall (D63)",
               [a.assignment_id for a in opened] == ["a1"]
-              and ("recall", "a1") in logic.client.calls, logic.client.calls)
+              and ("recall", "a1") in logic.client.calls
+              and openKinds == [(False, True)], (logic.client.calls, openKinds))
 
         # 0.22.1: while the recalled case is open the release button reads
         # "Discard changes and close", and its question says the read goes back.
@@ -4258,6 +4262,7 @@ def run_activity():
     import shutil
 
     import numpy as np
+    import qt
     import vtk
 
     import slicer
@@ -4354,6 +4359,7 @@ def run_activity():
     client = Client()
     logic.client = client
     shown = []
+    layoutManager, viewport = _ensureLayout(slicer, qt)  # noqa: F841  (kept alive)
     realError = slicer.util.errorDisplay
     slicer.util.errorDisplay = lambda text, *a, **k: shown.append(text)
     try:

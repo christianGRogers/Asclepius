@@ -341,3 +341,40 @@ def test_the_transparency_line(path):
         assert "act.TRANSPARENCY_LINE" in build and "form.addRow(self.transparencyLabel)" in build
     else:
         assert line in text
+
+
+def test_setup_survives_no_layout_manager():
+    """Without a main window Slicer has no layout manager: the layout-change
+    hook is connected only when there is one (found by the in-Slicer self-test)."""
+    import ast
+    import pathlib
+
+    source = (pathlib.Path(__file__).resolve().parents[1]
+              / "slicer" / "SegQueue14" / "SegQueue14.py").read_text()
+    tree = ast.parse(source)
+    setup = next(n for c in tree.body if isinstance(c, ast.ClassDef)
+                 and c.name == "SegQueue14Widget" for n in c.body
+                 if isinstance(n, ast.FunctionDef) and n.name == "setup")
+    text = ast.get_source_segment(source, setup)
+    assert "slicer.app.layoutManager().layoutChanged" not in text
+    assert "if layoutManager is not None:" in text
+
+
+def test_activity_attributes_exist_before_setup():
+    """Without a parent, Slicer's base widget calls ``setup`` from its own
+    ``__init__``: the D63 attributes ``setup`` uses are set before that call
+    (found by the in-Slicer self-test)."""
+    import ast
+    import pathlib
+
+    source = (pathlib.Path(__file__).resolve().parents[1]
+              / "slicer" / "SegQueue14" / "SegQueue14.py").read_text()
+    tree = ast.parse(source)
+    init = next(n for c in tree.body if isinstance(c, ast.ClassDef)
+                and c.name == "SegQueue14Widget" for n in c.body
+                if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+    text = ast.get_source_segment(source, init)
+    base = text.index("ScriptedLoadableModuleWidget.__init__")
+    for name in ("_activityObservations", "_activityRows", "_activitySort",
+                 "_activityCases", "_viewingDraft", "_segmentActivityObservation"):
+        assert -1 < text.index("self.{} =".format(name)) < base, name

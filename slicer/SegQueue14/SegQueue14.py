@@ -476,8 +476,9 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         """Whether the server records activity for reviewers (protocol 22, D63).
         An older server reports an older protocol at login: then nothing is
         recorded and the reviewer's "Logins and live sessions" stays hidden."""
-        return bool(self.loggedIn and self.project is not None and act is not None
-                    and protocol.supports_activity(self.project.protocol_version))
+        return bool(self.project is not None and act is not None
+                    and protocol.supports_activity(self.project.protocol_version)
+                    and self.loggedIn)
 
     def markActive(self):
         """An edit, an effect use or a view interaction just happened (D63). One
@@ -1961,10 +1962,9 @@ class SegQueue14Logic(ScriptedLoadableModuleLogic):
         one, and is sent with no case open too (``sessionHeartbeat``), so time
         online counts. On an older server it is exactly what it was.
         """
-        if not self.loggedIn:
-            return None
         if not self.supportsActivity():
-            if self.assignment is None:
+            # The old call, in the old order: nothing to send without a case.
+            if self.assignment is None or not self.loggedIn:
                 return None
             client = self._workerClient()
             assignmentId = self.assignment.assignment_id
@@ -2859,6 +2859,18 @@ def _newestFirst(rows):
 
 class SegQueue14Widget(ScriptedLoadableModuleWidget):
     def __init__(self, parent=None):
+        # D63, before the base class: without a parent it calls ``setup`` from
+        # its own ``__init__``, and ``setup`` adds observers to the first list.
+        #: ``[(vtk object, observer tag)]`` feeding the active-time counter
+        #: from the slice and 3D views and the segmentation being edited.
+        self._activityObservations = []
+        #: D63, reviewers: the "Logins and live sessions" rows, the sort the header
+        #: asked for, the selected annotator's cases, and the draft on screen.
+        self._activityRows = []
+        self._activitySort = (1, False)
+        self._activityCases = []
+        self._viewingDraft = None
+        self._segmentActivityObservation = None
         ScriptedLoadableModuleWidget.__init__(self, parent)
         self.logic = None
         self.editorWidget = None
@@ -2894,16 +2906,6 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         self._compareSyncing = False
         #: Who is logged in, for the per-login "Extended classes" setting (D44).
         self._login = ""
-        #: D63: ``[(vtk object, observer tag)]`` feeding the active-time counter
-        #: from the slice and 3D views and the segmentation being edited.
-        self._activityObservations = []
-        #: D63, reviewers: the "Logins and live sessions" rows, the sort the header
-        #: asked for, the selected annotator's cases, and the draft on screen.
-        self._activityRows = []
-        self._activitySort = (1, False)
-        self._activityCases = []
-        self._viewingDraft = None
-        self._segmentActivityObservation = None
 
     # ------------------------------------------------------------------ setup
 
@@ -2942,8 +2944,11 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
 
         self._startTimers()
         self._watchActivity()
-        # D63: views a layout change creates are watched too.
-        slicer.app.layoutManager().layoutChanged.connect(self._onLayoutChanged)
+        # D63: views a layout change creates are watched too. No layout manager
+        # without a main window (--no-main-window): nothing to watch then.
+        layoutManager = slicer.app.layoutManager()
+        if layoutManager is not None:
+            layoutManager.layoutChanged.connect(self._onLayoutChanged)
         self._updateEnabled()
         # A saved login (D62): deferred so the panel is drawn before the network call.
         if savedlogin.hasSavedLogin(self._settings()):

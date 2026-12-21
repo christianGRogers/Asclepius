@@ -46,7 +46,7 @@ def test_every_request_declares_the_segqueue14_protocol():
     session = FakeSession()
     makeClient(session).whoami()
     headers = session.calls[0]["headers"]
-    assert headers[protocol.PROTOCOL_HEADER] == str(PROTOCOL_VERSION) == "21"
+    assert headers[protocol.PROTOCOL_HEADER] == str(PROTOCOL_VERSION) == "22"
     assert headers[protocol.CLIENT_VERSION_HEADER] == "14.0"
 
 
@@ -481,7 +481,7 @@ def test_mark_and_unmark_defect_use_one_route_post_and_delete():
     assert session.calls[1]["params"] == {}, "no reason, no parameter"
     assert client.unmarkDefect("c7")["defect"] is False
     assert session.calls[2]["method"] == "DELETE"
-    assert all(c["headers"][protocol.PROTOCOL_HEADER] == "21" for c in session.calls)
+    assert all(c["headers"][protocol.PROTOCOL_HEADER] == "22" for c in session.calls)
 
 
 def test_the_benchmark_refusal_is_the_servers_sentence():

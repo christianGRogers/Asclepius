@@ -226,6 +226,10 @@ def undoRecall(assignment, note=UNDO_NOTE_TEXT, why='released by annotator'):
         return_document=ReturnDocument.AFTER)
     if restored is None:
         return None
+    # The recalled attempt's draft (D63): the submitted read is back in its place.
+    from .models.activity import discardDraft
+
+    discardDraft(assignment['_id'])
     # The reads the recall's reopen set aside, and only those: an admin reopen of an
     # earlier attempt stamped its reads before this recall began.
     Submission14().collection.update_many(

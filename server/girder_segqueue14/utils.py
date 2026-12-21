@@ -17,6 +17,7 @@ from segqueue14 import protocol
 from .constants import (
     ANNOTATOR_GROUP,
     COLLECTION_NAME,
+    DRAFTS_FOLDER,
     INCOMING_FOLDER,
     PRELABELS_FOLDER,
     REVIEWER_GROUP,
@@ -46,6 +47,13 @@ def isInGroup(user: Optional[dict], groupName: str) -> bool:
 
 def isReviewer(user: Optional[dict]) -> bool:
     return bool(user and (user.get('admin') or isInGroup(user, REVIEWER_GROUP)))
+
+
+def requireAnnotatorOrReviewer(user: Optional[dict]) -> dict:
+    """The user if they annotate or review SegQueue14, else a 403 refusal."""
+    if not (isAnnotator(user) or isReviewer(user)):
+        requireAnnotator(user)
+    return user
 
 
 def isAnnotator(user: Optional[dict]) -> bool:
@@ -82,6 +90,7 @@ def rootCollection(creator: Optional[dict] = None) -> dict:
     if collection is None:
         collection = Collection().createCollection(
             COLLECTION_NAME,
+    DRAFTS_FOLDER,
             creator=creator or _anyAdmin(),
             description='The SegQueue annotation project: CT volumes (cases/), '
                         'seeds, and SegQueue14 prelabels, submissions and '
@@ -102,6 +111,13 @@ def _folder(name, creator=None, parent=None, parentType='collection'):
 
 def submissionsFolder(creator: Optional[dict] = None) -> dict:
     return _folder(SUBMISSIONS_FOLDER, creator)
+
+
+def draftsFolder(creator: Optional[dict] = None) -> dict:
+    """``SegQueue/drafts/``: annotators' latest unsubmitted drafts (D63). Private,
+    with no group access, like ``submissions``: reviewers read a draft through
+    ``activity/draft/{id}/download``, never from the folder."""
+    return _folder(DRAFTS_FOLDER, creator)
 
 
 def prelabelsFolder(version: str, creator: Optional[dict] = None) -> dict:

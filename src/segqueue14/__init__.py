@@ -41,4 +41,8 @@ __version__ = "0.1.0"
 #: 21: a reviewer or admin marks a case defect; the server never serves or assigns a
 #: defect case until it is unmarked. Backwards compatible: modules 17-20 never call
 #: the new route and see nothing different (a defect case is simply not served).
-PROTOCOL_VERSION = 21
+#: 22 (D63): annotator activity for reviewers -- sessions, active time, the cases
+#: opened and the latest unsubmitted draft (``segqueue14.activity``). Backwards
+#: compatible: modules 17-21 never call the new routes, and the existing routes
+#: answer as before (a heartbeat from one also counts as time online).
+PROTOCOL_VERSION = 22

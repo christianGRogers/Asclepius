@@ -185,6 +185,41 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### What reviewers can see (0.26.0, D63, #434)
+
+Reviewers can see your login times, active time, the cases you open and your saved drafts.
+
+The same line is under the login box. In detail, on a server with protocol 22
+(plugin 0.8.0):
+
+- **Logins and time.** SegQueue records each login, with the time and the module
+  version, and a heartbeat every 5 minutes while you are logged in, with or
+  without a case open. Time online is the length of each session. A session ends
+  15 minutes after the last heartbeat.
+- **Active time.** SegQueue counts the minutes in which you edited a segment, used
+  an effect, or clicked, scrolled or typed in a slice or 3D view. Mouse movement
+  alone does not count. Only the number of seconds is sent, with the heartbeat.
+- **Cases you open.** Each time you open a case (a new one, one you resume, one
+  sent back for changes, one you take back with Revise, or one reopened for you),
+  SegQueue records which case, when, and how it was opened.
+- **Your saved draft.** When an autosave writes a changed draft, SegQueue also
+  uploads it in the background, at most once every 5 minutes per case. The server
+  keeps only the latest draft, and deletes it when you submit or give back the
+  case, or when the case expires. A reviewer can open the draft read-only. They
+  cannot change it, submit it or score it.
+
+Your password, your saved-login key and anything else secret are never recorded.
+Nothing changes in how you annotate. The upload never makes you wait: if it
+fails, nothing is shown, and it is tried again at a later autosave.
+
+Reviewers see this in a **Logins and live sessions** section. It lists each
+annotator's last login, last active time, whether they are online now and on which
+case, active and online time this week (from Monday 00:00 Eastern) and overall,
+cases opened and submissions. Selecting an annotator lists every case they opened,
+with **Open draft (not submitted)** where a draft exists, and their sessions. The
+list loads when the section is opened and when **Refresh** is pressed, never in
+the background.
+
 ### Open at startup and stay logged in, if you choose (0.25.16, D62, #429)
 
 The first time you log in with your password, SegQueue asks: *"Open SegQueue when

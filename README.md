@@ -15,6 +15,10 @@ merged to `main` reaches every annotator's laptop. Operators want
 [`docs/SegQueue-Setup-Guide.pdf`](docs/SegQueue-Setup-Guide.pdf); the reasoning
 behind the model lives in the Obsidian vault at [`vault/`](vault/README.md).
 
+**Annotators:** Reviewers can see your login times, active time, the cases you open and your saved drafts.
+(SegQueue 0.26.0 on, D63; what exactly is recorded is in
+[`slicer/SegQueue14/README.md`](slicer/SegQueue14/README.md#what-reviewers-can-see-0260-d63-434).)
+
 ---
 
 ## The model

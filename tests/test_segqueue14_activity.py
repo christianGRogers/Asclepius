@@ -54,12 +54,6 @@ def test_the_shared_module_is_stdlib_and_python_3_9():
     assert roots <= {"__future__", "datetime", "dataclasses", "typing", "time"}, roots
 
 
-def test_the_transparency_line():
-    assert act.TRANSPARENCY_LINE == (
-        "Reviewers can see your login times, active time, the cases you open and "
-        "your saved drafts.")
-
-
 # ------------------------------------------------------------------- the week
 
 

@@ -4366,11 +4366,6 @@ def run_activity():
         widget = module.SegQueue14Widget()
         widget.setup()
         widget.logic = logic
-        check("the login box carries the transparency line",
-              widget.transparencyLabel.text == act.TRANSPARENCY_LINE
-              == "Reviewers can see your login times, active time, the cases you open "
-              "and your saved drafts.", widget.transparencyLabel.text)
-
         logic.project = ProjectConfig(segments=labels.segment_specs(), protocol_version=21)
         widget._updateActivityVisible(reviewer=True)
         check("  a reviewer on a protocol-21 server: no Logins and live sessions",

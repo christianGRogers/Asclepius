@@ -3508,12 +3508,6 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
         statusRow.addWidget(self.checkUpdateButton)
         form.addRow(statusRow)
 
-        # D63: annotators are told, plainly, what reviewers can see.
-        self.transparencyLabel = _muted(qt.QLabel(
-            act.TRANSPARENCY_LINE if act is not None else ""))
-        self.transparencyLabel.setWordWrap(True)
-        form.addRow(self.transparencyLabel)
-
         # D62: both opt-in, and both undone here.
         self.openAtStartupCheck = qt.QCheckBox(savedlogin.OPEN_AT_STARTUP)
         self.openAtStartupCheck.setToolTip(

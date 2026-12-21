@@ -6,15 +6,13 @@ open kinds; the draft-upload throttle; the reviewer tables' texts and sort; and,
 statically, the panel: the section gated on a reviewer and protocol 22, fetched on
 open and Refresh only, the draft opened read-only through the review loading path,
 the counter fed from view and segmentation observers on the existing heartbeat
-path, and the transparency line in the panel and both READMEs.
+path. No notice line about what reviewers see (lead's decision, D63).
 """
 
 import ast
 import re
 import sys
 from pathlib import Path
-
-import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 _SRC = REPO / "src"
@@ -329,18 +327,6 @@ def test_logins_and_opens_are_recorded_in_the_background():
         "SegQueue14Widget", "onNextCase")
     assert "self._openAssignment(assignment, recalled=True)" in _method(
         "SegQueue14Widget", "onRevise")
-
-
-@pytest.mark.parametrize("path", ["slicer/SegQueue14/SegQueue14.py", "README.md",
-                                  "slicer/SegQueue14/README.md"])
-def test_the_transparency_line(path):
-    line = act.TRANSPARENCY_LINE
-    text = (REPO / path).read_text(encoding="utf-8")
-    if path.endswith(".py"):
-        build = _method("SegQueue14Widget", "_buildLoginSection")
-        assert "act.TRANSPARENCY_LINE" in build and "form.addRow(self.transparencyLabel)" in build
-    else:
-        assert line in text
 
 
 def test_setup_survives_no_layout_manager():

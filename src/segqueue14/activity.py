@@ -52,11 +52,6 @@ OPEN_RECALL = "recall"      # taken back from "My submissions"
 OPEN_REOPEN = "reopen"      # reopened by an admin from the annotator's own read
 OPEN_KINDS = (OPEN_NEW, OPEN_RESUME, OPEN_REVISE, OPEN_RECALL, OPEN_REOPEN)
 
-#: The line every annotator sees under the login box (and the README says).
-TRANSPARENCY_LINE = ("Reviewers can see your login times, active time, the cases "
-                     "you open and your saved drafts.")
-
-
 def clean_open_kind(value: Optional[Any]) -> str:
     """An open event's kind as stored; an unknown or missing one is ``resume``,
     never a refusal (an open is a record, not a request)."""

@@ -1774,16 +1774,20 @@ def run_my_submissions():
             say("no screenshot:", traceback.format_exc().splitlines()[-1])
 
         slicer.util.errorDisplay = lambda text, *a, **k: shown.append(text)
-        widget._openAssignment = lambda assignment: opened.append(assignment)
+        openKinds = []
+        # 0.26.0 (D63): the open is reported as a recall, so the stub takes the kind.
+        widget._openAssignment = lambda assignment, fresh=False, recalled=False: (
+            openKinds.append((fresh, recalled)) or opened.append(assignment))
         buttons[2].click()
         check("  a refusal shows the server's sentence and opens nothing",
               shown == [protocol.RECALL_MESSAGES[protocol.ERR_RECALL_HOLDING]]
               and opened == [], shown)
         # The refusal reloaded the list, so the row's button is a new one.
         table.cellWidget(0, 2).click()
-        check("  Revise opens the recalled case",
+        check("  Revise opens the recalled case, recorded as a recall (D63)",
               [a.assignment_id for a in opened] == ["a1"]
-              and ("recall", "a1") in logic.client.calls, logic.client.calls)
+              and ("recall", "a1") in logic.client.calls
+              and openKinds == [(False, True)], (logic.client.calls, openKinds))
 
         # 0.22.1: while the recalled case is open the release button reads
         # "Discard changes and close", and its question says the read goes back.
@@ -4249,11 +4253,213 @@ def run_saved_login():
                     pass
 
 
+def run_activity():
+    """D63 (#434): the reviewer's "Logins and live sessions", on a fake server.
+    Hidden before protocol 22 and for annotators; the table fills and sorts; a
+    selection lists the cases and sessions; "Open draft (not submitted)" loads the
+    draft over its CT read-only, labelled, and nothing is written back. Fixtures
+    only: made-up logins, a synthetic CT and draft."""
+    import shutil
+
+    import numpy as np
+    import qt
+    import vtk
+
+    import slicer
+
+    if not os.environ.get("SEGQUEUE_SELFTEST_INSTALLED"):
+        sys.path.insert(0, os.path.join(REPO, "src"))
+        sys.path.insert(0, os.path.join(REPO, "slicer", "SegQueue14"))
+    import SegQueue14 as module
+
+    from segqueue.protocol import ProjectConfig
+    from segqueue14 import activity as act
+    from segqueue14 import labelfile, labels
+
+    say("--- D63: logins and live sessions")
+    tmp = tempfile.mkdtemp()
+    volume = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode", "ct-draft")
+    slicer.util.updateVolumeFromArray(volume, np.full(SHAPE, -100, np.int16))
+    volume.SetSpacing(0.5, 0.5, 0.6)
+    ctPath = os.path.join(tmp, "ct.nii.gz")
+    slicer.util.saveNode(volume, ctPath)
+    matrix = vtk.vtkMatrix4x4()
+    volume.GetIJKToRASMatrix(matrix)
+    ijkToLps = labelfile.ras_to_lps([[matrix.GetElement(r, c) for c in range(4)]
+                                     for r in range(4)])
+    slicer.mrmlScene.RemoveNode(volume)
+    masks = []
+    for name in labels.NAMES:
+        mask = np.zeros(SHAPE, np.uint8)
+        lo, hi = TUBES[name]
+        mask[5:35, lo:hi, lo:hi] = 1
+        masks.append(mask)
+    draftPath = os.path.join(tmp, "draft.seg.nrrd")
+    labelfile.write_class_stack(draftPath, masks, labels.NAMES, ijkToLps)
+    now = time.time()
+
+    class Client:
+        loggedIn = True
+
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):  # any other call is recorded, and refused
+            def call(*args, **kwargs):
+                self.calls.append((name,) + args)
+                raise module.SegQueueError("not in this fake: " + name)
+            return call
+
+        def activityAnnotators(self):
+            self.calls.append(("annotators",))
+            return [
+                act.AnnotatorActivity(login="fixture_b", last_login=now - 3600,
+                                      last_active=now - 60, online_now=True,
+                                      current_case="case_0002", active_week=540,
+                                      active_total=7200, online_week=900,
+                                      cases_opened_total=3, submissions=2),
+                act.AnnotatorActivity(login="fixture_a", last_login=now - 86400,
+                                      last_active=now - 80000, active_week=3600,
+                                      active_total=3600, online_week=4000,
+                                      cases_opened_total=1, submissions=0),
+                act.AnnotatorActivity(login="fixture_c"),
+            ]
+
+        def activityAnnotator(self, login, **kwargs):
+            self.calls.append(("annotator", login))
+            cases = [act.OpenedCase(case_id="c2", case_name="case_0002",
+                                    assignment_id="a2", state="downloaded",
+                                    first_opened=now - 3000, last_opened=now - 600,
+                                    times_opened=2, active=540, kinds=["new", "resume"],
+                                    has_draft=True, draft_saved_at=now - 300),
+                     act.OpenedCase(case_id="c1", case_name="case_0001",
+                                    assignment_id="a1", state="submitted",
+                                    times_opened=1, kinds=["new"])]
+            sessions = [act.SessionRow(started_at=now - 3600, last_seen=now - 60,
+                                       online=3540, active=540, version="0.26.0")]
+            return {"cases": (cases, len(cases)), "sessions": (sessions, len(sessions))}
+
+        def draftInfo(self, assignmentId):
+            self.calls.append(("draftInfo", assignmentId))
+            return act.DraftInfo(assignment_id=assignmentId, case_id="c2",
+                                 case_name="case_0002", login="fixture_b",
+                                 saved_at=now - 300)
+
+        def downloadCaseVolume(self, caseId, path):
+            self.calls.append(("volume", caseId))
+            shutil.copyfile(ctPath, path)
+
+        def downloadDraft(self, assignmentId, path):
+            self.calls.append(("draft", assignmentId))
+            shutil.copyfile(draftPath, path)
+
+    with open(draftPath, "rb") as handle:
+        draftBytes = handle.read()
+    logic = module.SegQueue14Logic(cacheRoot=os.path.join(tmp, "cache"))
+    client = Client()
+    logic.client = client
+    shown = []
+    layoutManager, viewport = _ensureLayout(slicer, qt)  # noqa: F841  (kept alive)
+    realError = slicer.util.errorDisplay
+    slicer.util.errorDisplay = lambda text, *a, **k: shown.append(text)
+    try:
+        widget = module.SegQueue14Widget()
+        widget.setup()
+        widget.logic = logic
+        logic.project = ProjectConfig(segments=labels.segment_specs(), protocol_version=21)
+        widget._updateActivityVisible(reviewer=True)
+        check("  a reviewer on a protocol-21 server: no Logins and live sessions",
+              widget.activityBox.isHidden() and client.calls == [], client.calls)
+        logic.project = ProjectConfig(segments=labels.segment_specs(), protocol_version=22)
+        widget._updateActivityVisible(reviewer=False)
+        check("  an annotator on protocol 22: none either",
+              widget.activityBox.isHidden() and client.calls == [], client.calls)
+        widget._updateActivityVisible(reviewer=True)
+        check("  a reviewer on protocol 22: the section shows, folded, nothing fetched",
+              not widget.activityBox.isHidden() and widget.activityBox.collapsed
+              and client.calls == [], client.calls)
+
+        widget.activityBox.collapsed = False
+        slicer.app.processEvents()
+        table = widget.activityTable
+
+        def logins():
+            return [table.item(r, 1).text() for r in range(table.rowCount)]
+
+        check("  opened, it loads once: three annotators, one online",
+              client.calls == [("annotators",)] and table.rowCount == 3
+              and widget.activityStatus.text == "3 annotators, 1 online now",
+              (client.calls, widget.activityStatus.text))
+        check("  the online dot", table.item(logins().index("fixture_b"), 0).text()
+              == "\u25cf" and table.item(logins().index("fixture_a"), 0).text() == "")
+        headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount)]
+        column = headers.index("Last active")
+        widget.onActivitySort(column)
+        first = logins()
+        widget.onActivitySort(column)
+        check("  sorting by last active, then reversed; no value sorts last both ways",
+              first == ["fixture_a", "fixture_b", "fixture_c"]
+              and logins() == ["fixture_b", "fixture_a", "fixture_c"], (first, logins()))
+
+        for _ in range(5):
+            slicer.app.processEvents()
+        check("  no polling: nothing more is fetched by itself",
+              client.calls == [("annotators",)], client.calls)
+
+        table.selectRow(logins().index("fixture_b"))
+        slicer.app.processEvents()
+        cases = widget.activityCasesTable
+        last = cases.columnCount - 1
+        button = cases.cellWidget(0, last)
+        check("  selecting one lists their cases and sessions",
+              ("annotator", "fixture_b") in client.calls and cases.rowCount == 2
+              and widget.activitySessionsTable.rowCount == 1, client.calls)
+        check("  an open case with a draft offers Open draft; a submitted one does not",
+              button is not None and button.text == "Open draft (not submitted)"
+              and cases.cellWidget(1, last) is None)
+
+        button.click()
+        slicer.app.processEvents()
+        check("  Open draft loads the draft over its CT",
+              logic.segmentationNode is not None and logic.volumeNode is not None
+              and ("draft", "a2") in client.calls and ("volume", "c2") in client.calls,
+              (shown, client.calls))
+        check("  labelled DRAFT, not submitted, with its saved time",
+              not widget.draftLabel.isHidden()
+              and "DRAFT, not submitted, saved" in widget.draftLabel.text
+              and "fixture_b" in widget.draftLabel.text, widget.draftLabel.text)
+        check("  read-only: the Segment Editor is disabled, nothing to submit",
+              not widget.editorBox.enabled and not widget.submitButton.enabled
+              and widget._claimedSubmission is None)
+        reads = {"annotators", "annotator", "draftInfo", "volume", "draft"}
+        check("  and nothing was written to the server",
+              all(c[0] in reads for c in client.calls), client.calls)
+        with open(draftPath, "rb") as handle:
+            check("  the draft file is untouched", handle.read() == draftBytes)
+
+        widget._endReview()
+        check("  closing it takes the label away",
+              widget.draftLabel.isHidden() and widget._viewingDraft is None)
+        logic.project = ProjectConfig(segments=labels.segment_specs(), protocol_version=21)
+        widget._updateActivityVisible(reviewer=True)
+        check("  an older server hides the section again and clears it",
+              widget.activityBox.isHidden() and table.rowCount == 0)
+        try:
+            widget.cleanup()
+        except Exception:
+            pass
+    except Exception:
+        check("the logins and live sessions section works", False, traceback.format_exc())
+    finally:
+        slicer.util.errorDisplay = realError
+
+
 #: ``SEGQUEUE_SELFTEST_ONLY=run_d51,...`` runs only those parts (for a quick local run).
 _ONLY = [name for name in os.environ.get("SEGQUEUE_SELFTEST_ONLY", "").split(",") if name]
 for part in (run, run_extended, run_d47, run_d51, run_compare, run_my_submissions,
              run_defect_cases, run_overlap, run_d53, run_copy_parent, run_autosave,
-             run_background, run_inverse_cut_box, run_first_select, run_saved_login):
+             run_background, run_inverse_cut_box, run_first_select, run_saved_login,
+             run_activity):
     if _ONLY and part.__name__ not in _ONLY:
         continue
     try:

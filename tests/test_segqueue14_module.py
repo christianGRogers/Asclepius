@@ -354,7 +354,7 @@ def test_the_archive_is_the_segqueue_extension_and_is_self_sufficient(tmp_path):
             "print(segqueue14.PROTOCOL_VERSION)")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "21"
+    assert out.stdout.strip() == "22"
 
 
 def test_a_half_downloaded_helper_is_never_a_cache_hit(tmp_path):
@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_25_16_and_protocol_21():
-    assert re.search(r'^__version__ = "0\.25\.16"$', _source(), re.M)
+def test_the_module_is_0_26_0_and_protocol_22():
+    assert re.search(r'^__version__ = "0\.26\.0"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -596,7 +596,7 @@ def test_the_module_is_0_25_16_and_protocol_21():
         sys.path.append(sys_path)
     from segqueue14 import PROTOCOL_VERSION
 
-    assert PROTOCOL_VERSION == 21
+    assert PROTOCOL_VERSION == 22
 
 
 def test_comparing_never_writes_a_submission_a_draft_or_a_decision():
@@ -661,7 +661,7 @@ def test_compare_is_offered_only_with_two_reads_and_reopened_reads_only_when_ask
 
 
 def test_a_review_open_or_a_case_open_ends_the_comparison():
-    for classname, name in (("SegQueue14Widget", "onOpenReview"),
+    for classname, name in (("SegQueue14Widget", "_loadReviewScene"),
                             ("SegQueue14Logic", "closeCase")):
         body = ast.get_source_segment(_source(), _method(classname, name))
         assert "closeComparison()" in body, name
@@ -686,6 +686,13 @@ def test_a_refused_release_shows_the_servers_message_and_keeps_the_case():
 
 def _body(classname, name):
     return ast.get_source_segment(_source(), _method(classname, name))
+
+
+def _reviewOpen():
+    """"Open submission": the handler, then the scene load it shares with "Open draft
+    (not submitted)" (D63)."""
+    return _body("SegQueue14Widget", "onOpenReview") + "\n" + _body(
+        "SegQueue14Widget", "_loadReviewScene")
 
 
 def test_my_submissions_is_one_folded_line_in_the_case_section():
@@ -746,7 +753,7 @@ def test_revise_opens_the_case_from_the_read_and_shows_refusals_cleanly():
     assert "self.onRefreshMySubmissions()" in handler.split("return", 1)[0]
     # Opened through the ordinary path, which opens a reopened case from the
     # annotator's own read (``start_from_own``).
-    assert revise.index("self._openAssignment(assignment)") > revise.index("return")
+    assert revise.index("self._openAssignment(assignment, recalled=True)") > revise.index("return")
     assert "start_from_own" in _body("SegQueue14Logic", "openCase")
     assert "self.client.recall(assignmentId)" in _body("SegQueue14Logic", "recall")
 
@@ -860,7 +867,8 @@ def test_every_change_of_the_open_case_relabels_the_button():
     for name in ("_logOut", "onSubmit", "onRelease", "_openAssignment"):
         assert "self._updateEnabled()" in _body("SegQueue14Widget", name), name
     # Revise opens through _openAssignment.
-    assert "self._openAssignment(assignment)" in _body("SegQueue14Widget", "onRevise")
+    assert "self._openAssignment(assignment, recalled=True)" in _body(
+        "SegQueue14Widget", "onRevise")
     build = _body("SegQueue14Widget", "_buildSubmitSection")
     assert "self.releaseButton = qt.QPushButton(releaseText)" in build
     assert "_releaseWording(None)" in build
@@ -1033,7 +1041,7 @@ def test_opening_a_submission_shows_its_annotators_note_in_case_notes():
     """The note travels in the reviewer row as ``annotatorNote`` (the server's
     ``_row``, which the history the panel opens from is made of); opening the
     submission puts it in the Case notes box, labelled as the annotator's."""
-    opened = _body("SegQueue14Widget", "onOpenReview")
+    opened = _reviewOpen()
     assert 'self._showAnnotatorNote(entry.get("annotatorNote"))' in opened
     assert opened.index("self._claimedSubmission = submissionId") < opened.index(
         "self._showAnnotatorNote(")
@@ -1330,7 +1338,7 @@ def test_every_way_out_of_a_review_goes_through_end_review():
 
 
 def test_opening_a_submission_keeps_its_case_and_shows_its_thread():
-    opened = _body("SegQueue14Widget", "onOpenReview")
+    opened = _reviewOpen()
     assert 'self._reviewCaseId = str(entry.get("caseId") or "")' in opened
     claim = opened.index("self._claimedSubmission = submissionId")
     assert claim < opened.index("self._reviewCaseId = ") < opened.rindex(
@@ -1384,7 +1392,7 @@ def test_the_reviewer_s_fetch_is_by_case_id_only_and_never_filtered():
     assert "self.client.caseNotes(caseId, limit=limit)" in logic_fetch
     refresh = _body("SegQueue14Widget", "onRefreshNotes")
     assert "self.logic.caseNotesFor(caseId)" in refresh
-    opened = _body("SegQueue14Widget", "onOpenReview")
+    opened = _reviewOpen()
     assert 'self._reviewCaseId = str(entry.get("caseId") or "")' in opened
     for name, body in (("caseNotesFor", logic_fetch), ("onRefreshNotes", refresh),
                        ("_renderNotes", _body("SegQueue14Widget", "_renderNotes"))):
@@ -2082,7 +2090,7 @@ def test_at_open_the_extended_classes_stay_empty_and_the_record_is_restored():
 def test_the_panel_fills_on_selection_and_never_at_toggle_on():
     toggle = ast.get_source_segment(_source(), _method("SegQueue14Widget", "onToggleExtended"))
     assert "self.logic.addExtendedClasses()" in toggle
-    review = ast.get_source_segment(_source(), _method("SegQueue14Widget", "onOpenReview"))
+    review = _reviewOpen()
     assert "self.logic.addExtendedClasses()" in review
     selected = ast.get_source_segment(_source(), _method("SegQueue14Widget",
                                                          "_onClassSelected"))
@@ -2203,7 +2211,7 @@ def test_the_toggle_off_never_clears_the_case_flag():
     assert "self.caseFlaggedExtended = False" in close
     flags = ast.get_source_segment(_source(), _method("SegQueue14Logic", "_applyCaseFlags"))
     assert "self.caseFlaggedExtended = self.caseExtendedMode" in flags
-    review = ast.get_source_segment(_source(), _method("SegQueue14Widget", "onOpenReview"))
+    review = _reviewOpen()
     assert "self.logic.caseFlaggedExtended = self.logic.caseExtendedMode" in review
 
 
@@ -2515,7 +2523,7 @@ def test_d54_the_panel_sets_no_complete_groups_and_keeps_carried_ones():
         assert gone not in source, gone
     flags = _body("SegQueue14Logic", "_applyCaseFlags")
     assert "self._savedCompleteGroups(manifest)" in flags
-    opened = _body("SegQueue14Widget", "onOpenReview")
+    opened = _reviewOpen()
     assert "self.logic.setCompleteGroups(self._reviewCompleteGroups(entry, segPath))" \
         in opened
     export = _body("SegQueue14Logic", "exportSubmission")

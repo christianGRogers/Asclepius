@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 
 from segqueue14 import PROTOCOL_VERSION, protocol
+from segqueue14 import activity as act
 from segqueue.checksum import CHUNK_BYTES
 from segqueue.dataset import suffix_for
 
@@ -458,14 +459,106 @@ class SegQueue14Client:
                           params={'clientProtocol': PROTOCOL_VERSION})
         return protocol.AssignmentInfo14.from_dict(data)
 
-    def heartbeat(self, assignmentId: str) -> bool:
-        """Best-effort. A failed heartbeat must never interrupt segmenting."""
+    def heartbeat(self, assignmentId: str, activeSeconds: Optional[int] = None) -> bool:
+        """Best-effort. A failed heartbeat must never interrupt segmenting.
+
+        ``activeSeconds`` (protocol 22, D63) is sent only when given, which the
+        module does only on a protocol-22 server: an older one is asked exactly
+        what it was asked before.
+        """
+        params = {}
+        if activeSeconds is not None:
+            params = {'activeSeconds': int(activeSeconds),
+                      'clientVersion': self.extensionVersion or 'dev'}
         try:
             self._json('POST', protocol.path(protocol.HEARTBEAT,
-                                             assignment_id=assignmentId))
+                                             assignment_id=assignmentId),
+                       params=params)
             return True
         except SegQueue14Error:
             return False
+
+    # ------------------------------------------- activity (protocol 22, D63)
+
+    def startSession(self) -> bool:
+        """Record this login (D63). Best-effort: a login never fails because of it."""
+        try:
+            self._json('POST', protocol.path(protocol.SESSION),
+                       params={'clientProtocol': PROTOCOL_VERSION,
+                               'clientVersion': self.extensionVersion or 'dev'})
+            return True
+        except SegQueue14Error:
+            return False
+
+    def sessionHeartbeat(self, activeSeconds: int = 0,
+                         assignmentId: Optional[str] = None) -> bool:
+        """Logged in with no case open (D63): time online counts too. Best-effort."""
+        params = {'activeSeconds': int(activeSeconds or 0),
+                  'clientVersion': self.extensionVersion or 'dev'}
+        if assignmentId:
+            params['assignmentId'] = assignmentId
+        try:
+            self._json('POST', protocol.path(protocol.SESSION_HEARTBEAT), params=params)
+            return True
+        except SegQueue14Error:
+            return False
+
+    def caseOpened(self, assignmentId: str, kind: str) -> bool:
+        """Record that a case was opened, and how (D63). Best-effort."""
+        try:
+            self._json('POST', protocol.path(protocol.CASE_OPENED,
+                                             assignment_id=assignmentId),
+                       params={'kind': act.clean_open_kind(kind),
+                               'clientVersion': self.extensionVersion or 'dev'})
+            return True
+        except SegQueue14Error:
+            return False
+
+    def saveDraft(self, assignmentId: str, path: str, folderId: str,
+                  labelFormat: str = '') -> Dict[str, Any]:
+        """Upload the latest draft and hand it to the server (D63), which keeps
+        only the latest per assignment. Raises on failure; the caller, on a worker
+        thread, ignores it and tries again later."""
+        name = 'draft-{}.seg.nrrd'.format(assignmentId)
+        uploaded = self.uploadFile(path, folderId, name=name)
+        return self._json('POST', protocol.path(protocol.CASE_DRAFT,
+                                                assignment_id=assignmentId),
+                          params={'fileId': uploaded['_id'],
+                                  'labelFormat': labelFormat,
+                                  'clientVersion': self.extensionVersion or 'dev'}) or {}
+
+    def activityAnnotators(self) -> List['act.AnnotatorActivity']:
+        """Every annotator's logins and time (reviewers, protocol 22)."""
+        rows = self._json('GET', protocol.path(protocol.ACTIVITY_ANNOTATORS)) or []
+        return [act.AnnotatorActivity.from_dict(r) for r in rows]
+
+    def activityAnnotator(self, login: str, limit: int = act.ANNOTATOR_PAGE,
+                          offset: int = 0) -> Dict[str, Any]:
+        """One annotator's sessions and opened cases (reviewers, protocol 22):
+        ``{'sessions': ([SessionRow], total), 'cases': ([OpenedCase], total)}``."""
+        data = self._json('GET', protocol.path(protocol.ACTIVITY_ANNOTATOR, login=login),
+                          params={'limit': int(limit), 'offset': int(offset)}) or {}
+        sessions = data.get('sessions') or {}
+        cases = data.get('cases') or {}
+        return {
+            'sessions': ([act.SessionRow.from_dict(r) for r in sessions.get('items') or []],
+                         int(sessions.get('total') or 0)),
+            'cases': ([act.OpenedCase.from_dict(r) for r in cases.get('items') or []],
+                      int(cases.get('total') or 0)),
+        }
+
+    def draftInfo(self, assignmentId: str) -> 'act.DraftInfo':
+        """The latest draft's metadata (reviewers, protocol 22)."""
+        return act.DraftInfo.from_dict(self._json(
+            'GET', protocol.path(protocol.ACTIVITY_DRAFT, assignment_id=assignmentId))
+            or {})
+
+    def downloadDraft(self, assignmentId: str, destPath: str,
+                      progress: Progress = None) -> int:
+        """The latest draft itself (reviewers, protocol 22). Read-only."""
+        return self._stream(
+            protocol.path(protocol.ACTIVITY_DRAFT_DOWNLOAD, assignment_id=assignmentId),
+            destPath, progress=progress)
 
     def releaseCase(self, assignmentId: str, reason: str = '') -> Any:
         """Give an assignment back to the pool."""

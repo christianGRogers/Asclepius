@@ -35,6 +35,13 @@ having a separate contract:
   says on each row whether the case is defect. Modules 17-20 never call the route;
   a protocol-21 module hides its defect controls on an older server
   (``supports_defect``). The search box needs no server change.
+* **Activity for reviewers** (protocol 22, D63, ``segqueue14.activity``): the
+  module records a session at login (``session``), heartbeats with or without a
+  case open (``session/heartbeat``, and ``activeSeconds`` on the assignment
+  heartbeat), says when it opens a case (``assignment/{id}/open``) and uploads its
+  latest draft (``assignment/{id}/draft``). Reviewers read it back under
+  ``activity/...``. Modules 17-21 never call these; a protocol-22 module records
+  nothing and hides the reviewer tab on an older server (``supports_activity``).
 * **``missing_required``** -- D13's old submit refusal. No longer raised since
   #270 (project lead, 2026-11-02); the code is kept so an older module still
   recognises it.
@@ -101,6 +108,11 @@ RECALL_PROTOCOL = 20
 #: defect controls (``supports_defect``); an older module never calls the route.
 DEFECT_PROTOCOL = 21
 
+#: The first protocol whose server records annotator activity and serves it to
+#: reviewers (D63). A module talking to an older server records nothing and hides
+#: the "Logins and live sessions" section (``supports_activity``).
+ACTIVITY_PROTOCOL = 22
+
 #: Headers. Distinct from the live ones so a proxy log says which module spoke.
 CLIENT_VERSION_HEADER = "X-SegQueue14-Client"
 PROTOCOL_HEADER = "X-SegQueue14-Protocol"
@@ -136,6 +148,17 @@ REVIEW_CASE_VOLUME = "review/case/{case_id}/volume"
 REVIEW_CASE_ASSET = "review/case/{case_id}/asset/{kind}"
 REVIEW_FILE = "review/{submission_id}/{what}"
 STATS = "stats"
+#: Activity (protocol 22, D63). Annotator side: a login, a heartbeat with no case
+#: open, opening a case, and the latest draft.
+SESSION = "session"
+SESSION_HEARTBEAT = "session/heartbeat"
+CASE_OPENED = "assignment/{assignment_id}/open"
+CASE_DRAFT = "assignment/{assignment_id}/draft"
+#: Reviewer side (reviewer group or admin; anyone else gets 403).
+ACTIVITY_ANNOTATORS = "activity/annotators"
+ACTIVITY_ANNOTATOR = "activity/annotator/{login}"
+ACTIVITY_DRAFT = "activity/draft/{assignment_id}"
+ACTIVITY_DRAFT_DOWNLOAD = "activity/draft/{assignment_id}/download"
 PRELABELS_ATTACH = "prelabels/attach"
 PRELABELS_STATUS = "prelabels/status"
 
@@ -266,6 +289,13 @@ def supports_defect(server_protocol: Optional[Any]) -> bool:
     """Whether a server (by the protocol ``/project`` reports) has defect cases."""
     version = _version(server_protocol)
     return version is not None and version >= DEFECT_PROTOCOL
+
+
+def supports_activity(server_protocol: Optional[Any]) -> bool:
+    """Whether a server (by the protocol ``/project`` reports) records annotator
+    activity and serves it to reviewers (D63)."""
+    version = _version(server_protocol)
+    return version is not None and version >= ACTIVITY_PROTOCOL
 
 
 def clean_defect_reason(text: Optional[Any]) -> str:

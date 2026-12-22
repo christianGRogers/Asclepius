@@ -23,6 +23,9 @@ COLLECTION_NAME = "SegQueue"
 PRELABELS_FOLDER = "prelabels"
 SUBMISSIONS_FOLDER = "submissions"
 INCOMING_FOLDER = "incoming"
+#: The latest unsubmitted draft of each open assignment (D63), admin-only like
+#: ``submissions``: ``SegQueue/drafts/``.
+DRAFTS_FOLDER = "drafts"
 
 #: Where the CT volumes and seeds are read from -- the same collection as
 #: ``COLLECTION_NAME`` since D36; kept as its own name for the readers.

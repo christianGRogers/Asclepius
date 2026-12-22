@@ -14,7 +14,7 @@ Mongo collections      ``segqueue_*``               ``segqueue14_*``
 settings               ``segqueue.*``               ``segqueue14.*``
 groups                 ``segqueue-annotators`` ...  ``segqueue14-annotators`` ...
 user quota field       ``segqueueQuota``            ``segqueue14Quota``
-wire protocol          1                            14
+wire protocol          1                            14 (22 since D63)
 =====================  ==========================  ==============================
 
 The one thing it reads from the live project is the CT volumes (and heart masks
@@ -87,12 +87,13 @@ def mount(info):
 
     from . import settings  # noqa: F401  (registers the segqueue14.* settings)
     from .constants import QUOTA_FIELD
-    from .rest import AdminResource14, QueueResource14, ReviewResource14
+    from .rest import ActivityResource14, AdminResource14, QueueResource14, ReviewResource14
     from .utils import ensureGroups
 
     queue = QueueResource14()
     ReviewResource14().attachTo(queue)
     AdminResource14().attachTo(queue)
+    ActivityResource14().attachTo(queue)
     info['apiRoot'].segqueue14 = queue
     User().exposeFields(level=AccessType.ADMIN, fields={QUOTA_FIELD})
     ensureGroups()

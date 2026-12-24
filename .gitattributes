@@ -1,3 +1,6 @@
 * text=auto eol=lf
 *.png binary
 *.pdf binary
+
+# Windows shims: cmd needs CRLF; the bash shim and the WSL-side commands need LF.
+tools/trillium-run/windows/*.cmd text eol=crlf

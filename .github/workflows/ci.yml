@@ -135,6 +135,35 @@ jobs:
           PY
 
   # --------------------------------------------------------------------------
+  trillium-run-windows:
+    # The cmd shim on real cmd.exe (tools/trillium-run/windows, D65 #440): & | % ^ quotes and
+    # spaces in arguments must reach wsl.exe as text. --noconftest: the shared conftest needs the
+    # package, and these tests need nothing but pytest.
+    name: trillium-run Windows shim
+    runs-on: windows-latest
+    steps:
+      # Only what the job needs: some vault/ note names are longer than Windows allows.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tests
+            tools/trillium-run
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install pytest
+      - run: python -m pytest -q -rs --noconftest -p no:cacheprovider tests/test_trillium_run_windows.py --junitxml=junit.xml
+      - name: Fail if nothing ran
+        if: always()
+        shell: python
+        run: |
+          import sys, xml.etree.ElementTree as ET
+          suite = ET.parse("junit.xml").getroot().find("testsuite")
+          ran = int(suite.get("tests")) - int(suite.get("skipped"))
+          print(f"{ran} tests ran")
+          sys.exit(0 if ran >= 15 else "the Windows shim tests did not run")
+
+  # --------------------------------------------------------------------------
   janus1l:
     name: Janus 1-L launcher self-tests (torch + nnU-Net)
     # trillium/janus1l's `check` (C6) runs self-tests 1-14 on Trillium before

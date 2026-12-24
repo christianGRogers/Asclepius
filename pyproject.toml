@@ -79,6 +79,8 @@ target-version = "py39"
 # imported by the pipeline or shipped to annotators. Lint guards what is: src/,
 # server/, slicer/, scripts/, tests/.
 extend-exclude = ["experiments", "trillium", "trillium-results", "tools/ccta"]
+# trillium-run has no .py suffix (it is a command on the lead's PATH); lint it anyway.
+extend-include = ["tools/trillium-run/trillium-run", "tools/trillium-run/trillium-login"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

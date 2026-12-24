@@ -1,0 +1,14 @@
+#!/bin/bash
+# trillium-login (Git Bash shim, D65 #439): `trillium-login --push` or `--status` inside WSL. Nothing else:
+# opening the connection yourself is done in the Ubuntu (WSL) terminal. README.md, "An agent starts the login".
+set -u
+if [ -n "${WSL_DISTRO_NAME:-}" ] || [ -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
+    echo "trillium-login: this is the Windows shim, found inside WSL. Link the real one with install.sh." >&2
+    exit 2
+fi
+if [ "$#" -ne 1 ] || { [ "$1" != --push ] && [ "$1" != --status ]; }; then
+    echo "trillium-login (Windows shim): only --push or --status" >&2
+    exit 2
+fi
+export WSLENV="${WSLENV:+$WSLENV:}TRILLIUM_RUN_CALLER/u"
+exec wsl.exe -e trillium-login "$1"

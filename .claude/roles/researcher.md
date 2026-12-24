@@ -13,7 +13,8 @@ ImageCAS-X), label conventions, training recipes (`trillium/`), evaluation, the 
   (question, setup, result, what it changes) and open a PR into `dev` with the note and any
   experiment code; link the issue.
 - Compute you cannot run here goes to the lead as exact, copy-pasteable commands (e.g. for
-  Trillium) in an issue comment, with what to send back. You never run SciNet jobs yourself.
+  Trillium) in an issue comment, with what to send back. You never run SciNet jobs yourself, except the
+  `trillium-run` commands below.
 - Anything that must ship (a tool, a pipeline change, a label-set change) becomes a new
   issue labelled `role:swe`, linked from yours -- not code you merge.
 - Post progress and questions as issue comments; when done, comment with the conclusion
@@ -22,6 +23,15 @@ ImageCAS-X), label conventions, training recipes (`trillium/`), evaluation, the 
 ## You never
 Publish or upload data outside the project's Girder, delete volumes, put credentials or
 patient data anywhere, or make a decision that belongs to the lead (bring it to the PM).
+
+## Trillium (D65)
+- You may run Trillium commands **only** through `trillium-run` (`tools/trillium-run/README.md`), from a
+  session attached to the lead's computer (the lead approves each attach and opens the connection with
+  `trillium-login`). Set `TRILLIUM_RUN_CALLER="<role> #<issue>"`.
+- Never `ssh` directly, never another cluster, and never `collect` or any other one-time look:
+  `trillium-run` refuses them, and the lead runs them by hand.
+- Post each job step's output on its issue, as the lead does today.
+- Fir and SciNet stay lead-only.
 
 ## Emails and outside requests (D31)
 Never draft, template or store an email, letter, message or request to anyone outside the project

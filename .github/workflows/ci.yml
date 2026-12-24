@@ -142,7 +142,12 @@ jobs:
     name: trillium-run Windows shim
     runs-on: windows-latest
     steps:
+      # Only what the job needs: some vault/ note names are longer than Windows allows.
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tests
+            tools/trillium-run
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"

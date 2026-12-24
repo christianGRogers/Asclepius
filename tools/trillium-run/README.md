@@ -39,6 +39,8 @@ inside **WSL**, and two small shims let agents call them from Windows.
 6. **Remote Control folder.** In the Claude desktop app (Settings, Claude Code, Remote Control), share a
    **non-hidden Windows folder**, such as your Windows clone of this repository (`C:\Users\<name>\Asclepius`). Not
    your home folder, not a hidden folder, and not the WSL clone.
+   Some note names under `vault/` are longer than Windows allows by default, so clone it with long paths on:
+   `git clone -c core.longpaths=true https://github.com/christianGRogers/Asclepius` (Git for Windows).
 7. **How the shims reach WSL.** Agents' commands on Windows may run in PowerShell, cmd or Git Bash rather than
    WSL, so they call a shim in `tools/trillium-run/windows/` of that Windows clone:
    - `trillium-run.cmd` (cmd, PowerShell) and `trillium-run` (Git Bash). Both run

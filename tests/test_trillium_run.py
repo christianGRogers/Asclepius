@@ -244,7 +244,7 @@ def test_login_status_and_stop(env):
     e = env["env"]
     r = subprocess.run([sys.executable, str(LOGIN), "--status"], env=dict(e, FAKE_SSH_CHECK="255"),
                        capture_output=True, text=True)
-    assert r.returncode == 3 and "No open connection" in r.stdout
+    assert r.returncode == 3 and r.stdout.startswith("Down")
     r = subprocess.run([sys.executable, str(LOGIN), "--stop"], env=e,
                        capture_output=True, text=True)
     assert r.returncode == 0
@@ -289,7 +289,8 @@ def test_install_without_host_block_asks_hostname_user_key(tmp_path):
     assert block.split() == [
         "Host", "trillium", "HostName", "trillium-gpu.scinet.utoronto.ca", "User", "someone",
         "IdentityFile", str(key), "ControlMaster", "auto", "ControlPath", "~/.ssh/cm-%C",
-        "ControlPersist", "8h"]
+        "ControlPersist", "yes", "ServerAliveInterval", "60", "ServerAliveCountMax", "10",
+        "TCPKeepAlive", "yes"]
     assert oct((home / ".ssh/config").stat().st_mode & 0o777) == "0o600"
     assert 'host = "trillium"' in (home / ".config/trillium-run/config.toml").read_text()
 
@@ -412,3 +413,285 @@ def test_cmd_shim_expands_arguments_only_inside_rem():
     assert lines.index("setlocal EnableExtensions DisableDelayedExpansion") < lines.index(uses[0])
     assert "wsl.exe -e trillium-run !TR_ARGS!" in lines
     assert not any("%TR_ARGS" in x for x in lines)
+
+
+# ---- trillium-login --push, the askpass, keep-alive, --status (#440: 8023635711, 8023776643) ----
+
+ASKPASS = ROOT / "tools/trillium-run/trillium-askpass"
+DUO_MENU = ("Duo two-factor login for someone\n\nEnter a passcode or select one of the following "
+            "options:\n\n 1. Duo Push to XXX-XXX-1234\n 2. Phone call to XXX-XXX-1234\n"
+            " 3. SMS passcodes to XXX-XXX-1234\n\nPasscode or option (1-3): ")
+
+
+def askpass(prompt, home, **extra):
+    e = {k: v for k, v in os.environ.items() if k != "SSH_ASKPASS_PROMPT"}
+    return subprocess.run([sys.executable, str(ASKPASS), prompt],
+                          env=dict(e, HOME=str(home), **extra), capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("prompt, want", [
+    (DUO_MENU, "1"),
+    (DUO_MENU.replace(" 1. Duo Push", " 1. Phone call").replace(" 2. Phone call", " 2. Duo Push"),
+     "2"),
+    ("Passcode or option (1-3): ", "push"),          # no menu shown in the prompt
+    ("Passcode or option (1-2):", "push"),
+])
+def test_askpass_answers_duo_with_push(tmp_path, prompt, want):
+    r = askpass(prompt, tmp_path)
+    assert r.returncode == 0 and r.stdout == want + "\n"
+
+
+HOSTKEY = "Are you sure you want to continue connecting (yes/no/[fingerprint])? "
+
+
+@pytest.mark.parametrize("prompt, extra", [
+    ("Password: ", {}),
+    ("someone@trillium-gpu.scinet.utoronto.ca's password: ", {}),
+    ("Enter passphrase for key '/home/someone/.ssh/id_ed25519': ", {}),
+    (HOSTKEY, {"SSH_ASKPASS_PROMPT": "confirm"}),
+    (HOSTKEY, {}),
+    ("Allow use of key id_ed25519?", {"SSH_ASKPASS_PROMPT": "confirm"}),
+    (DUO_MENU, {"SSH_ASKPASS_PROMPT": "none"}),
+    ("Passcode or option (1-3): ; touch pwned", {}),
+    ("Passcode or option (1-3): \nPassword: ", {}),
+    ("Verification code: ", {}),
+    ("Duo password or option (1-3): ", {}),
+    ("", {}),
+    (DUO_MENU + " " * 5000, {}),
+    (DUO_MENU.replace(" 2. Phone call", " 2. Duo Push"), {}),     # two push lines: ambiguous
+])
+def test_askpass_refuses_every_other_prompt(tmp_path, prompt, extra):
+    r = askpass(prompt, tmp_path, **extra)
+    assert r.returncode == 1 and r.stdout == "" and "not answering" in r.stderr
+
+
+def test_askpass_settings_override(tmp_path):
+    conf = tmp_path / ".config/trillium-run/duo.conf"
+    conf.parent.mkdir(parents=True)
+    conf.write_text("# from the lead's first manual login\n"
+                    "prompt = Enter a passcode or option \\(1-[1-9]\\):\nanswer = 1\n")
+    assert askpass("Enter a passcode or option (1-4):", tmp_path).stdout == "1\n"
+    assert askpass("Passcode or option (1-3): ", tmp_path).returncode == 1   # the default no longer
+    conf.write_text("answer = rm -rf\n")
+    assert askpass("Passcode or option (1-3): ", tmp_path).returncode == 1   # bad settings
+
+
+FAKE_SSH_LOGIN = r"""#!/bin/bash
+# -O check/exit from $FAKE_MASTER (the pid); -fNM asks $SSH_ASKPASS like ssh does, per $FAKE_PUSH.
+printf '%s\n' "$*" >> "$FAKE_SSH_LOG"
+for a in "$@"; do
+  if [ "$a" = "-O" ]; then
+    case "$*" in
+      *"-O check"*) [ -f "$FAKE_MASTER" ] || exit 255
+                    echo "Master running (pid=$(cat "$FAKE_MASTER"))" >&2; exit 0 ;;
+      *"-O exit"*) rm -f "$FAKE_MASTER"; exit 0 ;;
+    esac
+  fi
+done
+if [ "$1" = "-fNM" ]; then
+  echo "SSH_ASKPASS_REQUIRE=$SSH_ASKPASS_REQUIRE" >> "$FAKE_SSH_LOG"
+  [ -t 0 ] && echo "stdin is a terminal" >> "$FAKE_SSH_LOG"
+  [ "$FAKE_PUSH" = hang ] && { echo $$ > "$FAKE_SSH_LOG.pid"; sleep 30; exit 0; }
+  if [ -n "$SSH_ASKPASS" ]; then
+    ans="$("$SSH_ASKPASS" "$FAKE_PROMPT")" \
+      || { echo "Permission denied (keyboard-interactive)." >&2; exit 255; }
+    echo "ANSWER=$ans" >> "$FAKE_SSH_LOG"
+  fi
+  [ "$FAKE_PUSH" = deny ] && { echo "Permission denied (keyboard-interactive)." >&2; exit 255; }
+  echo 4242 > "$FAKE_MASTER"; exit 0
+fi
+exit 255
+"""
+
+
+@pytest.fixture
+def login(env, tmp_path):
+    ssh = tmp_path / "bin/ssh"
+    ssh.write_text(FAKE_SSH_LOGIN)
+    e = dict(env["env"], FAKE_MASTER=str(tmp_path / "master"), FAKE_PROMPT=DUO_MENU,
+             FAKE_PUSH="approve")
+    e.pop("FAKE_SSH_CHECK")
+    return dict(env, env=e, master=tmp_path / "master",
+                state=env["home"] / ".local/state/trillium-run")
+
+
+def tl(login, *argv, **extra):
+    return subprocess.run([sys.executable, str(LOGIN), *argv], env=dict(login["env"], **extra),
+                          capture_output=True, text=True, timeout=60)
+
+
+def exit3(login):
+    r = run(login, "squeue")
+    assert r.returncode == 3
+
+
+def pushes(login):
+    return [x for x in login["ssh_log"].read_text().splitlines() if x.startswith("-fNM")]
+
+
+def test_push_answers_duo_and_opens_the_master(login):
+    exit3(login)
+    r = tl(login, "--push", TRILLIUM_RUN_CALLER="pm #439")
+    assert r.returncode == 0 and "connected" in r.stdout, r.stdout + r.stderr
+    ssh_log = login["ssh_log"].read_text()
+    assert "ANSWER=1" in ssh_log and "SSH_ASKPASS_REQUIRE=force" in ssh_log
+    assert "stdin is a terminal" not in ssh_log
+    (args,) = pushes(login)
+    for opt in ("ControlPersist=yes", "ServerAliveInterval=60", "ServerAliveCountMax=10",
+                "TCPKeepAlive=yes", "PasswordAuthentication=no", "StrictHostKeyChecking=yes",
+                "BatchMode=no"):
+        assert "-o " + opt in args
+    rec = log_lines(login)[-1]
+    assert rec["argv"] == ["trillium-login", "--push"] and rec["login"] == "push"
+    assert rec["outcome"] == "connected" and rec["exit"] == 0 and rec["caller"] == "pm #439"
+    assert json.loads((login["state"] / "master.json").read_text())["pid"] == 4242
+
+
+def test_push_only_right_after_a_trillium_run_exit_3(login):
+    r = tl(login, "--push")
+    assert r.returncode == 2 and "not allowed" in r.stderr and not pushes(login)
+    login["master"].write_text("4242")
+    run(login, "squeue")                  # exit 0 now: the latest call did not return 3
+    login["master"].unlink()
+    r = tl(login, "--push")
+    assert r.returncode == 2 and not pushes(login)
+    assert log_lines(login)[-1]["outcome"] == "not allowed"
+
+
+def test_push_when_already_connected_sends_nothing(login):
+    exit3(login)
+    login["master"].write_text("4242")
+    r = tl(login, "--push")
+    assert r.returncode == 0 and "already open" in r.stdout and not pushes(login)
+    assert not (login["state"] / "last-push").exists()
+
+
+def test_push_at_most_once_per_10_minutes(login):
+    exit3(login)
+    assert tl(login, "--push").returncode == 0
+    tl(login, "--stop")
+    exit3(login)
+    r = tl(login, "--push")
+    assert r.returncode == 2 and "rate-limited" in r.stderr and len(pushes(login)) == 1
+    assert log_lines(login)[-1]["outcome"] == "rate-limited"
+    stamp = login["state"] / "last-push"
+    stamp.write_text("{:.0f}\n".format(float(stamp.read_text()) - 601))   # 10 minutes later
+    exit3(login)
+    assert tl(login, "--push").returncode == 0 and len(pushes(login)) == 2
+
+
+def test_push_counts_even_when_refused(login):
+    exit3(login)
+    assert tl(login, "--push", FAKE_PUSH="deny").returncode == 1
+    exit3(login)
+    assert tl(login, "--push").returncode == 2 and len(pushes(login)) == 1
+
+
+def test_push_refused_when_ssh_asks_anything_but_duo(login):
+    exit3(login)
+    r = tl(login, "--push", FAKE_PROMPT="Enter passphrase for key '/home/x/.ssh/id_ed25519': ")
+    assert r.returncode == 1 and "refused" in r.stderr
+    assert "ANSWER=" not in login["ssh_log"].read_text() and not login["master"].exists()
+    rec = log_lines(login)[-1]
+    assert rec["outcome"] == "refused" and rec["exit"] == 1 and "Permission denied" in rec["output"]
+
+
+def test_push_times_out_and_stops_ssh(login):
+    import time
+    exit3(login)
+    t = time.monotonic()
+    r = tl(login, "--push", FAKE_PUSH="hang", TRILLIUM_LOGIN_PUSH_WAIT="1")
+    assert r.returncode == 4 and "timed out" in r.stderr and time.monotonic() - t < 15
+    pid = int(Path(str(login["ssh_log"]) + ".pid").read_text())
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert log_lines(login)[-1]["outcome"] == "timed out"
+
+
+def test_push_wait_is_never_longer_than_90_s():
+    src = LOGIN.read_text()
+    assert "PUSH_WAIT = 90 " in src and "min(PUSH_WAIT," in src and "PUSH_EVERY = 600 " in src
+
+
+def test_status_up_since_and_down(login):
+    r = tl(login, "--status")
+    assert r.returncode == 3 and r.stdout.startswith("Down")
+    assert tl(login).returncode == 0                   # the lead's own login, Duo in their terminal
+    (args,) = pushes(login)
+    for opt in ("ControlPersist=yes", "ServerAliveInterval=60", "ServerAliveCountMax=10",
+                "TCPKeepAlive=yes"):
+        assert "-o " + opt in args
+    r = tl(login, "--status")
+    assert r.returncode == 0
+    assert re.match(r"Up since \d{4}-\d\d-\d\d \d\d:\d\d .*\(0h 0m\), pid 4242", r.stdout)
+    rec = json.loads((login["state"] / "master.json").read_text())
+    rec["since"] -= 3 * 3600 + 5 * 60
+    (login["state"] / "master.json").write_text(json.dumps(rec))
+    assert "(3h 5m)" in tl(login, "--status").stdout
+    login["master"].write_text("999")                  # a master trillium-login did not open
+    r = tl(login, "--status")
+    assert r.returncode == 0 and "unknown time" in r.stdout
+
+
+def test_trillium_run_logs_the_master_age(login):
+    login["master"].write_text("4242")
+    (login["state"]).mkdir(parents=True, exist_ok=True)
+    (login["state"] / "master.json").write_text(json.dumps({"pid": 4242, "since": 0}))
+    sub = run(login, "squeue")
+    assert sub.returncode != 3
+    assert log_lines(login)[-1]["master_age_s"] > 10 ** 9
+    login["master"].write_text("999")
+    run(login, "squeue")
+    assert log_lines(login)[-1]["master_age_s"] is None
+
+
+# ---- janus1f check writes check.txt to J1F_WORK, and result reads it there (#441 review) ----
+
+def test_check_txt_follows_j1f_work(env, tmp_path):
+    work = tmp_path / "work1f"
+    conf = env["home"] / ".config/trillium-run/config.toml"
+    conf.write_text(conf.read_text() + 'J1F_WORK = "{}"\n'.format(work))
+    d = env["scratch"] / "asclepius/repo/trillium/janus1f"
+    d.mkdir(parents=True)
+    (d / "janus1f").write_text('#!/bin/bash\necho "check in $J1F_WORK"\n')
+    (d / "janus1f").chmod(0o755)
+    (env["scratch"] / "janus1f/check.txt").write_text("STALE\n")
+    r = run(env, "janus1f", "check")
+    assert r.returncode == 0, r.stderr
+    assert (work / "check.txt").read_text() == "check in {}\n".format(work)
+    assert run(env, "result", "janus1f/check.txt").stdout == "check in {}\n".format(work)
+    assert (env["scratch"] / "janus1f/check.txt").read_text() == "STALE\n"
+    assert run(env, "result", "j1l/rule_t.sha256").returncode == 2    # j1l is not moved by J1F_WORK
+    assert "{}/logs".format(work) in tr.build(["log", "janus1f/x.out"], tr.load_config(conf))
+
+
+@pytest.mark.parametrize("bad", ["relative/work", "/scratch/../etc"])
+def test_j1f_work_must_be_absolute(env, bad):
+    conf = env["home"] / ".config/trillium-run/config.toml"
+    conf.write_text(conf.read_text() + 'J1F_WORK = "{}"\n'.format(bad))
+    with pytest.raises(SystemExit):
+        tr.load_config(conf)
+
+
+def test_bash_login_shim_takes_only_push_or_status(wsl):
+    def login_shim(*argv):
+        return subprocess.run([str(SHIM_DIR / "trillium-login"), *argv], env=wsl["env"],
+                              cwd=wsl["work"], capture_output=True, text=True)
+    for argv in [[], ["--stop"], [""], ["--push", "x"], ["--push;id"], ["$(touch pwned)"]]:
+        r = login_shim(*argv)
+        assert r.returncode == 2 and not wsl["wsl_log"].exists(), argv
+    assert login_shim("--push").returncode == 0
+    assert login_shim("--status").returncode == 0
+    calls = [json.loads(x)["argv"] for x in wsl["wsl_log"].read_text().splitlines()]
+    assert calls == [["-e", "trillium-login", "--push"], ["-e", "trillium-login", "--status"]]
+    assert not list(wsl["work"].iterdir())
+
+
+@pytest.mark.parametrize("mode", ["push", "status"])
+def test_cmd_login_shims_expand_no_argument(mode):
+    raw = (SHIM_DIR / "trillium-login-{}.cmd".format(mode)).read_bytes()
+    assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+    text = raw.decode()
+    assert not re.search(r"%~?[0-9*]", text) and "%%" not in text
+    assert "wsl.exe -e trillium-login --{}\r\n".format(mode) in text

@@ -45,7 +45,7 @@ def fake_wsl(tmp_path_factory):
     return d
 
 
-def run_cmd(fake_wsl, tmp_path, tail, **extra):
+def run_cmd(fake_wsl, tmp_path, tail, shim=SHIM, **extra):
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     log = tmp_path / "wsl.log"
@@ -54,7 +54,7 @@ def run_cmd(fake_wsl, tmp_path, tail, **extra):
     env.pop("WSLENV", None)
     env.update(extra)
     # A string, not a list: CreateProcess gets exactly this command line, as if typed into cmd.
-    line = 'cmd.exe /d /s /c ""{}" {}"'.format(SHIM, tail)
+    line = 'cmd.exe /d /s /c ""{}" {}"'.format(shim, tail)
     r = subprocess.run(line, env=env, cwd=work, capture_output=True, text=True)
     rec = {"argv": [], "WSLENV": None, "CALLER": None}
     if log.exists():
@@ -102,4 +102,17 @@ def test_exit_code_and_caller_pass_through(fake_wsl, tmp_path):
                      TRILLIUM_RUN_CALLER="swe #439 & echo PWNED", WSLENV="FOO/p")
     assert r.returncode == 7
     assert rec["CALLER"] == "swe #439 & echo PWNED"
+    assert rec["WSLENV"] == "FOO/p:TRILLIUM_RUN_CALLER/u"
+
+
+@pytest.mark.parametrize("mode", ["push", "status"])
+@pytest.mark.parametrize("tail", ["", "--stop", "^& echo PWNED^>pwned.txt",
+                                  '"a&echo PWNED>pwned.txt"'])
+def test_login_shims_ignore_every_argument(fake_wsl, tmp_path, mode, tail):
+    shim = SHIM.with_name("trillium-login-{}.cmd".format(mode))
+    r, rec = run_cmd(fake_wsl, tmp_path, tail, shim=shim, FAKE_WSL_EXIT="4",
+                     TRILLIUM_RUN_CALLER="pm #439 & echo PWNED", WSLENV="FOO/p")
+    assert r.returncode == 4
+    assert rec["argv"] == ["-e", "trillium-login", "--" + mode]
+    assert rec["CALLER"] == "pm #439 & echo PWNED"
     assert rec["WSLENV"] == "FOO/p:TRILLIUM_RUN_CALLER/u"

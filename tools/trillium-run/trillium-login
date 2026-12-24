@@ -1,31 +1,177 @@
 #!/usr/bin/env python3
 """trillium-login: open (or, with --stop, close) the lead's SSH master connection to Trillium (D65).
 
-    trillium-login           ssh -fNM -o ControlPersist=8h <host>; you approve Duo.
-                             Prints when it expires.
-    trillium-login --status  whether a connection is open
+    trillium-login           opens it (ssh -fNM, ControlPersist yes, keepalives); you approve Duo.
+    trillium-login --status  up or down, and since when
     trillium-login --stop    closes it. Agents can then run nothing.
+    trillium-login --push    an agent opens it: one Duo Push to the lead's phone, no other prompt
+                             answered, at most one per 10 minutes, after a trillium-run exit 3.
 
-Only the lead runs this, in their own terminal. trillium-run never opens a connection.
+--push exits 0 connected, 1 refused (Duo denied, or ssh asked for anything but Duo's prompt),
+4 timed out (no approval within 90 s), 2 not allowed now. It never retries.
+The PM first sends the lead a Claude notification saying the push is coming and why; only
+then does it run --push (tools/trillium-run/README.md, "An agent starts the login").
+
+trillium-run itself never opens a connection.
 """
+import contextlib
 import datetime
+import fcntl
 import importlib.machinery
 import importlib.util
+import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-PERSIST = "8h"
+HERE = Path(os.path.realpath(__file__)).parent
+# No idle expiry: the master lives until the network, the computer or Trillium ends it, or --stop.
+# Keepalives every 60 s, given up after 10 missed (about 10 minutes of network blip).
+KEEP = ["-o", "ControlPersist=yes", "-o", "ServerAliveInterval=60", "-o", "ServerAliveCountMax=10",
+        "-o", "TCPKeepAlive=yes"]
+PUSH_WAIT = 90          # seconds to wait for the lead's approval
+PUSH_EVERY = 600        # at most one push per 10 minutes
+EXIT3_WITHIN = 300      # --push only within 5 minutes of a trillium-run exit 3
+CONNECTED, REFUSED, NOT_ALLOWED, TIMED_OUT = 0, 1, 2, 4
 
 
 def _trillium_run():
-    path = str(Path(os.path.realpath(__file__)).with_name("trillium-run"))
-    loader = importlib.machinery.SourceFileLoader("trillium_run", path)
+    loader = importlib.machinery.SourceFileLoader("trillium_run", str(HERE / "trillium-run"))
     spec = importlib.util.spec_from_loader("trillium_run", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+def _ago(seconds):
+    m = int(seconds) // 60
+    return f"{m // 1440}d {m // 60 % 24}h {m % 60}m" if m >= 1440 else f"{m // 60}h {m % 60}m"
+
+
+def record_master(tr, conf):
+    """After an open: remember the master's pid and start time, for --status and the log."""
+    pid = tr.master_pid(conf)
+    path = tr.MASTER.expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.write_text(json.dumps({"pid": pid, "since": time.time()}) + "\n")
+
+
+def status(tr, conf):
+    pid = tr.master_pid(conf)
+    if pid is None:
+        print("Down: no open connection.")
+        return 3
+    since = tr.master_since(pid)
+    if since is None:
+        print(f"Up (pid {pid or '?'}), since an unknown time: trillium-login did not open it.")
+    else:
+        t = datetime.datetime.fromtimestamp(since).astimezone()
+        print(f"Up since {t:%Y-%m-%d %H:%M %Z} ({_ago(time.time() - since)}), pid {pid}.")
+    return 0
+
+
+def open_args(conf):
+    return (["ssh", "-fNM", "-o", "ControlMaster=yes", "-o", f"ControlPath={conf['control_path']}"]
+            + KEEP + [conf["host"]])
+
+
+def recent_exit3(tr):
+    """Whether the latest trillium-run call in the log returned 3 (no connection), within 5 min."""
+    try:
+        lines = tr.LOG.expanduser().read_text().splitlines()[-500:]
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if "login" in rec:      # trillium-login's own records
+            continue
+        try:
+            t = datetime.datetime.fromisoformat(rec["time"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            return False
+        return rec.get("exit") == 3 and 0 <= time.time() - t <= EXIT3_WITHIN
+    return False
+
+
+@contextlib.contextmanager
+def push_slot(tr):
+    """Hold the push lock; yield the seconds left until a push is allowed (0 if it is now)."""
+    state = tr.STATE.expanduser()
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(state / "last-push", "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        try:
+            last = float(f.read().strip() or "nan")
+        except ValueError:
+            last = float("nan")
+        now = time.time()
+        # A time in the future (a clock change) also blocks, until 10 minutes after it.
+        # Deleting the file resets it.
+        left = 0 if last != last else max(0, last + PUSH_EVERY - now)
+
+        def stamp():
+            f.seek(0)
+            f.truncate()
+            f.write(f"{now:.0f}\n")
+            f.flush()
+            os.fsync(f.fileno())
+        yield left, stamp
+
+
+def push(tr, conf):
+    def done(code, outcome, detail=""):
+        msg = f"trillium-login --push: {outcome}" + (f": {detail}" if detail else "")
+        print(msg, file=sys.stderr if code else sys.stdout)
+        tr.log(["trillium-login", "--push"], code, msg, login="push", outcome=outcome)
+        return code
+
+    if tr.connected(conf):
+        return done(CONNECTED, "connected", "already open; no push sent")
+    if not recent_exit3(tr):
+        return done(NOT_ALLOWED, "not allowed",
+                    "only right after a trillium-run call returned 3 (no connection), within 5 min")
+    wait = PUSH_WAIT
+    if os.environ.get("TRILLIUM_LOGIN_PUSH_WAIT"):  # tests only; it can only shorten the wait
+        wait = min(PUSH_WAIT, float(os.environ["TRILLIUM_LOGIN_PUSH_WAIT"]))
+    with push_slot(tr) as (left, stamp):
+        if left:
+            return done(NOT_ALLOWED, "rate-limited",
+                        f"one push per 10 minutes; the next is allowed in {int(left) + 1} s")
+        stamp()  # before ssh starts, so a crash still counts as the push
+    err_path = tr.STATE.expanduser() / "push-ssh.err"
+    env = dict(os.environ, SSH_ASKPASS=str(HERE / "trillium-askpass"), SSH_ASKPASS_REQUIRE="force",
+               DISPLAY=os.environ.get("DISPLAY") or ":0")
+    # No password, no new host key, Duo's keyboard-interactive after the key, one try.
+    args = open_args(conf)[:-1] + [
+        "-o", "BatchMode=no", "-o", "PasswordAuthentication=no", "-o", "StrictHostKeyChecking=yes",
+        "-o", "NumberOfPasswordPrompts=1", "-o", "KbdInteractiveAuthentication=yes", conf["host"]]
+    print(f"Sending one Duo Push for {conf['host']}; "
+          f"waiting up to {int(wait)} s for the lead's approval.")
+    with open(err_path, "w") as err:
+        # Its own session, no terminal: ssh can only ask through the askpass, and the master (ssh -f
+        # forks it after login) does not die with the agent's or the lead's terminal.
+        p = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=err, start_new_session=True)
+        try:
+            code = p.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGTERM)
+            p.wait()
+            return done(TIMED_OUT, "timed out", f"no approval within {int(wait)} s")
+    err_lines = err_path.read_text(errors="replace").splitlines()
+    tail = " | ".join(x.strip() for x in err_lines[-3:])[:300]
+    if code == 0 and tr.connected(conf):
+        record_master(tr, conf)
+        return done(CONNECTED, "connected")
+    return done(REFUSED, "refused", f"ssh exit {code}" + (f"; {tail}" if tail else ""))
 
 
 def main(argv):
@@ -44,25 +190,25 @@ def main(argv):
         print("Closed." if r.returncode == 0 else "No open connection.")
         return 0
     if argv == ["--status"]:
-        ok = tr.connected(conf)
-        print("Open." if ok else "No open connection.")
-        return 0 if ok else 3
+        return status(tr, conf)
+    if argv == ["--push"]:
+        return push(tr, conf)
     if argv:
         print(__doc__, file=sys.stderr)
         return 2
     if tr.connected(conf):
         print(f"Already open to {conf['host']}. `trillium-login --stop` closes it.")
-        return 0
+        return status(tr, conf)
     print(f"Opening the master connection to {conf['host']}: approve Duo when asked.")
-    r = subprocess.run(["ssh", "-fNM", "-o", "ControlMaster=yes", "-o", f"ControlPersist={PERSIST}"]
-                       + cp + [conf["host"]])
+    # Your terminal answers Duo; ssh -f then forks the master into its own session, so closing the
+    # terminal does not close it.
+    r = subprocess.run(open_args(conf))
     if r.returncode != 0 or not tr.connected(conf):
         print("trillium-login: the connection did not open.", file=sys.stderr)
         return 1
-    until = datetime.datetime.now() + datetime.timedelta(hours=8)
-    print(f"Open. If unused it expires at about {until:%a %H:%M}: it closes {PERSIST} after")
-    print("the last trillium-run ends, so each use pushes that back. Trillium may drop it sooner.")
-    print("`trillium-login --stop` closes it now.")
+    record_master(tr, conf)
+    print("Open. It has no idle expiry: it stays up until the network, sleep, a WSL shutdown or")
+    print("Trillium ends it. `trillium-login --status` shows since when; `--stop` closes it now.")
     return 0
 
 

@@ -45,6 +45,12 @@ credentials, tokens or patient data in issues, PRs, notes or messages.
 - Never `ssh` directly, never another cluster, and never `collect` or any other one-time look:
   `trillium-run` refuses them, and the lead runs them by hand.
 - Post each job step's output on its issue, as the lead does today.
+- **Duo login by push** (`trillium-login --push`, README "An agent starts the login"). Only when a
+  `trillium-run` call for an allowed command has just returned **exit 3**, and only from the session
+  attached to the lead's computer. The order is fixed: **first** send the lead a Claude notification
+  ("Claude is asking for a Trillium Duo login for <what>: approve the push if you expect it"), **then**
+  run `TRILLIUM_RUN_CALLER="pm #<issue>" trillium-login --push`. One push per call, at most one per
+  10 minutes; never retry on `timed out` or `refused`. Tell the lead, and wait for them.
 - Fir and SciNet stay lead-only.
 
 ## Emails and outside requests (D31)

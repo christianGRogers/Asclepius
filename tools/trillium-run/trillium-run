@@ -15,7 +15,8 @@ Agents call this; they never call ssh. It uses only a master connection the lead
     trillium-run git-pull                                 the repository on Trillium, dev, --ff-only
 
 Exit codes: the remote command's own when it ran; 2 refused; 3 no open connection.
-Every call, refusals included, is appended to ~/.local/state/trillium-run/log.jsonl.
+Every call, refusals included, is appended to ~/.local/state/trillium-run/log.jsonl, with the master
+connection's age when trillium-login opened it.
 Config: ~/.config/trillium-run/config.toml (install.sh writes it).
 """
 import datetime
@@ -25,12 +26,15 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REFUSED, NO_CONNECTION = 2, 3
 LOG_BYTES = 4096
 CONFIG = Path("~/.config/trillium-run/config.toml")
-LOG = Path("~/.local/state/trillium-run/log.jsonl")
+STATE = Path("~/.local/state/trillium-run")
+LOG = STATE / "log.jsonl"
+MASTER = STATE / "master.json"  # {"pid": N, "since": epoch}, from trillium-login when it opens one
 
 # One-time looks and data folders: never through this wrapper. The lead runs those by hand.
 LOOKS = {"collect", "s-train", "s-look", "identity"}
@@ -46,6 +50,8 @@ ENV_NAMES = {
                 "J1F_FIR_LOOKS", "J1F_ICX", "J1F_LAYOUT", "JANUS0", "J1F_WORK"),
 }
 LOG_DIRS = {"j1l": "j1l/logs", "janus1f": "janus1f/logs"}
+# "janus1f/..." paths below are under the config's J1F_WORK when it sets one (janus1f's $W), else
+# under $SCRATCH/janus1f, as janus1f itself does. Everything else is under the scratch folder.
 _J1F_FOLD = ("janus1f/nnunet_results/Dataset719_J1F/"
              "nnUNetTrainer_janus1f__nnUNetResEncUNetPlans_60G_iso05__3d_fullres/fold_")
 # Results only, never data: name -> path under the scratch folder.
@@ -93,7 +99,19 @@ def load_config(path):
             raise SystemExit(f"trillium-run: {path}: '{key}' is missing (run install.sh)")
     if not conf["scratch"].startswith("/"):
         raise SystemExit(f"trillium-run: {path}: scratch must be an absolute path on Trillium")
+    work = conf.get("janus1f", {}).get("J1F_WORK")
+    if work is not None and (not work.startswith("/") or ".." in work.split("/")):
+        raise SystemExit(f"trillium-run: {path}: J1F_WORK must be an absolute path, without '..'")
     return conf
+
+
+def remote_path(conf, rel):
+    """rel ('janus1f/...', or a path under the scratch folder) -> the absolute path on Trillium."""
+    top, _, rest = rel.partition("/")
+    work = conf.get("janus1f", {}).get("J1F_WORK")
+    if top == "janus1f" and work:
+        return work.rstrip("/") + ("/" + rest if rest else "")
+    return f"{conf['scratch']}/{rel}"
 
 
 def _no_data(word):
@@ -121,7 +139,7 @@ def _launcher(name, args, conf):
     here = shlex.quote(f"{conf['scratch']}/asclepius/repo/trillium/{name}")
     cmd = f"cd {here} && " + " ".join(parts)
     if mode == "check":  # as the READMEs do with `| tee`, so `result <name>/check.txt` can read it
-        out = shlex.quote(f"{conf['scratch']}/{'j1l' if name == 'janus1l' else 'janus1f'}")
+        out = shlex.quote(remote_path(conf, "j1l" if name == "janus1l" else "janus1f"))
         cmd = (f"mkdir -p {out} && {cmd} 2>&1 | tee {out}/check.txt; "
                "exit ${PIPESTATUS[0]}")
     return cmd
@@ -129,8 +147,8 @@ def _launcher(name, args, conf):
 
 def _contained(rel, base_rel, conf, action):
     """Run `action "$f"` only if $f is no symlink and resolves under the base folder."""
-    f = shlex.quote(f"{conf['scratch']}/{rel}")
-    d = shlex.quote(f"{conf['scratch']}/{base_rel}")
+    f = shlex.quote(remote_path(conf, rel))
+    d = shlex.quote(remote_path(conf, base_rel))
     return (f"f={f}; d={d}; "
             'if [ -L "$f" ] || [ ! -f "$f" ]; then '
             'echo "trillium-run: REFUSE: not a plain file" >&2; exit 2; fi; '
@@ -190,10 +208,35 @@ def ssh_base(conf):
             "-o", f"ControlPath={conf['control_path']}"]
 
 
-def connected(conf):
+def master_pid(conf):
+    """The open master's pid (0 if ssh did not say), or None when there is no open master."""
     r = subprocess.run(ssh_base(conf) + ["-O", "check", conf["host"]], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return r.returncode == 0
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        return None
+    m = re.search(r"\(pid=(\d+)\)", r.stderr)
+    return int(m.group(1)) if m else 0
+
+
+def connected(conf):
+    return master_pid(conf) is not None
+
+
+def master_since(pid):
+    """When trillium-login opened the master with this pid (epoch), or None if it did not."""
+    try:
+        rec = json.loads(MASTER.expanduser().read_text())
+        if pid and rec.get("pid") == pid:
+            return float(rec["since"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def master_age(conf):
+    pid = master_pid(conf)
+    since = master_since(pid) if pid is not None else None
+    return pid, (None if since is None else int(time.time() - since))
 
 
 def run_remote(conf, remote):
@@ -209,12 +252,12 @@ def run_remote(conf, remote):
     return p.wait(), head.decode("utf-8", "replace")
 
 
-def log(argv, code, output, remote=None):
+def log(argv, code, output, remote=None, **extra):
     path = LOG.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     rec = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
            "caller": os.environ.get("TRILLIUM_RUN_CALLER", "unlabelled")[:64],
-           "argv": argv, "exit": code, "remote": remote, "output": output[:LOG_BYTES]}
+           "argv": argv, "exit": code, "remote": remote, "output": output[:LOG_BYTES], **extra}
     with path.open("a") as f:
         f.write(json.dumps(rec) + "\n")
 
@@ -235,13 +278,14 @@ def main(argv):
         print(msg, file=sys.stderr)
         log(argv, REFUSED, msg)
         return REFUSED
-    if not connected(conf):
+    pid, age = master_age(conf)
+    if pid is None:
         msg = "No open Trillium connection: run `trillium-login` and approve Duo"
         print(msg, file=sys.stderr)
         log(argv, NO_CONNECTION, msg, remote)
         return NO_CONNECTION
     code, output = run_remote(conf, remote)
-    log(argv, code, output, remote)
+    log(argv, code, output, remote, master_age_s=age)
     return code
 
 

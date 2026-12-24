@@ -102,7 +102,7 @@ HOST="$(awk -F'"' '$1 ~ /^host *= */ {print $2; exit}' "$CONF")"
 #    would resolve the alias to itself, so the HostName, User and key are asked for here.
 if has_block "$HOST"; then
     echo "$SSH_CONF already has a Host $HOST block; not changing it. trillium-login and trillium-run"
-    echo "pass ControlPath themselves, so it needs no ControlMaster lines."
+    echo "pass ControlPath, ControlPersist yes and the keepalives themselves, so it needs none of those lines."
 else
     read -r -p "HostName [$DEFAULT_HOSTNAME]: " HN; HN="${HN:-$DEFAULT_HOSTNAME}"
     [[ "$HN" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "not a host name: '$HN'"; exit 1; }
@@ -115,7 +115,7 @@ else
     read -r -p "IdentityFile, the key you pass to ssh -i [${DEFKEY:-none}]: " IDF; IDF="${IDF:-$DEFKEY}"
     [[ "$IDF" =~ ^[A-Za-z0-9._/~-]+$ ]] || { echo "not a key path (no spaces): '$IDF'"; exit 1; }
     [ -f "${IDF/#\~/$HOME}" ] || { echo "no such file: $IDF"; exit 1; }
-    BLOCK="$(printf '\nHost %s\n    HostName %s\n    User %s\n    IdentityFile %s\n    ControlMaster auto\n    ControlPath %s\n    ControlPersist 8h\n' \
+    BLOCK="$(printf '\nHost %s\n    HostName %s\n    User %s\n    IdentityFile %s\n    ControlMaster auto\n    ControlPath %s\n    ControlPersist yes\n    ServerAliveInterval 60\n    ServerAliveCountMax 10\n    TCPKeepAlive yes\n' \
         "$HOST" "$HN" "$USER_" "$IDF" "$CONTROL_PATH")"
     echo "This would be appended to $SSH_CONF:"; printf '%s\n' "$BLOCK" | sed 's/^/+ /'
     if ask "Append it?"; then
@@ -133,7 +133,8 @@ if ask "Link trillium-run and trillium-login into $BIN?"; then
 fi
 # WSL: the Windows shims run `wsl.exe -e trillium-run`, which reads no ~/.profile, so ~/.local/bin is not on
 # its PATH. /usr/local/bin is.
-if [ -n "$WSL" ] && ask "WSL: also link trillium-run into /usr/local/bin for the Windows shims (uses sudo)?"; then
+if [ -n "$WSL" ] && ask "WSL: also link trillium-run and trillium-login into /usr/local/bin for the Windows shims (uses sudo)?"; then
     sudo ln -sfn "$HERE/trillium-run" /usr/local/bin/trillium-run
+    sudo ln -sfn "$HERE/trillium-login" /usr/local/bin/trillium-login
 fi
 echo "Done. Next: trillium-login${WSL:+ (in this WSL terminal)}, then approve Duo. README.md has the daily flow."

@@ -55,6 +55,10 @@ def test_check_runs_every_selftest():
         "t_ledger",
         "t_pins",
         "t_sbatch",
+        "t_deferred_T",
+        "t_pred_fir_list",
+        "t_identity",
+        "t_fir_looks",
     ):
         assert required in names
 
@@ -210,8 +214,16 @@ def _env(tmp_path, **kw):
         J1F_DRYRUN="1",
         HOME=str(tmp_path / "home"),
         J1F_PYTHON=sys.executable,
+        J1F_CLUSTER="fir",
     )
-    env.pop("JANUS0", None)
+    for k in (
+        "JANUS0",
+        "J1F_FIR_LOOKS",
+        "J1F_FIR_LEDGER",
+        "J1F_JANUS0_PRED",
+        "J1F_PRED_FIR_LIST_SHA256",
+    ):
+        env.pop(k, None)
     env.pop("J1F_WORK", None)
     env.update(kw)
     return env
@@ -280,7 +292,7 @@ def _sbatch_lines(text):
 def test_every_job_writes_the_exact_fir_headers(tmp_path):
     w = tmp_path / "janus1f"
     w.mkdir()
-    (w / ".check_ok").write_text("JANUS0_COMPILE=f now\n")
+    (w / ".check_ok").write_text("JANUS0_COMPILE=f J1F_CLUSTER=fir J1F_FIR_LOOKS=n/a now\n")
     gpu = ["--account=def-aso22_gpu", "--gpus-per-node=h100:1", "--cpus-per-task=12", "--mem=280G"]
     cpu = ["--account=def-aso22", "--cpus-per-task=16", "--mem=64G"]
     assert _run(tmp_path, "prep", JANUS0_COMPILE="f").returncode == 0
@@ -328,7 +340,7 @@ def test_predict_refuses_with_less_than_40_gb_free(tmp_path):
     """The predict job's free-space guard, run with a `df` that reports 39 GB."""
     w = tmp_path / "janus1f"
     w.mkdir()
-    (w / ".check_ok").write_text("JANUS0_COMPILE=f now\n")
+    (w / ".check_ok").write_text("JANUS0_COMPILE=f J1F_CLUSTER=fir J1F_FIR_LOOKS=n/a now\n")
     assert _run(tmp_path, "predict", JANUS0_COMPILE="f", J1F_RUN="a1").returncode == 0
     guard = next(
         line for line in (w / "predict_a1.sh").read_text().splitlines() if "40 GB free" in line
@@ -530,7 +542,7 @@ def test_collect_opens_the_ledger_first_and_ships_f_on_a_perfect_prediction(tmp_
         str(tmp_path),
         str(tmp_path / "layout.json"),
         4,
-        env={"J1F_Q_F2_3": "yes"},
+        env={"J1F_Q_F2_3": "yes", "J1F_CLUSTER": "fir"},
     )
     assert res["ships"] == "F" and res["V_F"]["passed"] and res["B"]["B_F"]["n_pass"] == 6
     assert res["look"]["readings"] == ["F", "T"] and not res["fa32_applies"]
@@ -539,7 +551,217 @@ def test_collect_opens_the_ledger_first_and_ships_f_on_a_perfect_prediction(tmp_
     assert (out / "DECISION.md").read_text().startswith("# J1F-A")
     assert "F-A35" in (out / "DECISION.md").read_text()
     assert json.loads((out / "verdict.json").read_text())["ships"] == "F"
+    assert json.loads((out / "verdict.json").read_text())["cluster"] == "fir"
+    assert json.loads((out / "looks.json").read_text())[0]["cluster"] == "fir"
     with pytest.raises(ledger.LedgerError, match="second run"):
         collect.run(
-            str(work), str(j0), str(icxd), str(tmp_path), str(tmp_path / "layout.json"), 4, env={}
+            str(work),
+            str(j0),
+            str(icxd),
+            str(tmp_path),
+            str(tmp_path / "layout.json"),
+            4,
+            env={"J1F_CLUSTER": "fir"},
         )
+
+
+# ------------------------------------------------------------------ D64: J1F-A on Trillium
+TRI = dict(J1F_CLUSTER="trillium", J1F_FIR_LOOKS="0", JANUS0_COMPILE="f")
+
+
+def test_every_mode_refuses_an_unset_or_unknown_cluster(tmp_path):
+    for mode in ("check", "prep", "status", "train", "predict", "identity", "collect"):
+        r = _run(tmp_path, mode, JANUS0_COMPILE="f", J1F_CLUSTER="")
+        assert r.returncode != 0 and "J1F_CLUSTER is unset" in r.stderr, mode
+    r = _run(tmp_path, "check", JANUS0_COMPILE="f", J1F_CLUSTER="nibi")
+    assert r.returncode != 0 and "fir or trillium" in r.stderr
+
+
+def test_trillium_check_refuses_without_the_leads_fir_looks(tmp_path):
+    r = _run(tmp_path, "check", JANUS0_COMPILE="f", J1F_CLUSTER="trillium")
+    assert r.returncode != 0 and "J1F_FIR_LOOKS" in r.stderr
+    r = _run(tmp_path, "check", **dict(TRI, J1F_FIR_LOOKS="1"))
+    assert r.returncode != 0 and "look was opened on Fir" in r.stderr
+    led = tmp_path / "fir_looks.json"
+    ledger.open_look(str(led), "J1F-A", ["F", "T"], cluster="fir")
+    r = _run(tmp_path, "check", **dict(TRI, J1F_FIR_LEDGER=str(led)))
+    assert r.returncode != 0 and "holds 1 look" in r.stderr
+
+
+def test_trillium_refuses_the_re_predicted_janus0(tmp_path):
+    r = _run(tmp_path, "check", **dict(TRI, J1F_JANUS0_PRED=str(tmp_path / "j1l_job0")))
+    assert r.returncode != 0 and "F-A8 rejected" in r.stderr
+
+
+@pytest.mark.slow
+def test_trillium_check_dry_run_records_the_cluster(tmp_path):
+    r = _run(tmp_path, "check", **TRI)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "cluster: trillium" in r.stdout and "J1F_FIR_LOOKS=0" in r.stdout
+    assert "memory train (~188 GiB)" in r.stdout and "TOO MANY" not in r.stdout
+    assert r.stdout.count("selftest ") == len(selftest.TESTS) and " FAIL " not in r.stdout
+    assert (tmp_path / "janus1f" / ".check_ok").read_text().split()[1:3] == [
+        "J1F_CLUSTER=trillium",
+        "J1F_FIR_LOOKS=0",
+    ]
+
+
+def test_a_check_from_the_other_cluster_refuses(tmp_path):
+    w = tmp_path / "janus1f"
+    w.mkdir()
+    (w / ".check_ok").write_text("JANUS0_COMPILE=f J1F_CLUSTER=fir J1F_FIR_LOOKS=n/a now\n")
+    r = _run(tmp_path, "prep", **TRI)
+    assert r.returncode != 0 and "re-run check on this cluster" in r.stderr
+
+
+def test_every_trillium_job_is_a_one_gpu_job_with_the_same_times(tmp_path):
+    w = tmp_path / "janus1f"
+    w.mkdir()
+    (w / ".check_ok").write_text("JANUS0_COMPILE=f J1F_CLUSTER=trillium J1F_FIR_LOOKS=0 now\n")
+    for mode, run in (
+        ("prep", ""),
+        ("train", "a1"),
+        ("train", "a2"),
+        ("predict", "a1"),
+        ("identity", ""),
+    ):
+        r = _run(tmp_path, mode, **dict(TRI, J1F_RUN=run))
+        assert r.returncode == 0, (mode, r.stdout + r.stderr)
+    (w / ".predict_done_a1").write_text("")
+    r = _run(tmp_path, "collect", **dict(TRI, J1F_Q_F2_3="no"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    want = {
+        "prep.sh": "3:00:00",
+        "train_a1_link1.sh": "23:50:00",
+        "train_a1_link2.sh": "23:50:00",
+        "train_a2_link1.sh": "23:50:00",
+        "predict_a1.sh": "6:00:00",
+        "identity.sh": "1:00:00",
+        "collect.sh": "4:00:00",
+    }
+    for f, t in want.items():
+        text = (w / f).read_text()
+        assert not sbatch.check_trillium(text), (f, sbatch.check_trillium(text))
+        got = [s.split(None, 1)[1] for s in _sbatch_lines(text)]
+        assert [g for g in got if not g.startswith(("--job-name", "--output"))] == [
+            "--nodes=1",
+            "--account=def-aso22",
+            "--gpus-per-node=1",
+            f"--time={t}",
+        ], f
+    link1 = (w / "train_a1_link1.sh").read_text()
+    assert "nnUNet_n_proc_DA=10" in link1 and "-tr nnUNetTrainer_janus1f" in link1
+    pr = (w / "predict_a1.sh").read_text()
+    assert "python -m janus1f.decode" in pr and "--janus0" not in pr and "pred_fir" not in pr
+    for f in ("prep.sh", "train_a1_link1.sh", "train_a1_link2.sh", "predict_a1.sh"):
+        assert "pred_fir" not in (w / f).read_text(), f
+    idn = (w / "identity.sh").read_text()
+    assert 'r9_score_icx4.py" --pred' in idn and "/janus0/pred_fir" in idn
+    assert "python -m janus1f.identity check" in idn
+    col = (w / "collect.sh").read_text()
+    assert "J1F_CLUSTER=trillium" in col and 'J1F_FIR_LOOKS="0"' in col
+
+
+def test_fir_predict_still_decodes_t_against_pred_fir(tmp_path):
+    w = tmp_path / "janus1f"
+    w.mkdir()
+    (w / ".check_ok").write_text("JANUS0_COMPILE=f J1F_CLUSTER=fir J1F_FIR_LOOKS=n/a now\n")
+    assert _run(tmp_path, "predict", JANUS0_COMPILE="f", J1F_RUN="a1").returncode == 0
+    assert '--janus0 "' in (w / "predict_a1.sh").read_text()
+
+
+def test_trillium_collect_refuses_without_the_fir_list_or_the_identity(tmp_path, monkeypatch):
+    sp = split.load()
+    pred = tmp_path / "pred_fir"
+    pred.mkdir()
+    for c in sp["locked100"]:
+        (pred / f"{c}.nii.gz").write_bytes(c.encode())
+    env = {"J1F_CLUSTER": "trillium", "J1F_FIR_LOOKS": "0", "J1F_JANUS0_PRED": str(pred)}
+    lst = tmp_path / "list.sha256"
+    monkeypatch.setattr(pins, "PRED_FIR_LIST", str(lst))
+    with pytest.raises(pins.PinError, match="made on Fir|makes it on Fir"):
+        collect.cluster_state(str(tmp_path), str(tmp_path), env)
+    lst.write_text(
+        "".join(
+            f"{pins.sha256_file(pred / (c + '.nii.gz'))}  {c}.nii.gz\n" for c in sp["locked100"]
+        )
+    )
+    with pytest.raises(collect.CollectError, match="identity"):
+        collect.cluster_state(str(tmp_path), str(tmp_path), env)
+    (tmp_path / ".identity_ok").write_text(json.dumps({"cluster": "trillium", "lines": ["ok"]}))
+    cs = collect.cluster_state(str(tmp_path), str(tmp_path), env)
+    assert cs["cluster"] == "trillium" and cs["fir_looks"] == 0 and cs["janus0_pred"] == str(pred)
+    with pytest.raises(collect.CollectError, match="J1F_FIR_LOOKS"):
+        collect.cluster_state(str(tmp_path), str(tmp_path), dict(env, J1F_FIR_LOOKS=""))
+
+
+@pytest.mark.slow
+def test_trillium_collect_builds_t_from_g_and_ships_f(tmp_path, monkeypatch):
+    """Trillium predict wrote F and G only; collect builds T and scores it as Fir's stored T."""
+    import nibabel as nib
+
+    sys.path.insert(0, str(LIB))
+    import j1f_scorer as S
+
+    sp = split.load()
+    aff = np.diag([0.5, 0.5, 0.5, 1.0])
+    icx = _toy_icx()
+    ref, _ = S.stage1_labels(icx, (0.5, 0.5, 0.5))
+    ref = np.where(ref == 255, 0, ref)
+    prob = np.full((13,) + ref.shape, 1e-3, np.float32)
+    np.put_along_axis(prob, ref[None].astype(np.int64), 1.0, 0)
+    prob /= prob.sum(0, keepdims=True)
+    work, j0, icxd = tmp_path / "w", tmp_path / "j0", tmp_path / "icx"
+    for d in (work / "maps_a1", j0 / "pred_fir", icxd):
+        d.mkdir(parents=True)
+    four = decode.collapse_by_group(ref)
+    io = _NibIO(aff)
+    for c in sp["locked100"]:
+        nib.save(nib.Nifti1Image(icx, aff), str(icxd / f"{int(c[1:]) + 1}.coronary.nii.gz"))
+        io.write_seg(four, str(j0 / "pred_fir" / f"{c}.nii.gz"), {})
+        decode.decode_case(c, prob, {}, None, str(work / "maps_a1"), io)
+    lst = tmp_path / "list.sha256"
+    lst.write_text(
+        "".join(
+            f"{pins.sha256_file(j0 / 'pred_fir' / (c + '.nii.gz'))}  {c}.nii.gz\n"
+            for c in sp["locked100"]
+        )
+    )
+    monkeypatch.setattr(pins, "PRED_FIR_LIST", str(lst))
+    (work / ".identity_ok").write_text(json.dumps({"cluster": "trillium", "lines": ["ok"]}))
+    (work / ".predict_done_a1").write_text("")
+    row = dict(
+        provisional=False,
+        flagged_classes=[],
+        fp_components=0,
+        per_class={k: 0.9 for k in ("LM", "LAD", "LCx", "RCA")},
+        recall={k: 0.95 for k in ("LM", "LAD", "LCx", "RCA")},
+    )
+    monkeypatch.setattr(collect, "r9", lambda *a: [dict(row, case=c) for c in sp["locked100"]])
+    env = {"J1F_Q_F2_3": "no", "J1F_CLUSTER": "trillium", "J1F_FIR_LOOKS": "0"}
+    res = collect.run(
+        str(work), str(j0), str(icxd), str(tmp_path), str(tmp_path / "l.json"), 4, env=env
+    )
+    assert res["ships"] == "F" and res["B"]["B_T"]["n_pass"] == 6
+    assert res["cluster"] == "trillium" and len(res["t_built_in_collect"]) == 100
+    v = json.loads((work / "results" / "verdict.json").read_text())
+    assert v["cluster"] == "trillium" and v["provenance"]["fir_looks"] == 0
+    assert json.loads((work / "results" / "looks.json").read_text())[0]["cluster"] == "trillium"
+    assert "Cluster: **trillium**" in (work / "results" / "DECISION.md").read_text()
+
+
+def test_check_recounts_the_converter_line_from_labels_and_refuses_a_difference(tmp_path):
+    import nibabel as nib
+
+    sp = {"train620": ["c0000", "c0001"]}
+    with pytest.raises(dataset.PrepError, match="missing"):
+        dataset.converter_counts(str(tmp_path), sp, 1)
+    for c in sp["train620"]:
+        nib.save(
+            nib.Nifti1Image(_toy_icx(), np.diag([0.5, 0.5, 0.5, 1.0])),
+            str(tmp_path / f"{int(c[1:]) + 1}.coronary.nii.gz"),
+        )
+    with pytest.raises(dataset.PrepError, match="F0-r2"):
+        dataset.converter_counts(str(tmp_path), sp, 1)
+    one = dataset._count_one(str(tmp_path / "1.coronary.nii.gz"))
+    assert set(one) == set(pins.CONVERTER_LINE)

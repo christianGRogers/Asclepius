@@ -11,7 +11,8 @@ The spec is Delta v3 §4 as amended by F-A27 to F-A35 ([[Janus 1-F Round 3]] F-A
   dataset    `prep`: Dataset719_J1F = the 620 only, ignore 13 on disk, F0-r2's converter line
   ledger     the looks ledger (F-A22: at most two looks in the track; J1F-A once)
   verdict    V (track 1-L's H1 rule), the verdict table (F-A6, F-A32)
-  sbatch     the Fir headers (F-A34), the one place they are written
+  sbatch     the Fir (F-A34) and Trillium (D64) headers, the one place they are written
+  identity   F-A8's val-80 identity on Janus 0's Fir predictions (D64: re-run on the copy before collect)
   collect    `collect`: ledger first, V on F, B on F and T (and T_L), the verdict, results/
   selftest   every self-test `check` runs; each fails on a broken fixture first
 

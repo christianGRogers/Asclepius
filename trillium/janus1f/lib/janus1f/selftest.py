@@ -16,7 +16,7 @@ from fractions import Fraction
 
 import numpy as np
 
-from . import collect, dataset, decode, ledger, parents, pins, plans, sbatch, split, verdict
+from . import collect, dataset, decode, identity, ledger, parents, pins, plans, sbatch, split, verdict
 
 
 def _softmax(z):
@@ -372,8 +372,18 @@ def t_pins():
 
 
 def t_sbatch():
-    """16. The SBATCH headers are exactly F-A34's."""
+    """16. The SBATCH headers: Fir's are exactly F-A34's; Trillium's (D64) are 1-L's 1-GPU headers for every kind,
+    prep, identity and collect included, with no --mem and no --partition; the workers fit the cores."""
+    for k in sbatch.TIME:
+        t = sbatch.header(k, 'x', 'l', 'trillium')
+        assert not sbatch.check_trillium(t), (k, sbatch.check_trillium(t))
+        assert f'#SBATCH --time={sbatch.TIME[k]}\n' in t
+    assert sbatch.check_trillium(sbatch.header('train', 'x', 'l', 'fir')), "Fir's GPU header passed as Trillium's"
+    assert sbatch.check_trillium(sbatch.header('prep', 'x', 'l', 'fir')), "Fir's CPU header passed as Trillium's"
+    assert _fails(sbatch.header, 'train', 'x', 'l', 'nibi')
+    assert all(sbatch.fits('fir').values()) and all(sbatch.fits('trillium').values())
     g = sbatch.header('train', 'x', 'l')
+    assert g == sbatch.header('train', 'x', 'l', 'fir')
     for line in ('--account=def-aso22_gpu', '--gpus-per-node=h100:1', '--cpus-per-task=12', '--mem=280G',
                  '--time=23:50:00'):
         assert f'#SBATCH {line}\n' in g, line
@@ -383,7 +393,8 @@ def t_sbatch():
         assert f'#SBATCH {line}\n' in c, line
     assert 'gpus' not in c and 'def-aso22_gpu' not in c
     assert _fails(sbatch.header, 'gpu', 'x', 'l')
-    return 'GPU: def-aso22_gpu, h100:1, 12 cores, 280G, 23:50:00 / 6:00:00; CPU: def-aso22, 16 cores, 64G'
+    return ('Fir GPU: def-aso22_gpu, h100:1, 12 cores, 280G, 23:50:00 / 6:00:00; CPU: def-aso22, 16 cores, 64G; '
+            'Trillium: def-aso22, 1 GPU, no --mem/--partition for all five kinds')
 
 
 def t_collect_wait():
@@ -408,8 +419,117 @@ def t_collect_wait():
     return 'waits only under Q-F2-3 yes with 1-L collect submitted; 14 days at most'
 
 
+def t_deferred_T():
+    """18. D64: predict without Janus 0 writes F and G only (marker: T deferred) and collect's T, built from G by the
+    same decode_t, is byte-equal to the T predict would have written; broken: a marker that defers T and lists one."""
+    rng = np.random.default_rng(5)
+    tmp = tempfile.mkdtemp()
+    try:
+        cases = ['c%04d' % i for i in range(3)]
+        dirs = {k: os.path.join(tmp, k) for k in ('pred', 'pred2', 'maps_fir', 'maps_tri', 'j0')}
+        for d in dirs.values():
+            os.makedirs(d)
+        for c in cases:
+            pr = _softmax(rng.normal(size=(13, 6, 6, 6))).astype(np.float16)
+            j0 = rng.integers(0, 5, (6, 6, 6)).astype(np.uint8)
+            for d in ('pred', 'pred2'):
+                np.savez_compressed(os.path.join(dirs[d], c + '.npz'), probabilities=pr)
+                open(os.path.join(dirs[d], c + '.pkl'), 'w').write('props')
+            with open(os.path.join(dirs['j0'], c + '.nii.gz'), 'wb') as f:
+                np.save(f, j0)
+        io = _NpyIO()
+        decode.decode_chunk(dirs['pred'], dirs['maps_fir'], dirs['j0'], io, cases)
+        decode.decode_chunk(dirs['pred2'], dirs['maps_tri'], None, io, cases)
+        fir, tri = decode.collect_inputs(dirs['maps_fir'], cases), decode.collect_inputs(dirs['maps_tri'], cases)
+        for c in cases:
+            assert 'T' in fir[c] and 'T' not in tri[c]
+            for k in ('F', 'G2', 'G3', 'G4'):
+                assert open(fir[c][k], 'rb').read() == open(tri[c][k], 'rb').read(), k
+            G = {t: io.read_seg(tri[c][f'G{t}'])[0] for t in (2, 3, 4)}
+            j0 = io.read_seg(os.path.join(dirs['j0'], c + '.nii.gz'))[0]
+            assert np.array_equal(decode.decode_t(j0, G), io.read_seg(fir[c]['T'])[0])
+        mk = os.path.join(dirs['maps_tri'], cases[0] + decode.MARKER)
+        d = json.load(open(mk))
+        d['maps']['T'] = {'file_sha256': '0' * 64}
+        json.dump(d, open(mk, 'w'))
+        assert _fails(decode.collect_inputs, dirs['maps_tri'], cases), 'a marker deferring T and listing T passed'
+    finally:
+        shutil.rmtree(tmp)
+    return "T built in collect from G = predict's T byte for byte; F and G identical either way"
+
+
+def t_pred_fir_list():
+    """19. D64/F-A8: Janus 0's Fir predictions must match the list made on Fir, all 100; broken: a missing list,
+    one changed file, a list short of a case, a wrong exported list hash, Trillium's re-predicted Janus 0."""
+    sp = split.load()
+    tmp = tempfile.mkdtemp()
+    try:
+        pred = os.path.join(tmp, 'pred_fir')
+        os.makedirs(pred)
+        for i, c in enumerate(sp['locked100']):
+            open(os.path.join(pred, c + '.nii.gz'), 'wb').write(b'j0 %d' % i)
+        lst = os.path.join(tmp, 'j1f_pred_fir.sha256')
+        assert _fails(pins.check_pred_fir, pred, sp['locked100'], lst, {}), 'a missing list passed'
+        body = ''.join(f'{pins.sha256_file(os.path.join(pred, c + ".nii.gz"))}  {c}.nii.gz\n'
+                       for c in sp['locked100'])
+        open(lst, 'w').write(body)
+        assert len(pins.check_pred_fir(pred, sp['locked100'], lst, {})) == 2
+        h = pins.sha256_file(lst)
+        assert pins.check_pred_fir(pred, sp['locked100'], lst, {'J1F_PRED_FIR_LIST_SHA256': h})
+        assert _fails(pins.check_pred_fir, pred, sp['locked100'], lst, {'J1F_PRED_FIR_LIST_SHA256': '0' * 64})
+        open(lst, 'w').write(''.join(body.splitlines(True)[1:]))
+        assert _fails(pins.check_pred_fir, pred, sp['locked100'], lst, {}), 'a list of 99 passed'
+        open(lst, 'w').write(body)
+        open(os.path.join(pred, sp['locked100'][7] + '.nii.gz'), 'ab').write(b'x')
+        assert _fails(pins.check_pred_fir, pred, sp['locked100'], lst, {}), 'a changed prediction passed'
+        j1l = os.path.join(tmp, 'j1l_job0')
+        shutil.copytree(pred, j1l)
+        assert _fails(pins.check_pred_fir, j1l, sp['locked100'], lst, {}), "Trillium's Janus 0 passed"
+    finally:
+        shutil.rmtree(tmp)
+    return "100 of 100 against the Fir list; missing list, changed file, 99 ids, wrong hash, j1l_job0 refused"
+
+
+def t_identity():
+    """20. F-A8's val-80 identity: 0.909 +- 0.003, each class within 0.01, 80 scored, no error; broken: each."""
+    v = identity.val80()
+    sp = split.load()
+    assert len(v) == 80 and set(v) <= set(sp['locked100'])
+    good = {'n_scored': 80, 'n_errors': 0, 'decisive_macro_tf1': 0.9094,
+            'decisive_per_class': {c: {'tf1': t} for c, t in identity.CLASSES.items()}}
+    assert len(identity.check(good)) == 5
+    assert _fails(identity.check, dict(good, decisive_macro_tf1=0.905))
+    assert _fails(identity.check, dict(good, n_scored=79))
+    assert _fails(identity.check, dict(good, n_errors=1))
+    bad = copy.deepcopy(good)
+    bad['decisive_per_class']['LCx']['tf1'] = 0.845
+    assert _fails(identity.check, bad)
+    return f'val 80 = locked 100 less locked 20; 0.909 +- 0.003 and classes +- 0.01 enforced'
+
+
+def t_fir_looks():
+    """21. D64: on Trillium the lead states Fir's looks (J1F_FIR_LOOKS=0); unset, non-zero, or a Fir ledger copy with
+    a look refuses; the cluster is recorded in the look."""
+    tmp = tempfile.mkdtemp()
+    try:
+        assert _fails(collect.fir_looks, {})
+        assert _fails(collect.fir_looks, {'J1F_FIR_LOOKS': '1'})
+        assert collect.fir_looks({'J1F_FIR_LOOKS': '0'}) == 0
+        led = os.path.join(tmp, 'fir_looks.json')
+        json.dump([], open(led, 'w'))
+        assert collect.fir_looks({'J1F_FIR_LOOKS': '0', 'J1F_FIR_LEDGER': led}) == 0
+        ledger.open_look(led, 'J1F-A', ['F', 'T'], cluster='fir')
+        assert _fails(collect.fir_looks, {'J1F_FIR_LOOKS': '0', 'J1F_FIR_LEDGER': led}), 'a Fir look passed'
+        assert json.load(open(led))[0]['cluster'] == 'fir'
+        assert _fails(collect.cluster_state, tmp, tmp, {})
+    finally:
+        shutil.rmtree(tmp)
+    return 'J1F_FIR_LOOKS=0 required on Trillium; a Fir look refuses; the cluster is in the look'
+
+
 TESTS = [t_parent_copy, t_hierarchical_decode, t_fa19_T, t_G_round_trip, t_fa20_val, t_chunk_hygiene, t_plans,
-         t_scorer_and_gates, t_ignore13, t_no_locked_in_719, t_verdict, t_ledger, t_pins, t_sbatch, t_collect_wait]
+         t_scorer_and_gates, t_ignore13, t_no_locked_in_719, t_verdict, t_ledger, t_pins, t_sbatch, t_collect_wait,
+         t_deferred_T, t_pred_fir_list, t_identity, t_fir_looks]
 
 
 def run_all(names=None):

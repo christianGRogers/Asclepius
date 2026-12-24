@@ -71,8 +71,8 @@ and verdict. Only the cluster, the job sizes and the paths change.
 every mode refuses a path through `j1l_job0`.
 
 `check` re-derives F0-r2's lines on Trillium's ImageCAS-X (`train620 1350cb1f…1152`, `locked100 bbd9c687…5895`) and
-prints the converter line `prep` must reproduce (`{'d3': 47, 'd4_to_lad': 2, 'other_lcx': 20, 'other_nearest': 1,
-'other_ignore': 8}`). If the split lines differ, `check` refuses; if the counts differ, `prep` refuses.
+re-counts the converter line from the 620 labels (`{'d3': 47, 'd4_to_lad': 2, 'other_lcx': 20, 'other_nearest': 1,
+'other_ignore': 8}`). If either differs, `check` refuses, and `prep` refuses again on a converter difference.
 
 **Cores and memory.** `check` prints, per job, its workers against its cores (train: `nnUNet_n_proc_DA=10` of 24;
 predict: `-npp 2 -nps 2`; prep and collect: 16 of 24; identity: 8 of 24) and why each fits ~188 GiB:
@@ -136,6 +136,9 @@ git -C $R push -u origin chore/j1f-pred-fir-list
 The list holds only file hashes and case ids, never a volume.
 
 **3. On Trillium, after that PR is on dev:**
+
+In a new shell, first repeat step 1's `export` lines and `L=` (`JANUS0`, `J1F_WORK`, the two hashes,
+`JANUS0_COMPILE`, `J1F_CLUSTER=trillium`, `J1F_FIR_LOOKS=0`): `identity` and `collect` refuse without them.
 
 ```sh
 git -C $SCRATCH/asclepius/repo pull --ff-only                        # brings configs/janus1/j1f_pred_fir.sha256

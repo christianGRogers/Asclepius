@@ -23,7 +23,17 @@ pytestmark = pytest.mark.skipif(not (shutil.which("bash") and shutil.which("real
 
 FAKE_SSH = r"""#!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_SSH_LOG"
+if [ -n "${FAKE_SSH_CHECK_FILE:-}" ]; then      # -O check answers while this file exists
+  for a in "$@"; do
+    [ "$a" = "-O" ] && { [ -f "$FAKE_SSH_CHECK_FILE" ]; exit $(( $? ? 255 : 0 )); }
+  done
+fi
 for a in "$@"; do [ "$a" = "-O" ] && exit "${FAKE_SSH_CHECK:-0}"; done
+if [ -n "${FAKE_SSH_DIE+x}" ]; then             # the master dies under the call
+  [ -n "${FAKE_SSH_DIE_GONE:-}" ] && rm -f "$FAKE_SSH_CHECK_FILE"
+  [ -n "$FAKE_SSH_DIE" ] && echo "$FAKE_SSH_DIE" >&2
+  exit 255
+fi
 while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
 shift
 exec bash -c "$*"
@@ -227,14 +237,27 @@ def test_git_pull_on_dev_fast_forwards_and_reports_head(env, tmp_path):
     assert r.returncode == 0 and r.stdout.strip().splitlines()[-1].endswith(" two")
 
 
+def wait_check(env, name="janus1f", timeout=20):
+    import time
+    end = time.monotonic() + timeout
+    while True:
+        r = run(env, "check-status", name)
+        if r.returncode != tr.STILL_RUNNING or time.monotonic() > end:
+            return r
+        time.sleep(0.2)
+
+
 def test_check_is_saved_for_result(env):
     d = env["scratch"] / "asclepius/repo/trillium/janus1f"
     d.mkdir(parents=True)
     (d / "janus1f").write_text('#!/bin/bash\necho "check on $J1F_CLUSTER"\nexit 1\n')
     (d / "janus1f").chmod(0o755)
     r = run(env, "janus1f", "check")
-    assert r.returncode == 1 and "check on trillium" in r.stdout
+    assert r.returncode == 0 and "started detached" in r.stdout, r.stdout + r.stderr
+    r = wait_check(env)
+    assert r.returncode == 1 and "finished, exit 1" in r.stdout and "check on trillium" in r.stdout
     assert run(env, "result", "janus1f/check.txt").stdout == "check on trillium\n"
+    assert run(env, "result", "janus1f/check.exit").stdout == "1\n"
 
 
 LOGIN = ROOT / "tools/trillium-run/trillium-login"
@@ -289,7 +312,7 @@ def test_install_without_host_block_asks_hostname_user_key(tmp_path):
     assert block.split() == [
         "Host", "trillium", "HostName", "trillium-gpu.scinet.utoronto.ca", "User", "someone",
         "IdentityFile", str(key), "ControlMaster", "auto", "ControlPath", "~/.ssh/cm-%C",
-        "ControlPersist", "yes", "ServerAliveInterval", "60", "ServerAliveCountMax", "10",
+        "ControlPersist", "yes", "ServerAliveInterval", "15", "ServerAliveCountMax", "8",
         "TCPKeepAlive", "yes"]
     assert oct((home / ".ssh/config").stat().st_mode & 0o777) == "0o600"
     assert 'host = "trillium"' in (home / ".config/trillium-run/config.toml").read_text()
@@ -350,8 +373,8 @@ with open(os.environ["FAKE_WSL_LOG"], "a") as f:
                         "caller": os.environ.get("TRILLIUM_RUN_CALLER")}) + "\n")
 if os.environ.get("FAKE_WSL_EXEC"):
     # Stand in for WSL: run the real trillium-run with what followed `-e trillium-run`.
-    assert sys.argv[1:3] == ["-e", "trillium-run"]
-    os.execv(sys.executable, [sys.executable, os.environ["FAKE_WSL_EXEC"]] + sys.argv[3:])
+    assert sys.argv[1:5] == ["-d", "Ubuntu", "-e", "trillium-run"]
+    os.execv(sys.executable, [sys.executable, os.environ["FAKE_WSL_EXEC"]] + sys.argv[5:])
 sys.exit(int(os.environ.get("FAKE_WSL_EXIT", "0")))
 """
 
@@ -380,7 +403,8 @@ def test_bash_shim_passes_each_argument_through_literally(wsl):
     r = shim(wsl, *NASTY, FAKE_WSL_EXIT="7")
     assert r.returncode == 7
     calls = [json.loads(x) for x in wsl["wsl_log"].read_text().splitlines()]
-    assert calls == [{"argv": ["-e", "trillium-run", *NASTY], "WSLENV": "TRILLIUM_RUN_CALLER/u",
+    assert calls == [{"argv": ["-d", "Ubuntu", "-e", "trillium-run", *NASTY],
+                      "WSLENV": "TRILLIUM_RUN_CALLER/u",
                       "caller": "pytest"}]
     assert not list(wsl["work"].iterdir()) and "PWNED" not in r.stdout + r.stderr
 
@@ -411,7 +435,8 @@ def test_cmd_shim_expands_arguments_only_inside_rem():
     uses = [x for x in lines if "%*" in x or re.search(r"%~?[0-9]", x)]
     assert uses == ["    for %%b in (1) do rem * #%*#"]
     assert lines.index("setlocal EnableExtensions DisableDelayedExpansion") < lines.index(uses[0])
-    assert "wsl.exe -e trillium-run !TR_ARGS!" in lines
+    assert 'wsl.exe -d "!TR_DISTRO!" -e trillium-run !TR_ARGS!' in lines
+    assert not any("%TRILLIUM_WSL_DISTRO" in x or "%TR_DISTRO" in x for x in lines)
     assert not any("%TR_ARGS" in x for x in lines)
 
 
@@ -509,7 +534,7 @@ def login(env, tmp_path):
     ssh = tmp_path / "bin/ssh"
     ssh.write_text(FAKE_SSH_LOGIN)
     e = dict(env["env"], FAKE_MASTER=str(tmp_path / "master"), FAKE_PROMPT=DUO_MENU,
-             FAKE_PUSH="approve")
+             FAKE_PUSH="approve", TRILLIUM_LOGIN_NO_WATCH="1")
     e.pop("FAKE_SSH_CHECK")
     return dict(env, env=e, master=tmp_path / "master",
                 state=env["home"] / ".local/state/trillium-run")
@@ -537,10 +562,11 @@ def test_push_answers_duo_and_opens_the_master(login):
     assert "ANSWER=1" in ssh_log and "SSH_ASKPASS_REQUIRE=force" in ssh_log
     assert "stdin is a terminal" not in ssh_log
     (args,) = pushes(login)
-    for opt in ("ControlPersist=yes", "ServerAliveInterval=60", "ServerAliveCountMax=10",
+    for opt in ("ControlPersist=yes", "ServerAliveInterval=15", "ServerAliveCountMax=8",
                 "TCPKeepAlive=yes", "PasswordAuthentication=no", "StrictHostKeyChecking=yes",
                 "BatchMode=no"):
         assert "-o " + opt in args
+    assert " -v -E {} ".format(login["state"] / "master.log") in args
     rec = log_lines(login)[-1]
     assert rec["argv"] == ["trillium-login", "--push"] and rec["login"] == "push"
     assert rec["outcome"] == "connected" and rec["exit"] == 0 and rec["caller"] == "pm #439"
@@ -619,9 +645,10 @@ def test_status_up_since_and_down(login):
     assert r.returncode == 3 and r.stdout.startswith("Down")
     assert tl(login).returncode == 0                   # the lead's own login, Duo in their terminal
     (args,) = pushes(login)
-    for opt in ("ControlPersist=yes", "ServerAliveInterval=60", "ServerAliveCountMax=10",
+    for opt in ("ControlPersist=yes", "ServerAliveInterval=15", "ServerAliveCountMax=8",
                 "TCPKeepAlive=yes"):
         assert "-o " + opt in args
+    assert " -v -E {} ".format(login["state"] / "master.log") in args
     r = tl(login, "--status")
     assert r.returncode == 0
     assert re.match(r"Up since \d{4}-\d\d-\d\d \d\d:\d\d .*\(0h 0m\), pid 4242", r.stdout)
@@ -684,7 +711,8 @@ def test_bash_login_shim_takes_only_push_or_status(wsl):
     assert login_shim("--push").returncode == 0
     assert login_shim("--status").returncode == 0
     calls = [json.loads(x)["argv"] for x in wsl["wsl_log"].read_text().splitlines()]
-    assert calls == [["-e", "trillium-login", "--push"], ["-e", "trillium-login", "--status"]]
+    assert calls == [["-d", "Ubuntu", "-e", "trillium-login", "--push"],
+                     ["-d", "Ubuntu", "-e", "trillium-login", "--status"]]
     assert not list(wsl["work"].iterdir())
 
 
@@ -693,5 +721,206 @@ def test_cmd_login_shims_expand_no_argument(mode):
     raw = (SHIM_DIR / "trillium-login-{}.cmd".format(mode)).read_bytes()
     assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
     text = raw.decode()
-    assert not re.search(r"%~?[0-9*]", text) and "%%" not in text
-    assert "wsl.exe -e trillium-login --{}\r\n".format(mode) in text
+    # No argument is expanded; the only %% is the distribution check's own for-variable, %%c.
+    assert not re.search(r"%~?[0-9*]", text) and "%%" not in text.replace("%%c", "")
+    assert not re.search(r"%(TRILLIUM_WSL_DISTRO|TR_DISTRO)", text)
+    assert 'wsl.exe -d "!TR_DISTRO!" -e trillium-login --{}\r\n'.format(mode) in text
+
+
+# ---- #439 in use: the master's lifetime, exit 255, the detached check, the WSL distribution ----
+
+def _launcher_script(env, name, body):
+    d = env["scratch"] / "asclepius/repo/trillium" / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text("#!/bin/bash\n" + body)
+    (d / name).chmod(0o755)
+
+
+@pytest.mark.parametrize("name, out", [("janus1f", "janus1f"), ("janus1l", "j1l")])
+def test_check_runs_detached_and_returns_at_once(env, name, out):
+    import time
+    _launcher_script(env, name, 'echo "sid $(ps -o sid= $$)"; sleep 1.5; echo counted; exit 3\n')
+    t = time.monotonic()
+    r = run(env, name, "check")
+    assert r.returncode == 0 and "started detached" in r.stdout, r.stdout + r.stderr
+    assert time.monotonic() - t < 1.4                       # it did not wait for the check
+    pid_file = (env["scratch"] / out / "check.pid").read_text().split()
+    assert len(pid_file) == 3 and pid_file[1].isdigit()
+    r = run(env, "check-status", name)
+    assert r.returncode == tr.STILL_RUNNING and "running since" in r.stdout
+    again = run(env, name, "check")                         # one at a time
+    assert again.returncode == 2 and "already running" in again.stdout   # ssh merges stderr
+    r = wait_check(env, name)
+    assert r.returncode == 3 and "finished, exit 3" in r.stdout and "counted" in r.stdout
+    sid = int(re.search(r"sid\s+(\d+)", (env["scratch"] / out / "check.txt").read_text()).group(1))
+    assert sid != os.getsid(0)                              # its own session, not ssh's
+    assert run(env, "result", out + "/check.exit").stdout == "3\n"
+
+
+def test_check_survives_the_ssh_session_ending(env):
+    """The fake ssh's bash is gone once trillium-run returns; the check carries on and finishes."""
+    _launcher_script(env, "janus1f", "sleep 1; echo done-after-ssh-ended\n")
+    assert run(env, "janus1f", "check").returncode == 0
+    r = wait_check(env)
+    assert r.returncode == 0 and "done-after-ssh-ended" in r.stdout
+
+
+def test_check_status_none_lost_and_elsewhere(env):
+    r = run(env, "check-status", "janus1f")
+    assert r.returncode == 1 and "none" in r.stdout
+    out = env["scratch"] / "janus1f"
+    host = subprocess.run(["hostname"], capture_output=True, text=True).stdout.strip()
+    (out / "check.pid").write_text("{} 999999999 1766000000\n".format(host))
+    r = run(env, "check-status", "janus1f")
+    assert r.returncode == 1 and "lost" in r.stdout and "killed?" in r.stdout
+    (out / "check.pid").write_text("tri-login02 12345 1766000000\n")
+    r = run(env, "check-status", "janus1f")
+    assert r.returncode == tr.STILL_RUNNING and "started on tri-login02" in r.stdout
+    assert run(env, "janus1f", "check").returncode == 2     # it may still run there
+
+
+def test_check_status_ignores_symlinked_state(env, tmp_path):
+    (tmp_path / "x").write_text("0\n")
+    (env["scratch"] / "janus1f/check.exit").symlink_to(tmp_path / "x")
+    r = run(env, "check-status", "janus1f")
+    assert r.returncode == 1 and "none" in r.stdout
+
+
+@pytest.mark.parametrize("argv", [["check-status"], ["check-status", "janus1f", "x"],
+                                  ["check-status", "j1l"], ["check-status", "../x"],
+                                  ["result", "janus1f/check.pid"]])
+def test_check_status_refusals(env, argv):
+    with pytest.raises(tr.Refused):
+        tr.build(argv, env["conf"])
+
+
+def test_master_died_with_broken_pipe_is_exit_3_and_allows_push(env, tmp_path):
+    msg = "mux_client_request_session: read from master failed: Broken pipe"
+    r = run(env, "squeue", FAKE_SSH_DIE=msg)
+    assert r.returncode == 3 and "master died" in r.stderr
+    rec = log_lines(env)[-1]
+    assert rec["exit"] == 3 and rec["ssh_exit"] == 255 and rec["master_died"] is True
+    assert msg in rec["output"]
+    mlog = (env["home"] / ".local/state/trillium-run/master.log").read_text()
+    assert re.search(r"^\d{4}-\d\d-\d\dT\S+ trillium-run: master died under 'squeue'", mlog, re.M)
+    login_mod = _load_login()
+    assert login_mod.recent_exit3(tr_with_home(env))            # notify-then-push applies
+
+
+def test_master_gone_after_255_is_exit_3(env, tmp_path):
+    check = tmp_path / "master-up"
+    check.write_text("")
+    r = run(env, "squeue", FAKE_SSH_CHECK_FILE=str(check), FAKE_SSH_DIE="", FAKE_SSH_DIE_GONE="1")
+    assert r.returncode == 3 and log_lines(env)[-1]["master_died"] is True
+
+
+def test_remote_255_with_master_alive_passes_through(env):
+    r = run(env, "squeue", FAKE_SSH_DIE="")
+    assert r.returncode == 255 and "master_died" not in log_lines(env)[-1]
+
+
+def _load_login():
+    loader = importlib.machinery.SourceFileLoader("trillium_login", str(LOGIN))
+    spec = importlib.util.spec_from_loader("trillium_login", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def tr_with_home(env):
+    class T:
+        LOG = env["home"] / ".local/state/trillium-run/log.jsonl"
+    return T
+
+
+def test_login_notes_open_in_master_log(login):
+    assert tl(login).returncode == 0
+    text = (login["state"] / "master.log").read_text()
+    assert re.search(r"trillium-login: opening \(manual\)", text)
+    assert re.search(r"trillium-login: master open \(manual, launcher ssh\), pid 4242", text)
+    tl(login, "--stop")
+    assert "closed by trillium-login --stop" in (login["state"] / "master.log").read_text()
+
+
+def test_push_refusal_reads_ssh_lines_from_master_log(login):
+    """With -E, ssh's own errors are in master.log, not on stderr: the refusal still names them."""
+    fake = login["home"].parent / "bin/ssh"
+    fake.write_text(fake.read_text().replace(
+        'echo "Permission denied (keyboard-interactive)." >&2; exit 255; }\n  fi',
+        'echo "Permission denied (keyboard-interactive)." >> "$5"; exit 255; }\n  fi'))
+    exit3(login)
+    r = tl(login, "--push", FAKE_PROMPT="Password: ")
+    assert r.returncode == 1 and "Permission denied" in r.stderr
+    assert "--push did not open: ssh exit 255" in (login["state"] / "master.log").read_text()
+
+
+def test_watcher_notes_the_master_end_and_ssh_last_line(login, tmp_path):
+    import time
+    master = subprocess.Popen(["bash", "-c", "exec -a ssh-master sleep 30"])
+    try:
+        state = login["state"]
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "master.json").write_text(json.dumps({"pid": master.pid,
+                                                       "since": time.time() - 3700}))
+        mlog = state / "master.log"
+        mlog.write_text("debug1: before the watcher\n")
+        w = subprocess.Popen([sys.executable, str(LOGIN), "--watch", str(master.pid)],
+                             env=dict(login["env"], TRILLIUM_LOGIN_WATCH_EVERY="0.1"))
+        time.sleep(0.5)
+        with mlog.open("a") as f:
+            f.write("debug1: client_input_channel_req: channel 0 rtype keepalive@openssh.com\n"
+                    "Timeout, server trillium-gpu.scinet.utoronto.ca not responding.\n")
+        time.sleep(0.5)
+        master.kill()
+        master.wait()
+        assert w.wait(timeout=10) == 0
+    finally:
+        master.kill()
+    text = mlog.read_text()
+    assert "(the ssh lines above were written by now" in text
+    assert re.search(r"master pid {} is gone, after 1h 1m \(\d+ s\); ssh's last line: 'Timeout, "
+                     r"server trillium-gpu".format(master.pid), text)
+    rec = log_lines(login)[-1]
+    assert rec["login"] == "master-ended" and rec["last"].startswith("Timeout, server")
+    assert rec["lived_s"] >= 3700
+
+
+def test_watcher_says_when_ssh_said_nothing(login):
+    p = subprocess.Popen(["true"])
+    p.wait()
+    r = tl(login, "--watch", str(p.pid), TRILLIUM_LOGIN_WATCH_EVERY="0.1")
+    assert r.returncode == 0
+    assert "killed from outside ssh" in (login["state"] / "master.log").read_text()
+
+
+def test_systemd_run_launcher(login):
+    fake = login["home"].parent / "bin/systemd-run"
+    fake.write_text('#!/bin/bash\necho "systemd-run $*" >> "$FAKE_SSH_LOG"\n'
+                    'while [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
+    fake.chmod(0o755)
+    conf = login["home"] / ".config/trillium-run/config.toml"
+    conf.write_text('master_launcher = "systemd-run"\n' + conf.read_text())
+    assert tl(login).returncode == 0
+    assert "systemd-run --user --scope --quiet --collect ssh -fNM" in login["ssh_log"].read_text()
+    assert "launcher systemd-run" in (login["state"] / "master.log").read_text()
+    conf.write_text(conf.read_text().replace('"systemd-run"', '"nohup"'))
+    tl(login, "--stop")
+    r = tl(login)
+    assert r.returncode != 0 and "master_launcher must be one of" in r.stderr
+
+
+@pytest.mark.parametrize("which", ["trillium-run", "trillium-login"])
+def test_bash_shims_pass_the_wsl_distribution(wsl, which):
+    arg = "squeue" if which == "trillium-run" else "--status"
+
+    def go(**extra):
+        return subprocess.run([str(SHIM_DIR / which), arg], env=dict(wsl["env"], **extra),
+                              cwd=wsl["work"], capture_output=True, text=True)
+    assert go(TRILLIUM_WSL_DISTRO="Ubuntu-24.04").returncode == 0
+    assert go(TRILLIUM_WSL_DISTRO="").returncode == 0          # empty: the default
+    for bad in ["Ubuntu;touch pwned", "a b", "$(touch pwned)", "x" * 65, "Ubuntu\n"]:
+        r = go(TRILLIUM_WSL_DISTRO=bad)
+        assert r.returncode == 2 and "TRILLIUM_WSL_DISTRO" in r.stderr, bad
+    calls = [json.loads(x)["argv"][:4] for x in wsl["wsl_log"].read_text().splitlines()]
+    assert calls == [["-d", "Ubuntu-24.04", "-e", which], ["-d", "Ubuntu", "-e", which]]
+    assert not list(wsl["work"].iterdir())

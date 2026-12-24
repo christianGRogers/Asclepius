@@ -52,6 +52,7 @@ def run_cmd(fake_wsl, tmp_path, tail, shim=SHIM, **extra):
     env = dict(os.environ, PATH="{};{}".format(fake_wsl, os.environ["PATH"]),
                FAKE_WSL_LOG=str(log), TRILLIUM_RUN_CALLER="pytest")
     env.pop("WSLENV", None)
+    env.pop("TRILLIUM_WSL_DISTRO", None)
     env.update(extra)
     # A string, not a list: CreateProcess gets exactly this command line, as if typed into cmd.
     line = 'cmd.exe /d /s /c ""{}" {}"'.format(shim, tail)
@@ -94,7 +95,7 @@ CASES = [
 def test_arguments_reach_wsl_as_text(fake_wsl, tmp_path, tail, argv):
     r, rec = run_cmd(fake_wsl, tmp_path, tail)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert rec["argv"] == ["-e", "trillium-run"] + argv
+    assert rec["argv"] == ["-d", "Ubuntu", "-e", "trillium-run"] + argv
 
 
 def test_exit_code_and_caller_pass_through(fake_wsl, tmp_path):
@@ -113,6 +114,33 @@ def test_login_shims_ignore_every_argument(fake_wsl, tmp_path, mode, tail):
     r, rec = run_cmd(fake_wsl, tmp_path, tail, shim=shim, FAKE_WSL_EXIT="4",
                      TRILLIUM_RUN_CALLER="pm #439 & echo PWNED", WSLENV="FOO/p")
     assert r.returncode == 4
-    assert rec["argv"] == ["-e", "trillium-login", "--" + mode]
+    assert rec["argv"] == ["-d", "Ubuntu", "-e", "trillium-login", "--" + mode]
     assert rec["CALLER"] == "pm #439 & echo PWNED"
     assert rec["WSLENV"] == "FOO/p:TRILLIUM_RUN_CALLER/u"
+
+
+SHIMS = {"run": (SHIM, "squeue", ["-e", "trillium-run", "squeue"]),
+         "push": (SHIM.with_name("trillium-login-push.cmd"), "",
+                  ["-e", "trillium-login", "--push"]),
+         "status": (SHIM.with_name("trillium-login-status.cmd"), "",
+                    ["-e", "trillium-login", "--status"])}
+
+
+@pytest.mark.parametrize("which", sorted(SHIMS))
+@pytest.mark.parametrize("distro", ["Ubuntu-24.04", "my_distro.2", ""])
+def test_wsl_distribution_from_env(fake_wsl, tmp_path, which, distro):
+    shim, tail, rest = SHIMS[which]
+    r, rec = run_cmd(fake_wsl, tmp_path, tail, shim=shim, TRILLIUM_WSL_DISTRO=distro)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rec["argv"] == ["-d", distro or "Ubuntu"] + rest
+
+
+@pytest.mark.parametrize("which", sorted(SHIMS))
+@pytest.mark.parametrize("distro", [
+    "Ubuntu&echo PWNED>pwned.txt", 'Ubuntu" -e bash -c "echo PWNED', "a b", "!OS!", "%OS%",
+    "Ub^untu", "x" * 65, "Ubuntu|echo PWNED"])
+def test_bad_wsl_distribution_is_refused(fake_wsl, tmp_path, which, distro):
+    shim, tail, _ = SHIMS[which]
+    r, rec = run_cmd(fake_wsl, tmp_path, tail, shim=shim, TRILLIUM_WSL_DISTRO=distro)
+    assert r.returncode == 2 and "TRILLIUM_WSL_DISTRO" in r.stderr
+    assert rec["argv"] == []                                 # wsl.exe never started

@@ -10,11 +10,17 @@ Agents call this; they never call ssh. It uses only a master connection the lead
     trillium-run sacct [--since YYYY-MM-DD] [--job N]
     trillium-run janus1l status|check|prepare|transfer|predict|train a1|train a2
     trillium-run janus1f status|check|prep|train a1|train a2|predict a1|predict a2
+    trillium-run check-status janus1l|janus1f             the detached check: running, done or lost
     trillium-run log j1l/<file> | log janus1f/<file>      last 200 lines of a job log
     trillium-run result <name>                            one small result file (see RESULTS)
     trillium-run git-pull                                 the repository on Trillium, dev, --ff-only
 
-Exit codes: the remote command's own when it ran; 2 refused; 3 no open connection.
+`check` starts on Trillium detached (setsid nohup), writes check.txt and check.exit there, and
+returns at once: a dropped connection no longer kills it. `check-status` exits with the check's own
+code once it finished, 75 while it runs, 1 if none was started or it ended without an exit code.
+
+Exit codes: the remote command's own when it ran; 2 refused; 3 no open connection, or the connection
+died during the call (ssh exit 255 with the master gone or "Broken pipe": logged as master_died).
 Every call, refusals included, is appended to ~/.local/state/trillium-run/log.jsonl, with the master
 connection's age when trillium-login opened it.
 Config: ~/.config/trillium-run/config.toml (install.sh writes it).
@@ -29,12 +35,16 @@ import sys
 import time
 from pathlib import Path
 
-REFUSED, NO_CONNECTION = 2, 3
+REFUSED, NO_CONNECTION, SSH_FAILED, STILL_RUNNING = 2, 3, 255, 75
 LOG_BYTES = 4096
 CONFIG = Path("~/.config/trillium-run/config.toml")
 STATE = Path("~/.local/state/trillium-run")
 LOG = STATE / "log.jsonl"
 MASTER = STATE / "master.json"  # {"pid": N, "since": epoch}, from trillium-login when it opens one
+MASTER_LOG = STATE / "master.log"  # the master's ssh -v log (-E), with trillium-login's timestamps
+# What ssh prints when the master went away under a multiplexed session.
+MASTER_DIED_RE = re.compile(r"Broken pipe|read from master failed|mux_client_|"
+                            r"Control socket connect|not responding")
 
 # One-time looks and data folders: never through this wrapper. The lead runs those by hand.
 LOOKS = {"collect", "s-train", "s-look", "identity"}
@@ -50,6 +60,7 @@ ENV_NAMES = {
                 "J1F_FIR_LOOKS", "J1F_ICX", "J1F_LAYOUT", "JANUS0", "J1F_WORK"),
 }
 LOG_DIRS = {"j1l": "j1l/logs", "janus1f": "janus1f/logs"}
+CHECK_DIRS = {"janus1l": "j1l", "janus1f": "janus1f"}  # where each launcher's detached check writes
 # "janus1f/..." paths below are under the config's J1F_WORK when it sets one (janus1f's $W), else
 # under $SCRATCH/janus1f, as janus1f itself does. Everything else is under the scratch folder.
 _J1F_FOLD = ("janus1f/nnunet_results/Dataset719_J1F/"
@@ -57,9 +68,11 @@ _J1F_FOLD = ("janus1f/nnunet_results/Dataset719_J1F/"
 # Results only, never data: name -> path under the scratch folder.
 RESULTS = {
     "j1l/check.txt": "j1l/check.txt",
+    "j1l/check.exit": "j1l/check.exit",
     "j1l/rule_t.json": "j1l/rule_t.json",
     "j1l/rule_t.sha256": "j1l/rule_t.sha256",
     "janus1f/check.txt": "janus1f/check.txt",
+    "janus1f/check.exit": "janus1f/check.exit",
     "janus1f/fitcheck-a1.json": _J1F_FOLD + "0/fitcheck.json",
     "janus1f/fitcheck-a2.json": _J1F_FOLD + "1/fitcheck.json",
     "janus1f/du_a1.txt": "janus1f/results/du_a1.txt",
@@ -138,11 +151,56 @@ def _launcher(name, args, conf):
         parts += ["./janus1f", args[0]]
     here = shlex.quote(f"{conf['scratch']}/asclepius/repo/trillium/{name}")
     cmd = f"cd {here} && " + " ".join(parts)
-    if mode == "check":  # as the READMEs do with `| tee`, so `result <name>/check.txt` can read it
-        out = shlex.quote(remote_path(conf, "j1l" if name == "janus1l" else "janus1f"))
-        cmd = (f"mkdir -p {out} && {cmd} 2>&1 | tee {out}/check.txt; "
-               "exit ${PIPESTATUS[0]}")
+    if mode == "check":
+        return _detached_check(cmd, remote_path(conf, CHECK_DIRS[name]))
     return cmd
+
+
+# The detached check in "$o", as $state (none, running, elsewhere, lost, done) and $info.
+# Plain files only: a check.pid or check.exit that is a symlink counts as absent.
+_CHECK_STATE = (
+    'state=none; info="no check started"; '
+    'if [ -f "$o/check.exit" ] && [ ! -L "$o/check.exit" ]; then '
+    'code=$(head -c 8 -- "$o/check.exit" | tr -dc 0-9); state=done; '
+    'info="finished, exit ${code:-?}"; '
+    'elif [ -f "$o/check.pid" ] && [ ! -L "$o/check.pid" ]; then '
+    'read -r h p t < "$o/check.pid"; case "$p$t" in ""|*[!0-9]*) p=0; t=0 ;; esac; '
+    'since=$(date -d "@$t" "+%Y-%m-%d %H:%M %Z" 2>/dev/null); '
+    'if [ "$h" != "$(hostname)" ]; then state=elsewhere; '
+    'info="started on $h at $since; this is $(hostname), so it cannot be checked from here"; '
+    'elif [ "$p" -gt 0 ] && kill -0 "$p" 2>/dev/null && '
+    'grep -qa check.exit "/proc/$p/cmdline"; then '
+    'state=running; info="running since $since, pid $p on $h"; '
+    'else state=lost; '
+    'info="pid $p on $h (started $since) ended without writing check.exit: killed?"; '
+    'fi; fi; ')
+
+
+def _detached_check(cmd, out):
+    """Start `cmd` on Trillium in its own session, detached from ssh, and return at once.
+
+    Its output goes to check.txt and its exit code to check.exit (written last), so a dropped
+    connection no longer kills a check that runs longer than the connection lives (#439)."""
+    o = shlex.quote(out)
+    job = (f"{cmd} > {o}/check.txt 2>&1; "
+           f"echo $? > {o}/check.exit.tmp && mv -f -- {o}/check.exit.tmp {o}/check.exit")
+    return (f"o={o}; mkdir -p -- \"$o\" || exit 1; " + _CHECK_STATE +
+            'case "$state" in running|elsewhere) '
+            'echo "trillium-run: REFUSE: a check is already running: $info" >&2; exit 2 ;; esac; '
+            'rm -f -- "$o/check.exit" "$o/check.exit.tmp" "$o/check.txt" "$o/check.pid"; '
+            f"setsid nohup bash -c {shlex.quote(job)} </dev/null >/dev/null 2>&1 & "
+            'echo "$(hostname) $! $(date +%s)" > "$o/check.pid"; '
+            'echo "check started detached on $(hostname), pid $!; it writes $o/check.txt."; '
+            'echo "Follow it with: trillium-run check-status <launcher>"')
+
+
+def _check_status(name, conf):
+    o = shlex.quote(remote_path(conf, CHECK_DIRS[name]))
+    return (f"o={o}; " + _CHECK_STATE + f'echo "check ({name}): $state: $info"; '
+            'if [ -f "$o/check.txt" ] && [ ! -L "$o/check.txt" ]; then '
+            'echo "--- last 20 lines of check.txt:"; tail -n 20 -- "$o/check.txt"; fi; '
+            'case "$state" in done) exit "${code:-1}" ;; running|elsewhere) exit '
+            f'{STILL_RUNNING} ;; *) exit 1 ;; esac')
 
 
 def _contained(rel, base_rel, conf, action):
@@ -184,6 +242,8 @@ def build(argv, conf):
         return " ".join(shlex.quote(p) for p in out)
     if cmd in ("janus1l", "janus1f"):
         return _launcher(cmd, args, conf)
+    if cmd == "check-status" and len(args) == 1 and args[0] in CHECK_DIRS:
+        return _check_status(args[0], conf)
     if cmd == "log" and len(args) == 1:
         top, _, name = args[0].partition("/")
         if top not in LOG_DIRS or not FILE_RE.fullmatch(name) or ".." in name:
@@ -252,6 +312,15 @@ def run_remote(conf, remote):
     return p.wait(), head.decode("utf-8", "replace")
 
 
+def master_log_note(text, who="trillium-run"):
+    """One timestamped line in master.log, next to the master's own ssh -v lines."""
+    path = MASTER_LOG.expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    with path.open("a") as f:
+        f.write(f"{now} {who}: {text}\n")
+
+
 def log(argv, code, output, remote=None, **extra):
     path = LOG.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -285,6 +354,22 @@ def main(argv):
         log(argv, NO_CONNECTION, msg, remote)
         return NO_CONNECTION
     code, output = run_remote(conf, remote)
+    if code == SSH_FAILED:
+        # The remote command's own 255, or ssh's: the master died under this call (#439). Then
+        # ssh fell back to a direct login, which BatchMode stops at Duo. Treated as no connection,
+        # exit 3, so the notify-then-push flow applies.
+        gone = master_pid(conf) is None
+        if gone or MASTER_DIED_RE.search(output):
+            state = "" if gone else ", master still answering"
+            msg = (f"trillium-run: master died: the connection closed during this call (ssh exit "
+                   f"255{state}). Run `trillium-login`, or the PM notifies the lead and runs "
+                   "`trillium-login --push`.")
+            print(msg, file=sys.stderr)
+            master_log_note(f"master died under {' '.join(argv)!r} (ssh exit 255, master "
+                            f"{'gone' if gone else 'still answering'}, age {age} s)")
+            log(argv, NO_CONNECTION, output + "\n" + msg, remote, master_age_s=age,
+                ssh_exit=SSH_FAILED, master_died=True)
+            return NO_CONNECTION
     log(argv, code, output, remote, master_age_s=age)
     return code
 

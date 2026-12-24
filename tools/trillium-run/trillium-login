@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""trillium-login: open (or, with --stop, close) the lead's SSH master connection to Trillium (D65).
+
+    trillium-login           ssh -fNM -o ControlPersist=8h <host>; you approve Duo.
+                             Prints when it expires.
+    trillium-login --status  whether a connection is open
+    trillium-login --stop    closes it. Agents can then run nothing.
+
+Only the lead runs this, in their own terminal. trillium-run never opens a connection.
+"""
+import datetime
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+PERSIST = "8h"
+
+
+def _trillium_run():
+    path = str(Path(os.path.realpath(__file__)).with_name("trillium-run"))
+    loader = importlib.machinery.SourceFileLoader("trillium_run", path)
+    spec = importlib.util.spec_from_loader("trillium_run", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def main(argv):
+    tr = _trillium_run()
+    if argv in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    path = tr.CONFIG.expanduser()
+    if not path.is_file():
+        print(f"trillium-login: no config at {path}: run install.sh", file=sys.stderr)
+        return 2
+    conf = tr.load_config(path)
+    cp = ["-o", f"ControlPath={conf['control_path']}"]
+    if argv == ["--stop"]:
+        r = subprocess.run(["ssh"] + cp + ["-O", "exit", conf["host"]])
+        print("Closed." if r.returncode == 0 else "No open connection.")
+        return 0
+    if argv == ["--status"]:
+        ok = tr.connected(conf)
+        print("Open." if ok else "No open connection.")
+        return 0 if ok else 3
+    if argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if tr.connected(conf):
+        print(f"Already open to {conf['host']}. `trillium-login --stop` closes it.")
+        return 0
+    print(f"Opening the master connection to {conf['host']}: approve Duo when asked.")
+    r = subprocess.run(["ssh", "-fNM", "-o", "ControlMaster=yes", "-o", f"ControlPersist={PERSIST}"]
+                       + cp + [conf["host"]])
+    if r.returncode != 0 or not tr.connected(conf):
+        print("trillium-login: the connection did not open.", file=sys.stderr)
+        return 1
+    until = datetime.datetime.now() + datetime.timedelta(hours=8)
+    print(f"Open. If unused it expires at about {until:%a %H:%M}: it closes {PERSIST} after")
+    print("the last trillium-run ends, so each use pushes that back. Trillium may drop it sooner.")
+    print("`trillium-login --stop` closes it now.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

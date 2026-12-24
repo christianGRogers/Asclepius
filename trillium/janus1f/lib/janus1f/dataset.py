@@ -209,6 +209,39 @@ def write_labels(work, sp, layout, icx_dir, n_proc):
     return tot, present
 
 
+def _count_one(icx_path):
+    import nibabel as nib
+    sys.path.insert(0, pins.LIB)
+    import j1f_scorer as S
+    li = nib.load(icx_path)
+    icx = np.asarray(li.dataobj).astype(np.uint8)
+    if icx.max() > 14:
+        raise PrepError(f'{icx_path}: ImageCAS-X values outside 0..14')
+    nz = np.argwhere(icx > 0)
+    if not len(nz):
+        return {k: 0 for k in pins.CONVERTER_LINE}
+    lo, hi = np.maximum(nz.min(0) - 8, 0), nz.max(0) + 9
+    box = tuple(slice(a, b) for a, b in zip(lo, hi))
+    return S.stage1_labels(icx[box], np.array(li.header.get_zooms()[:3], float))[1]
+
+
+def converter_counts(icx_dir, sp, n_proc=4):
+    """F0-r2's third line re-counted from the labels alone (D64: `check` on Trillium's copy), the same crop and the
+    same converter as `prep`'s `_label_one`; no CT is read and nothing is written."""
+    from multiprocessing import Pool
+    todo = [os.path.join(icx_dir, f'{int(c[1:]) + 1}.coronary.nii.gz') for c in sp['train620']]
+    miss = [p for p in todo if not os.path.exists(p)]
+    if miss:
+        raise PrepError(f'{len(miss)} of the 620 ImageCAS-X labels are missing in {icx_dir}, e.g. {miss[:3]}')
+    tot = {k: 0 for k in pins.CONVERTER_LINE}
+    with Pool(n_proc) as pool:
+        for info in pool.imap_unordered(_count_one, todo):
+            for k in tot:
+                tot[k] += int(info[k])
+    check_converter_line(tot)
+    return tot
+
+
 def check_converter_line(tot):
     if tot != pins.CONVERTER_LINE:
         raise PrepError(f'refusing: converter counts {tot} != F0-r2\'s line {pins.CONVERTER_LINE} (stop; PM)')

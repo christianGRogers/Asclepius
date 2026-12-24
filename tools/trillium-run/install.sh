@@ -115,7 +115,7 @@ else
     read -r -p "IdentityFile, the key you pass to ssh -i [${DEFKEY:-none}]: " IDF; IDF="${IDF:-$DEFKEY}"
     [[ "$IDF" =~ ^[A-Za-z0-9._/~-]+$ ]] || { echo "not a key path (no spaces): '$IDF'"; exit 1; }
     [ -f "${IDF/#\~/$HOME}" ] || { echo "no such file: $IDF"; exit 1; }
-    BLOCK="$(printf '\nHost %s\n    HostName %s\n    User %s\n    IdentityFile %s\n    ControlMaster auto\n    ControlPath %s\n    ControlPersist yes\n    ServerAliveInterval 60\n    ServerAliveCountMax 10\n    TCPKeepAlive yes\n' \
+    BLOCK="$(printf '\nHost %s\n    HostName %s\n    User %s\n    IdentityFile %s\n    ControlMaster auto\n    ControlPath %s\n    ControlPersist yes\n    ServerAliveInterval 15\n    ServerAliveCountMax 8\n    TCPKeepAlive yes\n' \
         "$HOST" "$HN" "$USER_" "$IDF" "$CONTROL_PATH")"
     echo "This would be appended to $SSH_CONF:"; printf '%s\n' "$BLOCK" | sed 's/^/+ /'
     if ask "Append it?"; then

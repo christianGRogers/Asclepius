@@ -5,12 +5,14 @@ own SSH connection**:
 
 - The lead opens it with `trillium-login` and approves Duo once.
 - An SSH `ControlMaster` connection then stays open on the lead's computer, with no idle expiry
-  (`ControlPersist yes`) and keepalives, until the network, sleep, a WSL shutdown or Trillium ends it.
+  (`ControlPersist yes`) and keepalives every 15 s, until the network, sleep, a WSL shutdown or Trillium ends it.
+  It logs its own life and end to `~/.local/state/trillium-run/master.log`.
 - Agents reach that computer through Remote Control in the Claude desktop app. The lead approves each attach.
 - Agents call only `trillium-run`, never `ssh`. The lead's key never leaves the lead's computer.
 
 Four files, each short enough to read before installing: `trillium-run` (the wrapper), `trillium-login` (opens and
-closes the connection), `trillium-askpass` (answers Duo's prompt for `trillium-login --push`), `install.sh`; on Windows, also the two shims in `windows/`. Python 3.9+, standard library only.
+closes the connection), `trillium-askpass` (answers Duo's prompt for `trillium-login --push`), `install.sh`; on Windows, also the shims in `windows/`. (`dev/idle-drop-repro.py` is a local reproduction for #439, not
+installed or used.) Python 3.9+, standard library only.
 
 ## Windows (WSL)
 
@@ -34,7 +36,7 @@ inside **WSL**, and two small shims let agents call them from Windows.
 4. **The Host block.** With no `~/.ssh/config` entry, `install.sh` asks for `HostName` (default
    `trillium-gpu.scinet.utoronto.ca`), your Trillium `User` and the `IdentityFile` (the copied key), and, after
    showing it, writes them into `~/.ssh/config` in WSL with `ControlMaster auto`, `ControlPath ~/.ssh/cm-%C`
-   `ControlPersist yes`, `ServerAliveInterval 60`, `ServerAliveCountMax 10` and `TCPKeepAlive yes`. Your user name and key path go only into that file and the config, never into
+   `ControlPersist yes`, `ServerAliveInterval 15`, `ServerAliveCountMax 8` and `TCPKeepAlive yes`. Your user name and key path go only into that file and the config, never into
    the repository.
 5. **Login:** run `trillium-login` in the **Ubuntu (WSL) terminal** and approve Duo there.
 6. **Remote Control folder.** In the Claude desktop app (Settings, Claude Code, Remote Control), share a
@@ -54,6 +56,11 @@ inside **WSL**, and two small shims let agents call them from Windows.
      arguments and run `wsl.exe -e trillium-login --push` or `--status`; the Git Bash `trillium-login` accepts
      only `--push` or `--status`. Opening the connection yourself is done in the Ubuntu terminal.
    - `TRILLIUM_RUN_CALLER` is passed into WSL through `WSLENV`.
+   - **The distribution.** Every shim runs `wsl.exe -d <distro> -e …`, with `<distro>` from the Windows
+     environment variable `TRILLIUM_WSL_DISTRO`, default `Ubuntu`. So Docker Desktop making its own distribution
+     WSL's default cannot send the shims there (#439). If your distribution has another name (`wsl --list`
+     shows it, e.g. `Ubuntu-24.04`), set it once in PowerShell: `setx TRILLIUM_WSL_DISTRO Ubuntu-24.04`. Only
+     letters, digits, `.`, `_` and `-` are accepted; anything else is refused (exit 2) before `wsl.exe` starts.
 
    ```bat
    set TRILLIUM_RUN_CALLER=swe #439
@@ -70,10 +77,11 @@ inside **WSL**, and two small shims let agents call them from Windows.
 |---|---|
 | `trillium-run squeue` | `squeue -u $USER` with a fixed format |
 | `trillium-run sacct [--since YYYY-MM-DD] [--job N]` | `sacct -X` with a fixed column list |
-| `trillium-run janus1l status\|check\|prepare\|transfer\|predict\|train a1\|train a2` | `./janus1l <mode>` in `$SCRATCH/asclepius/repo/trillium/janus1l`, with the config's `[janus1l]` env |
-| `trillium-run janus1f status\|check\|prep\|train a1\|train a2\|predict a1\|predict a2` | `J1F_RUN=<run> ./janus1f <mode>` in `trillium/janus1f` (#438), with the config's `[janus1f]` env. `check` is saved to `check.txt` in the config's `J1F_WORK` when it sets one, else `$SCRATCH/janus1f`, where janus1f itself works |
+| `trillium-run janus1l status\|check\|prepare\|transfer\|predict\|train a1\|train a2` | `./janus1l <mode>` in `$SCRATCH/asclepius/repo/trillium/janus1l`, with the config's `[janus1l]` env. `check` runs **detached** (below), writing `$SCRATCH/j1l/check.txt` |
+| `trillium-run janus1f status\|check\|prep\|train a1\|train a2\|predict a1\|predict a2` | `J1F_RUN=<run> ./janus1f <mode>` in `trillium/janus1f` (#438), with the config's `[janus1f]` env. `check` runs **detached** (below), writing `check.txt` in the config's `J1F_WORK` when it sets one, else `$SCRATCH/janus1f`, where janus1f itself works |
+| `trillium-run check-status janus1l` or `check-status janus1f` | whether that detached check runs, finished (and its exit code) or was lost, then the last 20 lines of its `check.txt` |
 | `trillium-run log j1l/<file>` or `log janus1f/<file>` | the last 200 lines of a file in `$SCRATCH/j1l/logs/` or janus1f's `logs/` (under `J1F_WORK` when set, as every `janus1f/...` path here) |
-| `trillium-run result <name>` | one small result file from the list in `RESULTS` (`j1l/rule_t.sha256`, `janus1f/check.txt`, `janus1f/fitcheck-a1.json`, ...) |
+| `trillium-run result <name>` | one small result file from the list in `RESULTS` (`j1l/rule_t.sha256`, `janus1f/check.txt`, `janus1f/check.exit`, `janus1f/fitcheck-a1.json`, ...) |
 | `trillium-run git-pull` | `git pull --ff-only` of `$SCRATCH/asclepius/repo`, only on `dev`; prints the new HEAD |
 
 **Always refused** (exit 2): anything else; any argument naming a data folder (`icx4`, `janus0`, the sealed lists,
@@ -81,14 +89,37 @@ inside **WSL**, and two small shims let agents call them from Windows.
 identity check and every other one-time look (the lead runs those by hand); a log or result that is a symlink,
 or resolves outside its folder. Arguments are never a shell string: no pipes, globs, `;`, `&&` or redirection.
 
-Exit codes: the remote command's own when it ran; **2** refused; **3** no open connection
+### `check` runs detached
+
+`janus1f check` re-counts 620 labels on the login node and takes more than 10 minutes. In the foreground of the
+ssh session it died with the connection (#439). So `trillium-run janus1f check` and `janus1l check` now start
+the check on Trillium in its own session (`setsid nohup bash -c …`, stdin, stdout and stderr detached from ssh),
+and return at once (exit 0, "check started detached on <node>, pid N"):
+
+- its output goes to `check.txt`, and its exit code to `check.exit`, written last; `check.pid` holds the login
+  node, pid and start time;
+- `trillium-run check-status janus1f` prints `running`, `done` (`finished, exit N`), `lost` (the pid is gone
+  but there is no `check.exit`: it was killed), `elsewhere` (started on another login node, which cannot be
+  checked from this one) or `none`, then the last 20 lines of `check.txt`. It **exits** with the check's own
+  code once it finished, **75** while it runs (or runs elsewhere), **1** for none or lost;
+- `trillium-run result janus1f/check.txt` and `result janus1f/check.exit` read the two files;
+- a second `check` while one runs is refused (exit 2).
+
+Agents poll `check-status` every few minutes and post `check.txt` on the issue once it is `done`, as before.
+
+### Exit codes
+
+The remote command's own when it ran; **2** refused; **3** no open connection
 ("No open Trillium connection: run `trillium-login` and approve Duo"). `trillium-run` never prompts and never
 logs in.
 
-If the master connection drops between `trillium-run`'s `-O check` and the command itself, ssh would try a
-direct login. `BatchMode=yes` forbids every prompt, so that attempt fails at Duo (or the key's passphrase) at
-once, with ssh's own error and exit 255: it cannot hang and cannot ask anyone anything. Run `trillium-login`
-again.
+**3 also when the connection dies during a call.** When the master drops under a running command, ssh exits
+255 ("mux_client_request_session: read from master failed: Broken pipe", or the master no longer answers) and
+then tries a direct login, which `BatchMode=yes` stops at Duo at once: it cannot hang and cannot ask anyone
+anything. `trillium-run` then prints "master died", logs the call with `"exit": 3, "ssh_exit": 255,
+"master_died": true`, notes it in `master.log`, and **exits 3**, so the usual flow applies: notify the lead,
+then `trillium-login --push`. A 255 with the master still answering and no such message is the remote
+command's own exit code, and is passed through.
 
 ## Setup on macOS or Linux (once, on the lead's computer)
 
@@ -181,31 +212,105 @@ narrow as the real text. `answer` is `push` or one digit. To test it without log
 ## How long the connection lives
 
 - **No idle expiry.** `ControlPersist yes`: the master stays until the network, the computer or Trillium ends
-  it, or `trillium-login --stop`. Keepalives (`ServerAliveInterval 60`, `ServerAliveCountMax 10`,
-  `TCPKeepAlive yes`) ride out about 10 minutes of network trouble. Both are in the written Host block and in
-  `trillium-login`'s own `-o` options, for an existing block that lacks them.
+  it, or `trillium-login --stop`.
+- **Keepalives every 15 s, given up after 8 missed** (`ServerAliveInterval 15`, `ServerAliveCountMax 8`, plus
+  `TCPKeepAlive yes`), in `trillium-login`'s own `-o` options (they win over any Host block) and in the block
+  `install.sh` writes. Until #439 they were 60 s and 10: see "Why it died after 10–12 minutes" below.
 - **`trillium-login --status`** prints `Up since <time> (<age>)` or `Down`. Each `trillium-run` log line has
-  `master_age_s`, the master's age when the call ran, so the log shows how long SciNet actually lets it live.
+  `master_age_s`, the master's age when the call ran.
 - **It does not depend on your terminal.** `ssh -f` forks the master into its own session after Duo, so closing
   the terminal you ran `trillium-login` in does not close it.
-- **What drops it:** Windows sleep or hibernate, a reboot, `wsl --shutdown`, or the network changing for longer
-  than the keepalives allow. On days the agents need Trillium, set Windows *Sleep: Never* while plugged in
-  (Settings, System, Power).
-- **WSL may stop on its own.** When its last terminal closes, WSL can stop the Ubuntu instance after a few
-  seconds, and the master with it. Microsoft documents that a running process keeps the instance up and that
-  `.wslconfig`'s `vmIdleTimeout` only applies once every instance has stopped, but bug reports for some WSL
-  versions (2.5.x) say the instance stops ~15 s after the terminal closes regardless. **This is not tested
-  yet.** Check it on your computer once: `trillium-login`, close every Ubuntu window, wait a minute, then in
-  PowerShell `wsl --list --running` and `tools\trillium-run\windows\trillium-login-status.cmd`. If it says `Down`, keep one Ubuntu
-  window open (minimised) while agents work, or add to `%UserProfile%\.wslconfig`:
-  ```ini
-  [general]
-  instanceIdleTimeout=-1
-  ```
-  then `wsl --shutdown` once to apply it. Report the result on #439.
-- **SciNet's own limits.** SciNet may end long-lived sessions on its login nodes under its own policy, whatever
-  the settings here. The log's `master_age_s` will show the real lifetime; a new connection always needs Duo.
+- **What drops it:** Windows sleep or hibernate, a reboot, `wsl --shutdown`, or the network failing for longer
+  than 2 minutes. On days the agents need Trillium, set Windows *Sleep: Never* while plugged in.
+- **WSL idle shutdown:** with `instanceIdleTimeout=-1` and `vmIdleTimeout=-1` in `%UserProfile%\.wslconfig`
+  (under `[general]` and `[wsl2]`), WSL does not stop the instance under the master. The lead has set both, and WSL's
+  uptime spanned both drops in #439, so this was not the cause.
+- **SciNet's own limits.** SciNet may end long-lived sessions on its login nodes under its own policy.
+  `master.log` shows it if it does (below).
 - There is no automatic reconnect: after a drop, it is exit 3, then the notification, then `--push` (or you).
+
+### `master.log`: the master's own account of its life
+
+Both `trillium-login` and `trillium-login --push` start the master with `ssh -v -E
+~/.local/state/trillium-run/master.log`, so its debug log, including the line that says why it ended, goes there.
+`trillium-login` adds timestamped lines of its own:
+
+```
+2026-12-24T22:24:14-05:00 trillium-login: opening (--push (caller pm #439))
+2026-12-24T22:24:20-05:00 trillium-login: master open (--push, launcher ssh), pid 31991, sid 31991, cgroup 0::/…
+2026-12-24T22:35:26-05:00 trillium-login: (the ssh lines above were written by now; master pid 31991 up)
+Timeout, server trillium-gpu.scinet.utoronto.ca not responding.
+2026-12-24T22:35:28-05:00 trillium-login: master pid 31991 is gone, after 0h 11m (668 s); ssh's last line: 'Timeout, server … not responding.'
+```
+
+- After each open, a small watcher (`trillium-login --watch <pid>`, its own session) looks at the master every
+  10 s. Under each batch of new ssh lines it writes the time, and when the master is gone it writes when, after
+  how long, and **ssh's last line**. The same goes to `log.jsonl` as `"login": "master-ended"`.
+- `trillium-run` notes each "master died" call there too, and `--stop` notes itself.
+- On a failed open, `trillium-login` prints ssh's last lines from it; `--push`'s refusal detail includes them.
+- It moves to `master.log.1` at the next open once it is past 1 MB.
+
+**Reading the end of a master:**
+
+| ssh's last line | What ended it | What to do |
+|---|---|---|
+| `Timeout, server … not responding.` | No reply to 8 keepalives: the path to Trillium stopped carrying this flow | see below; try `networkingMode=mirrored` |
+| `Connection closed by …`, `Received disconnect from …`, `Connection reset by …` | Trillium (or something on the way) closed it | report the line on #439: SciNet policy or a firewall |
+| `Exit request sent.` / "closed by trillium-login --stop" | `--stop` | nothing |
+| none ("killed from outside ssh") | a signal from outside: a process or cgroup kill (WSL, a Windows-side job, the OOM killer) | set `master_launcher = "systemd-run"` (below) |
+| no "is gone" line at all, and `--status` says Down | the watcher died with the master: everything `trillium-login` started was killed together | as the previous row |
+
+### Why it died after 10–12 minutes (#439), and the fix
+
+Two `--push` masters died about 10–12 minutes after opening. That is the old keepalive budget exactly: after 60 s
+without traffic ssh sends a keepalive, and after 10 unanswered ones (another 10 × 60 s) it gives up with
+"Timeout, server not responding": 11 minutes after the last traffic. A master that dies on that schedule had
+its replies stop arriving within its first quiet minute. In other words, something between WSL and Trillium silently
+drops a flow that has been idle for **less than 60 s**. WSL 2's default NAT networking is the first suspect; a
+Windows or network firewall would act the same.
+
+**Reproduced locally** (`tools/trillium-run/dev/idle-drop-repro.py`): a real `sshd`, and between it and the
+master a proxy that silently drops (no FIN, no RST) every flow idle for more than 5 s, as such a NAT does.
+Scaled down, with keepalives every 10 s and 3 tries, the master died at +40 s (10 s quiet + 3 × 10 s) with
+"Timeout, server 127.0.0.1 not responding.", and a long silent command running through it (like `janus1f
+check`) ended with exit 255. With keepalives every 2 s the same path kept the master up for the whole run, and the
+long command finished. Through `trillium-login` itself (15 s keepalives):
+- a path that drops flows idle for more than 20 s kept the master up for over a minute;
+- a `kill -9` of the master was logged as "killed from outside ssh";
+- on a path that drops flows after 5 s, the master died at +136 s (15 s + 8 × 15 s), and `master.log` ended with
+  "master pid … is gone, after 0h 2m (136 s); ssh's last line: 'Timeout, server 127.0.0.1 not responding.'".
+
+**The fix:** keepalives every **15 s**, given up after **8** (2 minutes). Traffic every 15 s keeps any flow
+whose idle limit is over 15 s alive. And a really dead path is found in 2 minutes instead of 10, so a
+`trillium-run` call does not hang on it. Plus the detached `check` and the exit-3 handling above.
+
+The other two suspects, and what was done about them:
+- **Killed with the `wsl.exe -e` client.** `ssh -f` already puts the master in its own session (setsid) and
+  reparents it to init, so it does not die with the terminal or `wsl.exe`'s process group. It does stay in the
+  **cgroup** of whatever started it (checked here: same cgroup as the invoking shell); `setsid` and `nohup` do
+  not change that. A kill of that cgroup would take it, but would not come 10–12 minutes after opening every
+  time. If `master.log` ever shows "killed from outside ssh", put `master_launcher = "systemd-run"` in
+  `~/.config/trillium-run/config.toml`. `trillium-login` then starts the master with `systemd-run --user
+  --scope`, in a cgroup of its own under your systemd user manager. That needs systemd in WSL (`systemd=true` in
+  `/etc/wsl.conf`) and, so the user manager outlives your last terminal, `loginctl enable-linger $USER` once.
+- **SciNet ending non-interactive sessions.** Would show as "Connection closed by" or "Received disconnect" in
+  `master.log`: report the line on #439.
+
+### Confirm on your computer (lead)
+
+1. `git -C ~/Asclepius pull` in WSL (the installed commands are links into that clone). Also on Windows, pull
+   your Windows clone, for the shims.
+2. In the Ubuntu terminal: `trillium-login`, approve Duo. Leave it idle for **20 minutes**, then
+   `trillium-login --status`. It should say `Up since … (0h 20m)`.
+3. Either way, `grep -v '^debug' ~/.local/state/trillium-run/master.log | tail -n 20`, and post it on #439 (it has
+   no secrets: host name, pids, ssh's messages).
+4. If it still died with "Timeout, server … not responding", the path drops flows idle for under 15 s. Try WSL's
+   mirrored networking, which bypasses its NAT: in `%UserProfile%\.wslconfig` add
+   ```ini
+   [wsl2]
+   networkingMode=mirrored
+   ```
+   then `wsl --shutdown` in PowerShell, open Ubuntu, and repeat step 2.
 
 ## The log, and revoking
 

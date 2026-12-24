@@ -9,7 +9,54 @@ own SSH connection**:
 - Agents call only `trillium-run`, never `ssh`. The lead's key never leaves the lead's computer.
 
 Three files, each short enough to read before installing: `trillium-run` (the wrapper), `trillium-login` (opens and
-closes the connection), `install.sh`. Python 3.9+, standard library only.
+closes the connection), `install.sh`; on Windows, also the two shims in `windows/`. Python 3.9+, standard library only.
+
+## Windows (WSL)
+
+The lead uses Windows. OpenSSH for Windows has no `ControlMaster`, so `trillium-run` and `trillium-login` run
+inside **WSL**, and two small shims let agents call them from Windows.
+
+1. **Install WSL** (once, in PowerShell as administrator): `wsl --install -d Ubuntu`, restart, open *Ubuntu*
+   from the Start menu and pick a Linux user name. Then, in that Ubuntu terminal:
+   `sudo apt update && sudo apt install -y git python3 openssh-client`.
+2. **Clone inside WSL** and run the installer there, in the Ubuntu terminal:
+   ```sh
+   git clone https://github.com/christianGRogers/Asclepius ~/Asclepius
+   ~/Asclepius/tools/trillium-run/install.sh
+   ```
+   Use a clone inside WSL, not the Windows one under `/mnt/c`: it keeps the installed commands out of the folder
+   agents work in (below).
+3. **The key.** You log in today with `ssh -i <key in your Windows .ssh folder> <user>@trillium-gpu.scinet.utoronto.ca`.
+   ssh in WSL refuses a key on `/mnt/c` (its files look world-readable), so `install.sh` asks for that key's
+   path, `/mnt/c/Users/<name>/.ssh/<key>`, and **asks before** copying it into WSL's `~/.ssh` with mode 600. The
+   key stays on your computer; it is never copied anywhere else.
+4. **The Host block.** With no `~/.ssh/config` entry, `install.sh` asks for `HostName` (default
+   `trillium-gpu.scinet.utoronto.ca`), your Trillium `User` and the `IdentityFile` (the copied key), and, after
+   showing it, writes them into `~/.ssh/config` in WSL with `ControlMaster auto`, `ControlPath ~/.ssh/cm-%C`
+   and `ControlPersist 8h`. Your user name and key path go only into that file and the config, never into
+   the repository.
+5. **Login:** run `trillium-login` in the **Ubuntu (WSL) terminal** and approve Duo there.
+6. **Remote Control folder.** In the Claude desktop app (Settings, Claude Code, Remote Control), share a
+   **non-hidden Windows folder**, such as your Windows clone of this repository (`C:\Users\<name>\Asclepius`). Not
+   your home folder, not a hidden folder, and not the WSL clone.
+7. **How the shims reach WSL.** Agents' commands on Windows may run in PowerShell, cmd or Git Bash rather than
+   WSL, so they call a shim in `tools/trillium-run/windows/` of that Windows clone:
+   - `trillium-run.cmd` (cmd, PowerShell) and `trillium-run` (Git Bash). Both run
+     `wsl.exe -e trillium-run <the same arguments>`. `wsl.exe -e` starts no shell, and neither shim lets cmd or
+     bash read an argument as a command: `&`, `|`, `%`, `^`, quotes and spaces arrive at `trillium-run` as text,
+     and its allowlist refuses them (`tests/test_trillium_run.py`; the cmd one runs on a Windows CI runner).
+   - `wsl.exe -e` reads no `~/.profile`, so `install.sh` offers (with sudo) to link `trillium-run` into
+     `/usr/local/bin` in WSL too.
+   - `TRILLIUM_RUN_CALLER` is passed into WSL through `WSLENV`.
+
+   ```bat
+   set TRILLIUM_RUN_CALLER=swe #439
+   tools\trillium-run\windows\trillium-run.cmd janus1l status
+   ```
+   ```sh
+   TRILLIUM_RUN_CALLER="swe #439" tools/trillium-run/windows/trillium-run janus1l status    # Git Bash
+   ```
+   The log is in WSL: `tail -n 20 ~/.local/state/trillium-run/log.jsonl` in the Ubuntu terminal.
 
 ## What agents can run
 
@@ -32,25 +79,31 @@ Exit codes: the remote command's own when it ran; **2** refused; **3** no open c
 ("No open Trillium connection: run `trillium-login` and approve Duo"). `trillium-run` never prompts and never
 logs in.
 
-## Setup (once, on the lead's computer)
+If the master connection drops between `trillium-run`'s `-O check` and the command itself, ssh would try a
+direct login. `BatchMode=yes` forbids every prompt, so that attempt fails at Duo (or the key's passphrase) at
+once, with ssh's own error and exit 255: it cannot hang and cannot ask anyone anything. Run `trillium-login`
+again.
+
+## Setup on macOS or Linux (once, on the lead's computer)
 
 ```sh
 git clone https://github.com/christianGRogers/Asclepius ~/Asclepius      # or use your existing clone
 ~/Asclepius/tools/trillium-run/install.sh
 ```
 
-`install.sh` asks for your SSH host alias for Trillium and checks `ssh -G <alias>`, asks for your Trillium
-`$SCRATCH` and `JANUS0_COMPILE`, and writes `~/.config/trillium-run/config.toml`. It adds a `Host` block with
-`ControlMaster auto`, `ControlPath ~/.ssh/cm-%C` and `ControlPersist 8h` to `~/.ssh/config` **only if there is no
-block for that alias**, after showing it and asking. It links both commands into `~/.local/bin`. Read the config
+`install.sh` asks for your SSH host alias for Trillium (if `~/.ssh/config` has a block for it, it checks
+`ssh -G <alias>` with you), asks for your Trillium `$SCRATCH` and `JANUS0_COMPILE`, and writes
+`~/.config/trillium-run/config.toml`. **Only if there is no block for that alias**, it asks for `HostName`
+(default `trillium-gpu.scinet.utoronto.ca`), `User` and `IdentityFile`, and adds a `Host` block with those and
+`ControlMaster auto`, `ControlPath ~/.ssh/cm-%C` and `ControlPersist 8h` to `~/.ssh/config`, after showing it
+and asking. It links both commands into `~/.local/bin`. Read the config
 it wrote: the `[janus1l]` and `[janus1f]` tables are the env each launcher gets; only the names listed in
 `ENV_NAMES` are accepted. `J1F_FIR_LOOKS = "0"` is left commented: it is your statement to make (#438).
 
 **Remote Control folder.** In the Claude desktop app (Settings, Claude Code, Remote Control), share a folder that
 is **not** your home folder and **not** a hidden folder. A clone of this repository works, e.g. `~/Asclepius`.
 
-**Windows.** OpenSSH for Windows has no `ControlMaster`. Use WSL (Ubuntu): clone the repository inside WSL, run
-`install.sh` there, run `trillium-login` in a WSL terminal, and share the WSL clone as the Remote Control folder.
+**Windows:** see "Windows (WSL)" above.
 
 ## The daily flow
 

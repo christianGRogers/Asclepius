@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -248,3 +249,166 @@ def test_login_status_and_stop(env):
                        capture_output=True, text=True)
     assert r.returncode == 0
     assert "-O exit trillium" in env["ssh_log"].read_text()
+
+
+# ---- install.sh: the WSL key copy and the Host block when there is none (#440 review) ----
+
+INSTALL = ROOT / "tools/trillium-run/install.sh"
+FAKE_SSH_G = r"""#!/bin/bash
+# ssh -G <alias> with no config: resolves the alias to itself, as real ssh does.
+[ "$1" = "-G" ] && { echo "hostname $2"; echo "user nobody"; exit 0; }
+exit 255
+"""
+
+
+def _install(tmp_path, answers, **extra):
+    home, fake = tmp_path / "ihome", tmp_path / "ibin"
+    home.mkdir(exist_ok=True)
+    fake.mkdir(exist_ok=True)
+    (fake / "ssh").write_text(FAKE_SSH_G)
+    (fake / "ssh").chmod(0o755)
+    e = dict(os.environ, HOME=str(home), PATH="{}:{}".format(fake, os.environ["PATH"]))
+    e.pop("WSL_DISTRO_NAME", None)
+    e.update(extra)
+    r = subprocess.run(["bash", str(INSTALL)], input="\n".join(answers) + "\n", env=e,
+                       capture_output=True, text=True)
+    return r, home
+
+
+def test_install_without_host_block_asks_hostname_user_key(tmp_path):
+    key = tmp_path / "ihome/.ssh/id_ed25519"
+    key.parent.mkdir(parents=True)
+    key.write_text("KEY\n")
+    r, home = _install(tmp_path, [
+        "trillium", "/scratch/u/someone", "",        # alias, $SCRATCH, JANUS0_COMPILE
+        "", "someone", "",                   # HostName (default), User, IdentityFile (found)
+        "y", "n"])                                   # append the block; no PATH links
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Is that Trillium" not in r.stdout       # no ssh -G check against an alias with no block
+    block = (home / ".ssh/config").read_text()
+    assert block.split() == [
+        "Host", "trillium", "HostName", "trillium-gpu.scinet.utoronto.ca", "User", "someone",
+        "IdentityFile", str(key), "ControlMaster", "auto", "ControlPath", "~/.ssh/cm-%C",
+        "ControlPersist", "8h"]
+    assert oct((home / ".ssh/config").stat().st_mode & 0o777) == "0o600"
+    assert 'host = "trillium"' in (home / ".config/trillium-run/config.toml").read_text()
+
+
+@pytest.mark.parametrize("bad", [["evil;id", "u", ""], ["", "u;id", ""], ["", "u", "/no/such/key"],
+                                 ["", "u", "/tmp/a key"]])
+def test_install_host_block_answers_are_checked(tmp_path, bad):
+    r, home = _install(tmp_path, ["trillium", "/scratch/u/x", ""] + bad + ["y", "n"])
+    assert r.returncode != 0 and not (home / ".ssh/config").exists()
+
+
+def test_install_existing_block_is_left_alone(tmp_path):
+    ssh_conf = tmp_path / "ihome/.ssh/config"
+    ssh_conf.parent.mkdir(parents=True)
+    ssh_conf.write_text("Host trillium\n    HostName trillium-gpu.scinet.utoronto.ca\n")
+    r, home = _install(tmp_path, ["trillium", "y", "/scratch/u/x", "", "n"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "already has a Host trillium block" in r.stdout
+    assert ssh_conf.read_text() == "Host trillium\n    HostName trillium-gpu.scinet.utoronto.ca\n"
+
+
+def test_install_wsl_copies_key_mode_600_only_when_asked(tmp_path):
+    winkey = tmp_path / "mnt/c/Users/Some One/.ssh/id_ed25519"
+    winkey.parent.mkdir(parents=True)
+    winkey.write_text("WINKEY\n")
+    winkey.chmod(0o777)
+    # Declined: nothing copied.
+    r, home = _install(tmp_path, [str(winkey), "n", "trillium", "/scratch/u/x", "", "", "u", "",
+                                  "n", "n", "n"], WSL_DISTRO_NAME="Ubuntu")
+    assert not (home / ".ssh/id_ed25519").exists()
+    # Accepted: copied with mode 600 and used as the block's IdentityFile.
+    r, home = _install(tmp_path, [str(winkey), "y", "y", "trillium", "/scratch/u/x", "", "", "u",
+                                  "", "y", "n", "n"], WSL_DISTRO_NAME="Ubuntu")
+    assert r.returncode == 0, r.stdout + r.stderr
+    copied = home / ".ssh/id_ed25519"
+    assert copied.read_text() == "WINKEY\n" and oct(copied.stat().st_mode & 0o777) == "0o600"
+    assert "IdentityFile {}".format(copied) in (home / ".ssh/config").read_text()
+
+
+def test_install_wsl_refuses_public_key(tmp_path):
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    r, home = _install(tmp_path, [str(pub)], WSL_DISTRO_NAME="Ubuntu")
+    assert r.returncode != 0 and "public key" in r.stdout
+
+
+# ---- the Windows shims (tools/trillium-run/windows): arguments can never become commands ----
+
+SHIM_DIR = ROOT / "tools/trillium-run/windows"
+NASTY = ["a&echo PWNED>pwned", "a|touch pwned", "x && touch pwned", "100%", "%OS%", "!OS!", "a^b",
+         "^&touch pwned", '"quoted"', "it's", "two words", "$(touch pwned)", "`touch pwned`",
+         "; touch pwned", "> pwned", ""]
+FAKE_WSL = r"""#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_WSL_LOG"], "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "WSLENV": os.environ.get("WSLENV"),
+                        "caller": os.environ.get("TRILLIUM_RUN_CALLER")}) + "\n")
+if os.environ.get("FAKE_WSL_EXEC"):
+    # Stand in for WSL: run the real trillium-run with what followed `-e trillium-run`.
+    assert sys.argv[1:3] == ["-e", "trillium-run"]
+    os.execv(sys.executable, [sys.executable, os.environ["FAKE_WSL_EXEC"]] + sys.argv[3:])
+sys.exit(int(os.environ.get("FAKE_WSL_EXIT", "0")))
+"""
+
+
+@pytest.fixture
+def wsl(env, tmp_path):
+    fake = tmp_path / "wslbin"
+    fake.mkdir()
+    (fake / "wsl.exe").write_text(FAKE_WSL)
+    (fake / "wsl.exe").chmod(0o755)
+    e = dict(env["env"], PATH="{}:{}".format(fake, env["env"]["PATH"]),
+             FAKE_WSL_LOG=str(tmp_path / "wsl.log"))
+    e.pop("WSL_DISTRO_NAME", None)
+    e.pop("WSLENV", None)
+    work = tmp_path / "work"
+    work.mkdir()
+    return dict(env, env=e, wsl_log=tmp_path / "wsl.log", work=work)
+
+
+def shim(wsl, *argv, **extra):
+    return subprocess.run([str(SHIM_DIR / "trillium-run"), *argv], env=dict(wsl["env"], **extra),
+                          cwd=wsl["work"], capture_output=True, text=True)
+
+
+def test_bash_shim_passes_each_argument_through_literally(wsl):
+    r = shim(wsl, *NASTY, FAKE_WSL_EXIT="7")
+    assert r.returncode == 7
+    calls = [json.loads(x) for x in wsl["wsl_log"].read_text().splitlines()]
+    assert calls == [{"argv": ["-e", "trillium-run", *NASTY], "WSLENV": "TRILLIUM_RUN_CALLER/u",
+                      "caller": "pytest"}]
+    assert not list(wsl["work"].iterdir()) and "PWNED" not in r.stdout + r.stderr
+
+
+def test_bash_shim_keeps_existing_wslenv(wsl):
+    shim(wsl, "squeue", WSLENV="FOO/p")
+    assert json.loads(wsl["wsl_log"].read_text())["WSLENV"] == "FOO/p:TRILLIUM_RUN_CALLER/u"
+
+
+@pytest.mark.parametrize("arg", [a for a in NASTY if a])
+def test_bash_shim_nasty_argument_is_refused_by_trillium_run(wsl, arg):
+    r = shim(wsl, "log", arg, FAKE_WSL_EXEC=str(TOOL))
+    assert r.returncode == 2 and "REFUSE" in r.stderr
+    assert not wsl["ssh_log"].exists() and not list(wsl["work"].iterdir())
+    assert log_lines(wsl)[-1]["argv"] == ["log", arg]
+
+
+def test_bash_shim_refuses_to_run_inside_wsl(wsl):
+    r = shim(wsl, "squeue", WSL_DISTRO_NAME="Ubuntu")
+    assert r.returncode == 2 and "inside WSL" in r.stderr and not wsl["wsl_log"].exists()
+
+
+def test_cmd_shim_expands_arguments_only_inside_rem():
+    """Its shape. What it does runs on a Windows runner (test_trillium_run_windows.py)."""
+    raw = (SHIM_DIR / "trillium-run.cmd").read_bytes()
+    assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")    # CRLF (.gitattributes)
+    lines = raw.decode().splitlines()
+    uses = [x for x in lines if "%*" in x or re.search(r"%~?[0-9]", x)]
+    assert uses == ["    for %%b in (1) do rem * #%*#"]
+    assert lines.index("setlocal EnableExtensions DisableDelayedExpansion") < lines.index(uses[0])
+    assert "wsl.exe -e trillium-run !TR_ARGS!" in lines
+    assert not any("%TR_ARGS" in x for x in lines)

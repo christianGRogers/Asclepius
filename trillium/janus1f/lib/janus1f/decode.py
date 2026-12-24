@@ -12,7 +12,12 @@ Per case `decode` writes <case>_F, _T, _G2, _G3, _G4 (.nii.gz, through nnU-Net's
 are nnU-Net's export's, which is Janus 0's), deletes the case's npz, pkl and nnU-Net's own argmax export, and writes
 `<case>.j1f_decoded` with every map's sha256. `collect` reads only maps whose marker matches.
 
-  python -m janus1f.decode --run a1 --chunk 0 --probs <nnU-Net out dir> --janus0 <pred_fir> --out <maps dir> \
+D64 (Trillium): `predict` runs without Janus 0's Fir predictions, so `--janus0` is left out and T is deferred: the
+case writes F and G2-G4 only and its marker says `"T": "deferred"`. `collect` then builds T with the same
+`decode_t(janus0_four, G)`, under the same assertion. T is a function of G and Janus 0's map alone, so the array is
+the one `predict` would have written; only the moment it is computed moves.
+
+  python -m janus1f.decode --run a1 --chunk 0 --probs <nnU-Net out dir> [--janus0 <pred_fir>] --out <maps dir> \
       --plans <plans.json>
 """
 import argparse
@@ -30,6 +35,7 @@ T_SETS = {2: (2, 5, 6, 7), 3: (3, 8, 9, 10, 11, 12), 4: (4, 11, 12)}
 # Round 2's LCx set without PDA/PLB: F-A19's broken fixture (cannot name a left PDA)
 OLD_T_SETS = {2: (2, 5, 6, 7), 3: (3, 8, 9, 10), 4: (4, 11, 12)}
 MAPS = ('F', 'T', 'G2', 'G3', 'G4')
+DEFERRED = 'deferred'      # the marker's "T" when T is built by collect (D64)
 MARKER = '.j1f_decoded'
 # what nnU-Net 2.8.1 writes into a predict output folder besides the cases; decode removes these too
 NNUNET_SIDECARS = ('dataset.json', 'plans.json', 'predict_from_raw_data_args.json')
@@ -130,14 +136,19 @@ class NnunetIO:
 
 
 def decode_case(case, prob, props, janus0_four, out_dir, io):
-    """Write F, T, G2-G4 for one case and its marker. Returns the marker dict."""
+    """Write F, T, G2-G4 for one case and its marker (F and G2-G4 only, T deferred, when `janus0_four` is None:
+    D64). Returns the marker dict."""
     if prob.shape[0] != 13:
         raise DecodeError(f'{case}: {prob.shape[0]} channels, not 13')
-    if tuple(janus0_four.shape) != tuple(prob.shape[1:]):
+    if janus0_four is not None and tuple(janus0_four.shape) != tuple(prob.shape[1:]):
         raise DecodeError(f'{case}: Janus 0 map {janus0_four.shape} is not on the npz grid {prob.shape[1:]}')
     g = within_group(prob)
-    maps = {'F': decode_f(prob), 'T': decode_t(janus0_four, g), 'G2': g[2], 'G3': g[3], 'G4': g[4]}
+    maps = {'F': decode_f(prob), 'G2': g[2], 'G3': g[3], 'G4': g[4]}
+    if janus0_four is not None:
+        maps['T'] = decode_t(janus0_four, g)
     marker = {'case': case, 'maps': {}}
+    if janus0_four is None:
+        marker['T'] = DEFERRED
     for k, a in maps.items():
         p = os.path.join(out_dir, f'{case}_{k}.nii.gz')
         io.write_seg(a, p + '.part.nii.gz', props)
@@ -150,18 +161,21 @@ def decode_case(case, prob, props, janus0_four, out_dir, io):
 
 def decode_chunk(probs_dir, out_dir, janus0_dir, io, cases=None):
     """Decode every case nnU-Net wrote into `probs_dir`, then delete its npz, pkl and argmax export (and nnU-Net's
-    three sidecar files). Refuses if anything else is left (chunk hygiene). Returns the decoded case ids."""
+    three sidecar files). Refuses if anything else is left (chunk hygiene). Returns the decoded case ids.
+    `janus0_dir` None: T is deferred to collect (D64)."""
     os.makedirs(out_dir, exist_ok=True)
     found = sorted(f[:-4] for f in os.listdir(probs_dir) if f.endswith('.npz'))
     if cases is not None and sorted(cases) != found:
         raise DecodeError(f'chunk holds {found[:3]}..., expected {sorted(cases)[:3]}...')
     for c in found:
-        j0p = os.path.join(janus0_dir, c + '.nii.gz')
-        if not os.path.exists(j0p):
-            raise DecodeError(f'{c}: no Janus 0 baseline prediction {j0p}; refusing (never re-predicted)')
+        j0 = None
+        if janus0_dir is not None:
+            j0p = os.path.join(janus0_dir, c + '.nii.gz')
+            if not os.path.exists(j0p):
+                raise DecodeError(f'{c}: no Janus 0 baseline prediction {j0p}; refusing (never re-predicted)')
+            j0 = np.asarray(io.read_seg(j0p)[0]).astype(np.uint8)
         prob, props = io.load_case(os.path.join(probs_dir, c + '.npz'), os.path.join(probs_dir, c + '.pkl'))
-        j0, _ = io.read_seg(j0p)
-        decode_case(c, prob, props, np.asarray(j0).astype(np.uint8), out_dir, io)
+        decode_case(c, prob, props, j0, out_dir, io)
         del prob
         for ext in ('.npz', '.pkl', '.nii.gz'):
             p = os.path.join(probs_dir, c + ext)
@@ -186,7 +200,8 @@ def _sha_file(p):
 
 
 def collect_inputs(maps_dir, cases):
-    """Refuse any case without its marker, or whose map files do not match the marker. Returns {case: {map: path}}."""
+    """Refuse any case without its marker, or whose map files do not match the marker. Returns {case: {map: path}};
+    a case whose marker defers T (D64) has no 'T' path, and collect builds T."""
     out = {}
     for c in cases:
         m = os.path.join(maps_dir, c + MARKER)
@@ -195,7 +210,12 @@ def collect_inputs(maps_dir, cases):
         with open(m) as f:
             mk = json.load(f)
         paths = {}
+        deferred = mk.get('T') == DEFERRED
+        if deferred and 'T' in mk.get('maps', {}):
+            raise DecodeError(f'{c}: the marker both defers T and lists a T map')
         for k in MAPS:
+            if k == 'T' and deferred:
+                continue
             p = os.path.join(maps_dir, f'{c}_{k}.nii.gz')
             if k not in mk.get('maps', {}) or not os.path.exists(p) or _sha_file(p) != mk['maps'][k]['file_sha256']:
                 raise DecodeError(f'{c}: map {k} is missing or does not match its decode marker')
@@ -209,15 +229,15 @@ def main(argv=None):
     ap.add_argument('--run', required=True, choices=('a1', 'a2'))
     ap.add_argument('--chunk', required=True, type=int)
     ap.add_argument('--probs', required=True)
-    ap.add_argument('--janus0', required=True)
+    ap.add_argument('--janus0', help="Janus 0's Fir predictions; left out on Trillium (D64): T is deferred")
     ap.add_argument('--out', required=True)
     ap.add_argument('--plans', required=True)
     ap.add_argument('--cases', help='JSON list of the chunk ids (the chunk plan); refuses on a difference')
     a = ap.parse_args(argv)
     cases = json.load(open(a.cases)) if a.cases else None
     done = decode_chunk(a.probs, a.out, a.janus0, NnunetIO(a.plans), cases)
-    print(f'[janus1f] decode {a.run} chunk {a.chunk}: {len(done)} cases -> F, T, G2-G4 + marker; '
-          'npz, pkl and argmax export deleted')
+    print(f'[janus1f] decode {a.run} chunk {a.chunk}: {len(done)} cases -> F, {"T, " if a.janus0 else ""}G2-G4 + '
+          f'marker{"" if a.janus0 else " (T deferred to collect, D64)"}; npz, pkl and argmax export deleted')
     return 0
 
 

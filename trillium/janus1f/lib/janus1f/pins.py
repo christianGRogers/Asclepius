@@ -94,3 +94,71 @@ def check_file(path, want, what):
 def load_json(path):
     with open(path) as f:
         return json.load(f)
+
+
+# ---------------------------------------------------------------------------- D64: Janus 0's Fir predictions
+#: The sha256 list of Janus 0's Fir predictions of the locked 100 (F-A8), made ON FIR by the lead (README, "J1F-A
+#: on Trillium (D64)") and committed here. Until it exists, `identity` and `collect` on Trillium refuse.
+PRED_FIR_LIST = os.path.join(ROOT, 'configs', 'janus1', 'j1f_pred_fir.sha256')
+#: Trillium's own re-predicted Janus 0 (track 1-L job 0): F-A8 rejected it as 1-F's baseline
+REJECTED_BASELINES = ('j1l_job0',)
+
+
+def parse_sums(text):
+    """`sha256sum` output -> {file name: sha256}. Refuses a malformed line or a repeated name."""
+    out = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or len(parts[0]) != 64 or any(ch not in '0123456789abcdef' for ch in parts[0]):
+            raise PinError(f'refusing: line {n} of the pred_fir list is not a sha256sum line: {line!r}')
+        name = parts[1].lstrip('*').strip()
+        if os.path.basename(name) != name or name in out:
+            raise PinError(f'refusing: line {n} of the pred_fir list names {name!r} (a bare, unique file name)')
+        out[name] = parts[0]
+    return out
+
+
+def check_pred_fir(pred_dir, locked, list_path=None, env=None):
+    """F-A8 on a copy (D64): every one of the 100 locked predictions in `pred_dir` matches the list made on Fir.
+
+    The list must exist, name exactly the 100 locked cases (`<case>.nii.gz`) and, when `J1F_PRED_FIR_LIST_SHA256`
+    (the list's own sha256, printed on Fir) is set in `env`, have that hash. `pred_dir` may not be Trillium's
+    re-predicted Janus 0. Returns the printed lines; raises PinError on anything else."""
+    env = os.environ if env is None else env
+    list_path = list_path or PRED_FIR_LIST
+    real = os.path.realpath(pred_dir)
+    for bad in REJECTED_BASELINES:
+        if bad in real.split(os.sep) or bad in os.path.abspath(pred_dir).split(os.sep):
+            raise PinError(f'refusing: {pred_dir} is Trillium\'s re-predicted Janus 0 ({bad}); F-A8 rejected it for '
+                           '1-F. Use the copy of Fir\'s pred_fir')
+    if not os.path.exists(list_path):
+        raise PinError(f'refusing: no {list_path}. The lead makes it on Fir once Fir is back (README, "J1F-A on '
+                       'Trillium (D64)"); until then nothing reads Janus 0\'s predictions')
+    lsha = sha256_file(list_path)
+    want_lsha = env.get('J1F_PRED_FIR_LIST_SHA256')
+    if want_lsha is not None and want_lsha != lsha:
+        raise PinError(f'refusing: {list_path} has sha256 {lsha}, not $J1F_PRED_FIR_LIST_SHA256={want_lsha} '
+                       '(the hash printed on Fir)')
+    with open(list_path) as f:
+        sums = parse_sums(f.read())
+    want = {c + '.nii.gz' for c in locked}
+    if set(sums) != want or len(want) != 100:
+        extra, miss = sorted(set(sums) - want), sorted(want - set(sums))
+        raise PinError(f'refusing: the pred_fir list must name exactly the 100 locked cases (extra {extra[:3]}, '
+                       f'missing {miss[:3]})')
+    bad = []
+    for name in sorted(sums):
+        p = os.path.join(pred_dir, name)
+        try:
+            got = sha256_file(p)
+        except OSError:
+            got = None
+        if got != sums[name]:
+            bad.append(name if got else name + ' (missing)')
+    if bad:
+        raise PinError(f'refusing: {len(bad)} of 100 Janus 0 predictions in {pred_dir} differ from the list made on '
+                       f'Fir, e.g. {bad[:3]} (F-A8: never re-predicted)')
+    return [f'pred_fir list {list_path} sha256 {lsha}' + (' = $J1F_PRED_FIR_LIST_SHA256' if want_lsha else ''),
+            f'pred_fir {pred_dir}: 100 of 100 locked predictions match the list made on Fir (F-A8)']

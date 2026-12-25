@@ -91,9 +91,8 @@ tools/model-release/model-release upload $SCRATCH/model-release/janus0-0.1.0.zip
 ```
 
 1. It re-verifies the bundle against its `.sha256` and `model.json`, before any network call.
-2. It creates `Models/<name>/<version>/` on janus, with the core Girder API and an **admin** API key.
-3. It uploads `<name>-<version>.zip` in 768 KiB chunks. A chunk is halved on HTTP 413, down to 64 KiB, because nginx on janus caps a request at 1 MiB.
-4. It registers the file with `POST inference/models` and prints the registered record.
+2. With an **admin** API key and the core Girder API, it uploads `<name>-<version>.zip` into the admin's own `Private` folder (or `--folder-id`), in 768 KiB chunks. A chunk is halved on HTTP 413, down to 64 KiB, because nginx on janus caps a request at 1 MiB.
+3. It registers the file with `POST inference/models`, which moves it into `Models/<name>/<version>/` (#445), and prints the registered record.
 
 **The key** comes from `--api-key-file` or `$MODEL_RELEASE_GIRDER_KEY`, exactly one of the two. It is never printed, logged or written down, and never goes in the repository. Create it in Girder as an admin, and keep the file at mode 600.
 

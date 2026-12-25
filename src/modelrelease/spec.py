@@ -74,6 +74,12 @@ def bundle_name(name: str, version: str) -> str:
     return f"{name}-{version}.zip"
 
 
+def manifest_copy_name(name: str, version: str) -> str:
+    """The copy of model.json ``package`` writes beside the bundle, named per model so that two
+    models packaged into one ``--out`` keep their own."""
+    return f"{name}-{version}.model.json"
+
+
 def trainer_dir(m: Dict[str, Any]) -> str:
     """``nnunet_results/<dataset>/<trainer>__<plans>__<configuration>`` (POSIX, in the zip)."""
     return (f"nnunet_results/{m['dataset']}/"
@@ -273,6 +279,9 @@ def validate_manifest(man: Any, where: str = MANIFEST_NAME) -> Dict[str, Any]:
         _need(isinstance(p, str) and p and not p.startswith("/") and "\\" not in p
               and ".." not in p.split("/") and p != MANIFEST_NAME,
               f"{where}: file path {p!r} is not a relative POSIX path inside the bundle")
+        # D66 decision 3 (#444): no ':' anywhere (a drive letter, or a Windows alternate data
+        # stream such as 'plans.json:hidden').
+        _need(":" not in p, f"{where}: file path {p!r} holds ':', which no bundle path may")
         _need(not looks_executable(p), f"{where}: {p} looks executable; a bundle holds no code")
         _need(isinstance(h, str) and SHA256_RE.fullmatch(h) is not None,
               f"{where}: sha256 of {p} is not 64 lowercase hex digits")
@@ -292,6 +301,18 @@ def shared_check(zf) -> List[str]:
         return []
     _, errors = check_bundle(zf)
     return [str(e) for e in errors or []]
+
+
+def pickle_scanner():
+    """The shared pickle scan (D66 decision 2, #444), ``inference_bundle.scan_checkpoint``,
+    built in #450: ``scan_checkpoint(path_or_binary_file) -> [errors]`` for one
+    ``checkpoint_final.pth``, loading nothing. ``None`` while it is not in this checkout, and
+    ``package`` then refuses: nothing is packaged unscanned, and the scan is not copied here."""
+    try:
+        from inference_bundle import scan_checkpoint
+    except ImportError:
+        return None
+    return scan_checkpoint
 
 
 def dumps_manifest(man: Dict[str, Any]) -> str:

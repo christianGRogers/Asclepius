@@ -9,10 +9,12 @@ Then, as an admin of janus's Girder 5 (an API key from ``--api-key-file`` or
 
 1. The zip is uploaded to the admin's own ``Private`` folder (or ``--folder-id``); the Models
    collection is admin-only, and the plugin moves the item there when it registers it (#444). A
-   complete file of the same name and size already in that folder is reused.
+   file already in that folder is reused only when ``<bundle>.upload.json`` names it with this
+   bundle's sha256; any other item of the bundle's name is refused.
 2. The zip goes up in chunks of 768 KiB (janus's nginx caps a request body at 1 MiB), halved on
    HTTP 413 down to 64 KiB, streamed from disk. ``<bundle>.upload.json`` beside the bundle records
-   the upload (no key, no token), so running the same command again resumes it.
+   the upload (no key, no token), so running the same command again resumes it. It then holds
+   the finished ``file_id`` with the sha256, and is removed only once registering succeeds.
 3. ``POST inference/models`` registers the file (#444, as server workstream #445 implements it).
 
 If the shared validator ``inference_bundle`` (#445) is importable, its ``check_bundle`` runs too.
@@ -165,6 +167,10 @@ def verify_bundle(path) -> Bundle:
             except (ValueError, spec.SpecError) as e:
                 raise _refuse(str(e)) from None
             files: Dict[str, str] = man["files"]
+            colon = sorted(n for n in names if ":" in n)
+            if colon:
+                raise _refuse(f"{path.name}: zip entries hold ':' {colon}; no bundle path may "
+                              "(D66 decision 3)")
             if len(names) != len(set(names)):
                 raise _refuse(f"{path.name}: the zip holds a member twice")
             extra = sorted(set(names) - set(files) - {spec.MANIFEST_NAME})
@@ -386,43 +392,64 @@ class Girder:
 def find_folder(g: Girder, b: Bundle, folder_id: Optional[str] = None
                 ) -> Tuple[str, Optional[str]]:
     """The folder to upload to (the admin's ``Private``, or ``folder_id``), and the id of a
-    complete file named like the bundle with its size, if that folder already holds one."""
+    complete file of this bundle already in it, if there is one.
+
+    A file there is reused only when ``<bundle>.upload.json`` names it with this bundle's
+    sha256 (the client wrote that after the file's last chunk). A file of the same name and
+    size proves nothing: two packagings of one version differ only in ``released_at``, so they
+    have the same size. Any other item of the bundle's name is refused, never registered."""
     if not folder_id:
         me = g.me()
         folder_id = g.user_folder(me["_id"], UPLOAD_FOLDER)
         if not folder_id:
             raise UploadError(f"user {me.get('login', me['_id'])} has no {UPLOAD_FOLDER} folder; "
                               "give --folder-id")
+    known = _read_state(b, g.api_url, folder_id).get("file_id")
     for item in g.items(folder_id):
         if item.get("name") != b.filename:
             continue
         files = g.item_files(item["_id"])
-        if len(files) == 1 and files[0].get("size") == b.size:
-            return folder_id, files[0]["_id"]
-        raise _refuse(f"the upload folder already holds an item {b.filename} that is not this "
-                      f"bundle ({len(files)} file(s), sizes {[f.get('size') for f in files]}, "
-                      f"this one {b.size}); remove it in Girder first")
+        if (known and len(files) == 1 and files[0].get("_id") == known
+                and files[0].get("size") == b.size):
+            return folder_id, known
+        why = ("its file is not the one this client uploaded for this sha256"
+               if len(files) == 1 and files[0].get("size") == b.size else
+               f"{len(files)} file(s), sizes {[f.get('size') for f in files]}, this one {b.size}")
+        raise _refuse(f"the upload folder already holds an item {b.filename} that this client "
+                      f"cannot prove is this bundle (sha256 {b.sha256}): {why}. Registering it "
+                      "could release a different bundle, and a release is permanent. Remove it "
+                      "in Girder first, then run this command again")
     return folder_id, None
 
 
-def _load_state(b: Bundle, api_url: str, folder_id: str) -> Optional[str]:
-    """The upload id from ``<bundle>.upload.json``, if it is for this bundle, server and folder."""
+def _read_state(b: Bundle, api_url: str, folder_id: str) -> Dict[str, Any]:
+    """``<bundle>.upload.json`` if it is for this bundle (sha256 and size), server and folder;
+    else ``{}``. It holds ``upload_id`` while uploading and ``file_id`` once the file is whole."""
     try:
         state = json.loads(b.state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        return {}
     if not isinstance(state, dict):
-        return None
+        return {}
     if (state.get("api_url"), state.get("folder_id"), state.get("size"), state.get("sha256")) \
             != (api_url, folder_id, b.size, b.sha256):
-        return None
-    upload_id = state.get("upload_id")
-    return upload_id if isinstance(upload_id, str) and upload_id else None
+        return {}
+    out = {}
+    for k in ("upload_id", "file_id"):
+        v = state.get(k)
+        if isinstance(v, str) and v:
+            out[k] = v
+    return out
 
 
-def _save_state(b: Bundle, api_url: str, folder_id: str, upload_id: str) -> None:
-    state = {"api_url": api_url, "folder_id": folder_id, "upload_id": upload_id,
-             "size": b.size, "sha256": b.sha256}
+def _save_state(b: Bundle, api_url: str, folder_id: str, upload_id: Optional[str] = None,
+                file_id: Optional[str] = None) -> None:
+    state: Dict[str, Any] = {"api_url": api_url, "folder_id": folder_id}
+    if upload_id:
+        state["upload_id"] = upload_id
+    if file_id:
+        state["file_id"] = file_id
+    state.update(size=b.size, sha256=b.sha256)
     tmp = b.state_path.with_name(b.state_path.name + ".tmp")
     tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, b.state_path)
@@ -451,7 +478,7 @@ def upload_bundle(g: Girder, b: Bundle, folder_id: str, chunk_size: int = CHUNK_
                   err=None) -> Dict[str, Any]:
     """Upload (or resume) the zip into ``folder_id``. Returns Girder's file document."""
     err = err or sys.stderr
-    upload_id = _load_state(b, g.api_url, folder_id)
+    upload_id = _read_state(b, g.api_url, folder_id).get("upload_id")
     offset = 0
     if upload_id:
         try:
@@ -511,7 +538,8 @@ def upload_bundle(g: Girder, b: Bundle, folder_id: str, chunk_size: int = CHUNK_
     if not isinstance(doc, dict) or "_id" not in doc or doc.get("size") != b.size:
         raise UploadError("the server did not return the finished file after the last chunk; "
                           "run the same command again to resume")
-    _clear_state(b)
+    # Kept until register succeeds: the only proof that this file is this bundle.
+    _save_state(b, g.api_url, folder_id, file_id=doc["_id"])
     return doc
 
 
@@ -526,6 +554,18 @@ def find_release(g: Girder, name: str, version: str) -> Optional[Dict[str, Any]]
     return None
 
 
+def refusal(body: Dict[str, Any]) -> Dict[str, Any]:
+    """``{code, message, errors, existing}`` from a refusal body. #450 sends Girder's error body
+    with the inference fields under ``extra`` (``extra.code``, ``extra.detail.errors``,
+    ``extra.detail.existing``); a flat ``{code, message, errors, existing}`` is read as well."""
+    extra = body.get("extra") if isinstance(body.get("extra"), dict) else {}
+    detail = extra.get("detail") if isinstance(extra.get("detail"), dict) else {}
+    return {"code": extra.get("code") or body.get("code"),
+            "message": extra.get("message") or body.get("message"),
+            "errors": detail.get("errors") or body.get("errors"),
+            "existing": detail.get("existing") or body.get("existing")}
+
+
 def register(g: Girder, b: Bundle, file_id: str, out=None) -> int:
     """``POST inference/models`` (#444/#445). Prints the record; returns an exit code."""
     out = out or sys.stdout
@@ -533,9 +573,10 @@ def register(g: Girder, b: Bundle, file_id: str, out=None) -> int:
     try:
         record = g.json_call("POST", "inference/models", body)
     except HTTPFailure as e:
-        code, message = e.body.get("code"), e.body.get("message") or str(e)
+        r = refusal(e.body)
+        code, message = r["code"], r["message"] or str(e)
         if e.status == 409 and code == "duplicate_release":
-            existing = e.body.get("existing") or find_release(g, b.name, b.version) or {}
+            existing = r["existing"] or find_release(g, b.name, b.version) or {}
             if existing.get("sha256") == b.sha256:
                 print(f"model-release upload: {b.name} {b.version} already registered "
                       "with this sha256", file=sys.stderr)
@@ -546,7 +587,7 @@ def register(g: Girder, b: Bundle, file_id: str, out=None) -> int:
                               "released version never changes, so release a new version"
                               ) from None
         if e.status in (400, 403, 409):
-            errors = e.body.get("errors")
+            errors = r["errors"]
             detail = "".join(f"\n  {x}" for x in errors) if isinstance(errors, list) else ""
             raise UploadError(f"registering refused (HTTP {e.status}): "
                               f"{code or 'no code'}: {message}{detail}") from None
@@ -570,8 +611,8 @@ def run(bundle_path, api_url: str, key: str, do_register: bool = True,
     g.login()
     folder_id, file_id = find_folder(g, b, folder_id)
     if file_id:
-        print(f"model-release upload: {b.filename} is already uploaded (file {file_id})", file=err)
-        _clear_state(b)
+        print(f"model-release upload: {b.filename} with this sha256 is already uploaded "
+              f"(file {file_id})", file=err)
     else:
         file_id = upload_bundle(g, b, folder_id, chunk_size, err)["_id"]
         print(f"model-release upload: uploaded (file {file_id})", file=err)
@@ -579,7 +620,10 @@ def run(bundle_path, api_url: str, key: str, do_register: bool = True,
         print(json.dumps({"name": b.name, "version": b.version, "file_id": file_id,
                           "size": b.size, "sha256": b.sha256}, indent=2), file=out)
         return EXIT_OK
-    return register(g, b, file_id, out)
+    code = register(g, b, file_id, out)
+    if code == EXIT_OK:
+        _clear_state(b)
+    return code
 
 
 # ------------------------------------------------------------------------ CLI

@@ -6,12 +6,15 @@ writes, in ``--out``:
 * ``<name>-<version>.zip``: ``model.json``, ``MODEL_CARD.md`` and
   ``nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/`` (``plans.json``,
   ``dataset.json``, ``dataset_fingerprint.json``, ``fold_N/checkpoint_final.pth``). No code.
-* ``<name>-<version>.zip.sha256`` (``sha256sum`` format), ``model.json`` (a copy) and
-  ``<name>-<version>.package.json`` (what was checked, the source paths, the guard's pins).
+* ``<name>-<version>.zip.sha256`` (``sha256sum`` format), ``<name>-<version>.model.json`` (a
+  copy of model.json) and ``<name>-<version>.package.json`` (what was checked, the source paths,
+  the guard's pins).
 
 Refuses: a toml that breaks the contract or has no license; a missing fold, checkpoint or trainer
-file; a training ledger that is missing or names a refused case; a version that already exists
-(its git tag, or a bundle already in ``--out``). Each file is read once, hashed as it is written.
+file; a checkpoint the shared pickle scan refuses, or no shared scan in this checkout; a training
+ledger that is missing, names a refused case, or is not this model's (its dataset folder, and
+its case count against ``dataset.json``'s ``numTraining``); a version that already exists (its
+git tag, or a bundle already in ``--out``). Each file is read once, hashed as it is written.
 The zip is written to a ``.partial`` file and renamed only once it verifies.
 """
 
@@ -67,8 +70,9 @@ def model_card(conf: Dict[str, Any], released_at: str) -> str:
     return text
 
 
-def git_tag_exists(repo: Path, tag: str) -> bool:
-    """True when the tag exists locally, or on origin when origin answers (best effort)."""
+def git_tag_exists(repo: Path, tag: str, log=print) -> bool:
+    """True when the tag exists locally, or on origin when origin answers (best effort; janus
+    refuses a duplicate release anyway). Says so in the log when origin could not be checked."""
     try:
         local = subprocess.run(["git", "-C", str(repo), "tag", "-l", tag], capture_output=True,
                                text=True, timeout=30)
@@ -80,9 +84,15 @@ def git_tag_exists(repo: Path, tag: str) -> bool:
         remote = subprocess.run(["git", "-C", str(repo), "ls-remote", "--tags", "origin",
                                  f"refs/tags/{tag}"], capture_output=True, text=True, timeout=60,
                                 env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"unable to check origin for tag {tag} ({type(e).__name__}); checked the local "
+            "tags only. janus still refuses a duplicate release")
         return False
-    return remote.returncode == 0 and bool(remote.stdout.strip())
+    if remote.returncode != 0:
+        log(f"unable to check origin for tag {tag} (git ls-remote exit {remote.returncode}); "
+            "checked the local tags only. janus still refuses a duplicate release")
+        return False
+    return bool(remote.stdout.strip())
 
 
 def source_files(conf: Dict[str, Any], results: Path) -> Dict[str, Path]:
@@ -112,6 +122,43 @@ def source_files(conf: Dict[str, Any], results: Path) -> Dict[str, Path]:
         if p.is_symlink() and not p.resolve().is_file():
             raise PackageError(f"{p} is a broken link")
     return out
+
+
+def scan_checkpoints(sources: Dict[str, Path], log=print) -> None:
+    """D66 decision 2 (#444): every ``fold_N/checkpoint_final.pth`` passes the shared pickle
+    allowlist scan (``inference_bundle.scan_checkpoint``) before it goes in a bundle."""
+    scan = spec.pickle_scanner()
+    if scan is None:
+        raise PackageError("the shared pickle scan (inference_bundle.scan_checkpoint, #450) is "
+                           "not in this checkout; nothing is packaged unscanned (D66 decision 2)")
+    for arc in sorted(sources):
+        if not arc.endswith("/" + spec.CHECKPOINT):
+            continue
+        errors = [str(e) for e in scan(str(sources[arc])) or []]
+        if errors:
+            raise PackageError(f"{sources[arc]}: the pickle scan refuses it (it could run code "
+                               "when loaded): " + "; ".join(errors))
+        log(f"pickle scan: {arc} passed")
+
+
+def check_ledger_is_this_models(conf: Dict[str, Any], ledger: Path, names, sources) -> None:
+    """The training ledger belongs to the model being packaged: its folder is ``[model]
+    dataset`` and it names exactly ``numTraining`` cases (the trainer folder's dataset.json).
+    So a guard pass on some other model's ledger cannot let a sealed case through."""
+    dataset = conf["model"]["dataset"]
+    if ledger.parent.name != dataset:
+        raise PackageError(f"training ledger {ledger} is not in a {dataset} folder; it must be "
+                           f"the splits_final.json of [model] dataset = {dataset!r}")
+    ds_json = sources[f"{spec.trainer_dir(conf['model'])}/dataset.json"]
+    try:
+        n = json.loads(ds_json.read_text(encoding="utf-8")).get("numTraining")
+    except (OSError, ValueError, AttributeError) as e:
+        raise PackageError(f"{ds_json}: cannot read numTraining ({e})") from None
+    if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+        raise PackageError(f"{ds_json}: no numTraining; the ledger cannot be checked against it")
+    if len(names) != n:
+        raise PackageError(f"training ledger {ledger} names {len(names)} cases, but {ds_json} "
+                           f"says numTraining = {n}: it is not this model's ledger")
 
 
 def _write_member(zf: zipfile.ZipFile, arcname: str, src: Path) -> str:
@@ -157,6 +204,9 @@ def verify_bundle(path) -> Dict[str, Any]:
         if path.name not in (spec.bundle_name(man["name"], man["version"]),
                              spec.bundle_name(man["name"], man["version"]) + ".partial"):
             raise SpecError(f"{path.name} is not {spec.bundle_name(man['name'], man['version'])}")
+        colon = sorted(n for n in names if ":" in n)
+        if colon:
+            raise SpecError(f"{path}: zip entries hold ':' {colon} (D66 decision 3)")
         listed = set(man["files"])
         present = set(names) - {spec.MANIFEST_NAME}
         if present != listed:
@@ -202,7 +252,7 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
         raise PackageError(f"{bundle} already exists: version {version} was packaged already. "
                            f"Bump the version in models/{name}.toml for a new release")
     tag = spec.tag_name(name, version)
-    if check_tags and git_tag_exists(repo, tag):
+    if check_tags and git_tag_exists(repo, tag, log=log):
         raise PackageError(f"{tag} already exists: {name} {version} is released. Bump the "
                            f"version in models/{name}.toml")
 
@@ -216,7 +266,9 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
     ledger = Path(splits) if splits else release_guard.ledger_path(conf["ledger"]["splits"])
     names = release_guard.read_ledger(ledger)
     checked = release_guard.refuse_trained_on_sealed(names, root=repo)
+    check_ledger_is_this_models(conf, ledger, names, sources)
     log(f"release guard: {checked['identifiers']} training identifiers in {ledger}, none refused")
+    scan_checkpoints(sources, log=log)
 
     out.mkdir(parents=True, exist_ok=True)
     partial = bundle.with_name(bundle.name + ".partial")
@@ -239,7 +291,7 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
         raise
     size = bundle.stat().st_size
     (out / (bundle.name + ".sha256")).write_text(f"{digest}  {bundle.name}\n", encoding="utf-8")
-    (out / spec.MANIFEST_NAME).write_text(text, encoding="utf-8")
+    (out / spec.manifest_copy_name(name, version)).write_text(text, encoding="utf-8")
     record = {"bundle": bundle.name, "sha256": digest, "size_bytes": size, "tag": tag,
               "ledger": str(ledger), "results": str(results),
               "sources": {k: str(v) for k, v in sources.items()}, "guard": checked,

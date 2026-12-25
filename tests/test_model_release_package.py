@@ -1,6 +1,8 @@
 """model-release package (#447): a tiny fake nnU-Net model -> the #444 bundle, and every refusal."""
 
+import io
 import json
+import pickle
 import zipfile
 from pathlib import Path
 
@@ -50,6 +52,40 @@ splits = "Dataset999_Tiny/splits_final.json"
 """
 
 
+def fake_checkpoint(n, payload=None):
+    """A torch-format checkpoint (a zip holding ``archive/data.pkl``) whose pickle references no
+    global at all, so any allowlist passes it."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("archive/data.pkl", payload if payload is not None else pickle.dumps(
+            {"epoch": n, "weights": [n] * 1000}, protocol=2))
+        zf.writestr("archive/version", "3\n")
+    return buf.getvalue()
+
+
+def _stand_in_scan(path):
+    """Used only while #450's ``inference_bundle.scan_checkpoint`` is not in the checkout: a
+    test double that refuses what the tests feed it, not a copy of the scan."""
+    with zipfile.ZipFile(path) as zf:
+        pkl = next((n for n in zf.namelist() if n.endswith("/data.pkl")), None)
+        data = zf.read(pkl) if pkl else b""
+    return ["no data.pkl"] if pkl is None else (["os.system"] if b"system" in data else [])
+
+
+@pytest.fixture(autouse=True)
+def scanner(monkeypatch):
+    """The real shared scan when it is in the checkout, else the stand-in; records the calls."""
+    real = spec.pickle_scanner()
+    seen = []
+
+    def scan(path):
+        seen.append(Path(path).parent.name)
+        return (real or _stand_in_scan)(path)
+
+    monkeypatch.setattr(spec, "pickle_scanner", lambda: scan)
+    return seen
+
+
 @pytest.fixture
 def model(tmp_path, monkeypatch):
     """A results folder with two folds, a ledger, and models/tiny.toml."""
@@ -59,15 +95,17 @@ def model(tmp_path, monkeypatch):
     td = tmp_path / "results" / "Dataset999_Tiny" / "nnUNetTrainer__nnUNetPlans__3d_fullres"
     for n in (0, 1):
         (td / f"fold_{n}").mkdir(parents=True)
-        (td / f"fold_{n}" / "checkpoint_final.pth").write_bytes(b"weights %d" % n * 1000)
+        (td / f"fold_{n}" / "checkpoint_final.pth").write_bytes(fake_checkpoint(n))
     for f in spec.TRAINER_FILES:
         (td / f).write_text(json.dumps({"file": f}))
+    (td / "dataset.json").write_text(json.dumps({"file": "dataset.json",
+                                                 "numTraining": len(OPEN)}))
     pre = tmp_path / "pre" / "Dataset999_Tiny"
     pre.mkdir(parents=True)
     (pre / "splits_final.json").write_text(json.dumps(
         [{"train": OPEN[:2], "val": OPEN[2:]}, {"train": OPEN[1:], "val": OPEN[:1]}]))
     monkeypatch.setenv("nnUNet_preprocessed", str(tmp_path / "pre"))
-    monkeypatch.setattr(pk, "git_tag_exists", lambda repo, tag: False)
+    monkeypatch.setattr(pk, "git_tag_exists", lambda repo, tag, log=None: False)
     return {"toml": toml, "results": tmp_path / "results", "td": td, "out": tmp_path / "out",
             "splits": pre / "splits_final.json", "tmp": tmp_path}
 
@@ -99,7 +137,8 @@ def test_package_writes_the_contract_bundle(model):
     sha_line = (model["out"] / "tiny-0.1.0.zip.sha256").read_text()
     assert r["sha256"] == spec.sha256_file(bundle)
     assert sha_line == f"{r['sha256']}  tiny-0.1.0.zip\n"
-    assert json.loads((model["out"] / "model.json").read_text()) == man
+    assert json.loads((model["out"] / "tiny-0.1.0.model.json").read_text()) == man
+    assert not (model["out"] / "model.json").exists()
     log = json.loads((model["out"] / "tiny-0.1.0.package.json").read_text())
     assert log["guard"]["identifiers"] == 3 and log["guard"]["pins"]
     assert not list(model["out"].glob("*.partial"))
@@ -130,7 +169,8 @@ def test_missing_trainer_file_refused(model):
 
 
 def test_existing_version_refused_by_tag(model, monkeypatch):
-    monkeypatch.setattr(pk, "git_tag_exists", lambda repo, tag: tag == "model-tiny-v0.1.0")
+    monkeypatch.setattr(pk, "git_tag_exists",
+                        lambda repo, tag, log=None: tag == "model-tiny-v0.1.0")
     with pytest.raises(pk.PackageError, match="model-tiny-v0.1.0 already exists"):
         run(model)
 
@@ -267,3 +307,79 @@ def test_cli_package(model, capsys):
                      "--released-at", RELEASED])
     # the CLI reads models/tiny.toml from --repo, which has none: a clean refusal
     assert code == 2 and "models/tiny.toml" in capsys.readouterr().err
+
+
+def test_every_checkpoint_is_pickle_scanned(model, scanner):
+    run(model)
+    assert sorted(scanner) == ["fold_0", "fold_1"]
+
+
+def test_pickle_scan_refusal_refuses(model, monkeypatch):
+    monkeypatch.setattr(spec, "pickle_scanner",
+                        lambda: lambda path: ["GLOBAL os.system is not allowed"])
+    with pytest.raises(pk.PackageError, match="pickle scan refuses.*os.system"):
+        run(model)
+    assert not (model["out"] / "tiny-0.1.0.zip").exists()
+
+
+def test_no_shared_pickle_scan_refuses(model, monkeypatch):
+    monkeypatch.setattr(spec, "pickle_scanner", lambda: None)
+    with pytest.raises(pk.PackageError, match="scan_checkpoint"):
+        run(model)
+    assert not (model["out"] / "tiny-0.1.0.zip").exists()
+
+
+def test_ledger_count_must_equal_num_training(model):
+    (model["td"] / "dataset.json").write_text(json.dumps({"numTraining": 500}))
+    with pytest.raises(pk.PackageError, match="numTraining = 500"):
+        run(model)
+
+
+def test_dataset_json_without_num_training_refused(model):
+    (model["td"] / "dataset.json").write_text(json.dumps({"labels": {}}))
+    with pytest.raises(pk.PackageError, match="no numTraining"):
+        run(model)
+
+
+def test_ledger_of_another_dataset_refused(model):
+    other = model["tmp"] / "pre" / "Dataset998_Other" / "splits_final.json"
+    other.parent.mkdir(parents=True)
+    other.write_text(model["splits"].read_text())
+    with pytest.raises(pk.PackageError, match="not in a Dataset999_Tiny folder"):
+        run(model, splits=other)
+
+
+def test_manifest_refuses_colon_in_paths():
+    for bad in ("MODEL_CARD.md:hidden", "C:/x/plans.json"):
+        man = json.loads(json.dumps(_manifest()))
+        man["files"][bad] = "0" * 64
+        with pytest.raises(spec.SpecError, match="':'"):
+            spec.validate_manifest(man)
+
+
+def test_verify_refuses_colon_entry(model, tmp_path):
+    bundle = run(model)["bundle"]
+    bad = tmp_path / "bad" / bundle.name
+    bad.parent.mkdir()
+    _rezip(bundle, bad, lambda n, d: d)
+    with zipfile.ZipFile(bad, "a") as zf:
+        zf.writestr("MODEL_CARD.md:ads", "hidden")
+    with pytest.raises(spec.SpecError, match="':'"):
+        pk.verify_bundle(bad)
+
+
+def test_two_models_keep_their_own_manifest_copy(model, tmp_path):
+    run(model)
+    toml2 = tmp_path / "models" / "tiny2.toml"
+    toml2.write_text(TOML.replace('name = "tiny"', 'name = "tiny2"'))
+    pk.package("tiny2", results=model["results"], out=model["out"], toml=toml2,
+               released_at=RELEASED, log=lambda *a: None)
+    a = json.loads((model["out"] / "tiny-0.1.0.model.json").read_text())
+    b = json.loads((model["out"] / "tiny2-0.1.0.model.json").read_text())
+    assert (a["name"], b["name"]) == ("tiny", "tiny2")
+
+
+def test_unreachable_origin_is_logged(tmp_path):
+    lines = []
+    assert pk.git_tag_exists(tmp_path, "model-x-v1.0.0", log=lines.append) is False
+    assert any("unable to check origin" in ln for ln in lines)

@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import pickle
 import socket
 import threading
 import uuid
@@ -47,12 +48,22 @@ def write_sha256(zpath):
     return digest
 
 
+def fake_checkpoint(nbytes):
+    """A torch-format checkpoint: a zip with a global-free ``archive/data.pkl`` and random tensor
+    bytes, so a shared pickle scan passes it. Same ``nbytes``, same size."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("archive/data.pkl", pickle.dumps({"epoch": 1}, protocol=2))
+        zf.writestr("archive/data/0", os.urandom(nbytes))
+    return buf.getvalue()
+
+
 def make_bundle(dirpath, checkpoint_bytes=600 * 1024, extra=None):
     """A small valid bundle (random checkpoint, stored uncompressed) and its .sha256."""
     contents = {}
     for p in spec.expected_files(_manifest({})):
         if p.endswith(spec.CHECKPOINT):
-            contents[p] = os.urandom(checkpoint_bytes)
+            contents[p] = fake_checkpoint(checkpoint_bytes)
         else:
             contents[p] = ("content of " + p).encode()
     man = spec.validate_manifest(
@@ -93,6 +104,8 @@ class FakeGirder:
         self.chunk_requests = 0
         self.register_status = None  # (status, body) to force
         self.conflict_has_existing = True  # whether a 409 carries ``existing``
+        #: Where register moves an item (Models/<name>/<version>/ on the real server).
+        self.models_folder = self.new_id()
 
     @staticmethod
     def new_id():
@@ -100,7 +113,8 @@ class FakeGirder:
 
     def put_item(self, folder_id, name, data):
         item_id, file_id = self.new_id(), self.new_id()
-        self.items[item_id] = {"_id": item_id, "name": name, "folderId": folder_id}
+        self.items[item_id] = {"_id": item_id, "name": name, "folderId": folder_id,
+                               "uploadedTo": folder_id}
         self.files[file_id] = {"_id": file_id, "itemId": item_id, "name": name,
                                "size": len(data), "data": bytes(data)}
         return file_id
@@ -253,6 +267,8 @@ def _handler(fake):
                 return self._send(409, conflict)
             rec = fake.record(man, body["file_id"], sha)
             fake.registry[key] = rec
+            # #445: the plugin moves the registered item into Models/<name>/<version>/.
+            fake.items[f["itemId"]]["folderId"] = fake.models_folder
             return self._send(200, rec)
 
     return H
@@ -302,7 +318,7 @@ def run_upload(fake, bundle, capsys, *extra):
 def uploaded_file(fake):
     assert len(fake.files) == 1
     f = next(iter(fake.files.values()))
-    return fake.items[f["itemId"]]["folderId"], f
+    return fake.items[f["itemId"]]["uploadedTo"], f
 
 
 # ------------------------------------------------------------------ tests
@@ -478,14 +494,74 @@ def test_non_https_url_refused(bundle, capsys):
     assert code == 2 and "https" in err
 
 
-def test_already_uploaded_and_registered_same_sha_succeeds(fake, bundle, capsys):
+def test_already_registered_same_sha_succeeds(fake, bundle, capsys):
     assert run_upload(fake, bundle, capsys)[0] == 0
-    n_files = len(fake.files)
     code, out, err = run_upload(fake, bundle, capsys)
     assert code == 0, err
-    assert "already uploaded" in err and "already registered" in err
-    assert len(fake.files) == n_files
+    assert "already registered" in err
     assert json.loads(out)["sha256"] == spec.sha256_file(bundle)
+    assert not bundle.with_name(BUNDLE + upload.STATE_SUFFIX).exists()
+
+
+def test_no_register_then_register_reuses_the_proven_file(fake, bundle, capsys):
+    state_path = bundle.with_name(BUNDLE + upload.STATE_SUFFIX)
+    assert run_upload(fake, bundle, capsys, "--no-register")[0] == 0
+    state = json.loads(state_path.read_text())
+    assert set(state) == {"api_url", "folder_id", "file_id", "size", "sha256"}
+    assert state["sha256"] == spec.sha256_file(bundle)
+    assert state["file_id"] == uploaded_file(fake)[1]["_id"]
+    code, out, err = run_upload(fake, bundle, capsys)
+    assert code == 0, err
+    assert "already uploaded" in err
+    assert sum(1 for m, r, _ in fake.requests if (m, r) == ("POST", "file")) == 1
+    assert json.loads(out)["file_id"] == state["file_id"]
+    assert not state_path.exists()
+
+
+def test_failed_register_keeps_the_state(fake, bundle, capsys):
+    state_path = bundle.with_name(BUNDLE + upload.STATE_SUFFIX)
+    fake.register_status = (403, {"code": "not_an_inference_admin", "message": "no"})
+    assert run_upload(fake, bundle, capsys)[0] == 1
+    assert json.loads(state_path.read_text())["file_id"] == uploaded_file(fake)[1]["_id"]
+    fake.register_status = None
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 0, err
+    assert sum(1 for m, r, _ in fake.requests if (m, r) == ("POST", "file")) == 1
+    assert not state_path.exists()
+
+
+def test_same_size_different_sha256_is_never_registered(fake, tmp_path, capsys):
+    """#449 review blocker: a stale upload of the same name and size must not be released."""
+    first_dir, second_dir = tmp_path / "first", tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    first, second = make_bundle(first_dir), make_bundle(second_dir)
+    assert first.stat().st_size == second.stat().st_size
+    assert spec.sha256_file(first) != spec.sha256_file(second)
+
+    assert run_upload(fake, first, capsys, "--no-register")[0] == 0
+    stale_id = uploaded_file(fake)[1]["_id"]
+    # The second packaging has no state file of its own (its --out was recreated).
+    code, out, err = run_upload(fake, second, capsys)
+    assert code == 2, err
+    assert "cannot prove" in err and "remove it" in err.lower()
+    assert fake.registry == {}
+    assert not any((m, r) == ("POST", "inference/models") for m, r, _ in fake.requests)
+    assert out == ""
+
+    # A state file that names the stale file with another sha256 proves nothing either.
+    second.with_name(BUNDLE + upload.STATE_SUFFIX).write_text(
+        first.with_name(BUNDLE + upload.STATE_SUFFIX).read_text())
+    code, _, err = run_upload(fake, second, capsys)
+    assert code == 2 and "cannot prove" in err
+    assert fake.registry == {}
+
+    # Once the stale item is removed in Girder, the second bundle uploads and registers.
+    del fake.items[fake.files.pop(stale_id)["itemId"]]
+    code, out, err = run_upload(fake, second, capsys)
+    assert code == 0, err
+    assert json.loads(out)["sha256"] == spec.sha256_file(second)
+    assert fake.registry[(NAME, VERSION)]["sha256"] == spec.sha256_file(second)
 
 
 def test_409_without_existing_looks_the_release_up(fake, bundle, capsys):
@@ -544,10 +620,18 @@ def test_other_items_in_private_are_left_alone(fake, bundle, capsys):
     assert len(fake.files) == 2
 
 
+def test_same_name_same_size_without_state_refused(fake, bundle, capsys):
+    fake.put_item(fake.private_id, BUNDLE, b"x" * bundle.stat().st_size)
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 2 and "cannot prove" in err
+    assert fake.registry == {}
+    assert not any(r == "file" for _, r, _ in fake.requests)
+
+
 def test_same_name_different_size_refused(fake, bundle, capsys):
     fake.put_item(fake.private_id, BUNDLE, b"an older, different zip")
     code, _, err = run_upload(fake, bundle, capsys)
-    assert code == 2 and "remove it" in err
+    assert code == 2 and "remove it" in err.lower()
     assert not any(r == "file" for _, r, _ in fake.requests)
 
 
@@ -583,3 +667,23 @@ def test_no_register_prints_file(fake, bundle, capsys):
     assert code == 0, err
     assert fake.registry == {}
     assert json.loads(out)["file_id"] == uploaded_file(fake)[1]["_id"]
+
+
+def test_register_reads_450s_girder_error_body(fake, bundle, capsys):
+    fake.register_status = (400, {"message": "bundle refused", "type": "rest", "extra": {
+        "protocol": "inference", "protocolVersion": 1, "code": "invalid_bundle",
+        "message": "bundle refused", "detail": {"errors": ["first problem", "second"]}}})
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 1
+    assert "invalid_bundle" in err and "first problem" in err and "second" in err
+
+
+def test_409_in_450s_shape_with_same_sha_counts_as_registered(fake, bundle, capsys):
+    sha = spec.sha256_file(bundle)
+    existing = {"name": NAME, "version": VERSION, "sha256": sha, "file_id": "y"}
+    fake.register_status = (409, {"message": "already registered", "type": "rest", "extra": {
+        "code": "duplicate_release", "message": "already registered",
+        "detail": {"existing": existing}}})
+    code, out, err = run_upload(fake, bundle, capsys)
+    assert code == 0, err
+    assert "already registered" in err and json.loads(out)["sha256"] == sha

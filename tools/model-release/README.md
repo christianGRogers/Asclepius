@@ -40,7 +40,7 @@ It reads `nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/`. It ref
 - `plans.json`, `dataset.json` or `dataset_fingerprint.json`;
 - any `fold_N/checkpoint_final.pth` listed in `folds`.
 
-Next it checks the **training ledger** (below), then writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
+Next it checks the **training ledger** (below). Then every `fold_N/checkpoint_final.pth` goes through the shared **pickle scan**, `inference_bundle.scan_checkpoint` from #450 (D66 decision 2 on #444). A `.pth` is a pickle, and the scan refuses any global reference outside an allowlist without loading anything. While that scan is not in the checkout, `package` refuses: nothing is packaged unscanned. Then it writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
 
 The bundle (the #444 contract):
 
@@ -51,7 +51,11 @@ nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/
     plans.json  dataset.json  dataset_fingerprint.json  fold_N/checkpoint_final.pth
 ```
 
-It holds no code: a path that looks executable (`.py`, `.so`, `.pkl`, ...) fails the schema.
+It holds no code: a path that looks executable (`.py`, `.so`, `.pkl`, ...) fails the schema. `files` must be exactly the set above, the same set the shared `inference_bundle` requires, and no path may hold `:` (D66 decisions 1 and 3).
+
+Beside the bundle, `--out` gets `<name>-<version>.zip.sha256`, `<name>-<version>.model.json` (a copy of the manifest, named per model so two models can share one `--out`) and `<name>-<version>.package.json`.
+
+If origin can't be reached to look for an existing tag, `package` logs "unable to check origin" and checks the local tags only. janus still refuses a duplicate release.
 
 ### The release guard (`src/modelrelease/guard.py`)
 
@@ -66,7 +70,7 @@ It refuses:
 - PLOS-Peng2016 and the annotator benchmark;
 - any name that maps to no case.
 
-It doesn't refuse the ImageCAS-X val 80 or the open test cases. A missing or empty ledger is a refusal, and every refusal names the case and the reason. The pins it checked go into `<name>-<version>.package.json`. Open questions are on #447: JA6 and Janus 0, and the full quality-0 list.
+It doesn't refuse the ImageCAS-X val 80 or the open test cases. **The ledger must be this model's:** it must sit in a folder named `[model] dataset`, and it must name exactly `numTraining` cases (from the trainer folder's `dataset.json`). So a pass on some other model's ledger can't let a sealed case through. A missing or empty ledger is a refusal, and every refusal names the case and the reason. The pins it checked go into `<name>-<version>.package.json`. Open questions are on #447: JA6 and Janus 0, and the full quality-0 list.
 
 ### On Trillium, through `trillium-run`
 
@@ -98,6 +102,8 @@ tools/model-release/model-release upload $SCRATCH/model-release/janus0-0.1.0.zip
 
 **Resumable.** The upload id is kept in `<bundle>.upload.json` beside the bundle; it holds no key. Run the same command again after a dropped connection and it continues from Girder's offset. A multi-GB bundle at 768 KiB is a few thousand chunks.
 
+**Only a proven file is reused.** Once the last chunk is in, `<bundle>.upload.json` holds the finished `file_id` next to the bundle's sha256. It is removed only after registering succeeds, so `--no-register` or a failed register can be followed by the same command. A file already in the upload folder is reused only when that state file names it with this sha256. Any other item with the bundle's name is refused ("remove it in Girder first"), even one of the same size: two packagings of one version differ only in `released_at`, so their sizes match, and a registration is permanent.
+
 **Girder's chunk minimum.** If janus still has Girder's default `core.upload_minimum_chunk_size` of 5 MiB, every chunk is refused. The tool then says so and stops. The fix is the lead's one-time `deploy/segqueue14-deploy.sh upload-chunks --apply` (`server/girder_segqueue14/DEPLOY.md`).
 
 **Re-running after a timeout** is safe:
@@ -106,7 +112,7 @@ tools/model-release/model-release upload $SCRATCH/model-release/janus0-0.1.0.zip
 
 A release is never edited or deleted.
 
-**Where to upload from.** Try Trillium first. If a login node can't reach `https://janus.bradensbay.com` (outbound HTTPS from login nodes is the cluster's policy, not ours), copy the bundle, its `.sha256` and `model.json` to the lead's computer and upload from there. On the lead's computer, check `sha256sum -c <bundle>.sha256` first.
+**Where to upload from.** Try Trillium first. If a login node can't reach `https://janus.bradensbay.com` (outbound HTTPS from login nodes is the cluster's policy, not ours), copy the bundle, its `.sha256` and `<name>-<version>.model.json` to the lead's computer and upload from there. On the lead's computer, check `sha256sum -c <bundle>.sha256` first.
 
 ## `tag` and the *Model release* workflow
 

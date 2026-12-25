@@ -86,6 +86,7 @@ def log_lines(env):
     ["squeue"], ["sacct"], ["sacct", "--since", "2026-12-01"], ["sacct", "--job", "12345"],
     ["janus1l", "status"], ["janus1l", "train", "a1"], ["janus1l", "prepare"],
     ["janus1f", "prep"], ["janus1f", "train", "a2"], ["janus1f", "predict", "a1"],
+    ["janus1f", "layout"],
     ["log", "j1l/janus1l-train-1234.out"], ["result", "j1l/rule_t.sha256"], ["git-pull"],
 ])
 def test_allowed(env, argv):
@@ -98,7 +99,8 @@ def test_allowed(env, argv):
     ["sacct", "--since", "2026-13-40"], ["sacct", "--job", "1;id"], ["sacct", "--job"],
     ["sacct", "-o", "ALL"], ["janus1l"], ["janus1l", "train"], ["janus1l", "train", "a3"],
     ["janus1l", "status", "&&", "id"], ["janus1l", "check|tee"], ["janus1f", "predict"],
-    ["janus1f", "prepare"], ["janus1l", "prep"], ["git-pull", "origin", "main"],
+    ["janus1f", "prepare"], ["janus1l", "prep"],
+    ["janus1l", "layout"], ["janus1f", "layout", "x"], ["git-pull", "origin", "main"],
     ["log", "../etc/passwd"], ["log", "j1l/../../x"], ["log", "j1l/.."], ["log", "/etc/passwd"],
     ["log", "j1l/a/b"], ["log", "j1l/*.out"], ["log", "other/x.out"], ["log", "j1l/x>y"],
     ["result", "j1l/select.json"], ["result", "/etc/passwd"], ["result", "j1l/check.txt", "x"],
@@ -924,3 +926,10 @@ def test_bash_shims_pass_the_wsl_distribution(wsl, which):
     calls = [json.loads(x)["argv"][:4] for x in wsl["wsl_log"].read_text().splitlines()]
     assert calls == [["-d", "Ubuntu-24.04", "-e", which], ["-d", "Ubuntu", "-e", which]]
     assert not list(wsl["work"].iterdir())
+
+
+def test_janus1f_layout_runs_in_the_foreground_with_the_config_env(env):
+    remote = tr.build(["janus1f", "layout"], env["conf"])
+    assert remote.endswith("./janus1f layout") and "setsid" not in remote
+    assert "J1F_RUN" not in remote
+    assert "J1F_CLUSTER=trillium" in remote

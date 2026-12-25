@@ -23,6 +23,7 @@ from janus1f import (  # noqa: E402
     collect,
     dataset,
     decode,
+    layout,
     ledger,
     pins,
     predict_inputs,
@@ -570,7 +571,7 @@ TRI = dict(J1F_CLUSTER="trillium", J1F_FIR_LOOKS="0", JANUS0_COMPILE="f")
 
 
 def test_every_mode_refuses_an_unset_or_unknown_cluster(tmp_path):
-    for mode in ("check", "prep", "status", "train", "predict", "identity", "collect"):
+    for mode in ("layout", "check", "prep", "status", "train", "predict", "identity", "collect"):
         r = _run(tmp_path, mode, JANUS0_COMPILE="f", J1F_CLUSTER="")
         assert r.returncode != 0 and "J1F_CLUSTER is unset" in r.stderr, mode
     r = _run(tmp_path, "check", JANUS0_COMPILE="f", J1F_CLUSTER="nibi")
@@ -765,3 +766,48 @@ def test_check_recounts_the_converter_line_from_labels_and_refuses_a_difference(
         dataset.converter_counts(str(tmp_path), sp, 1)
     one = dataset._count_one(str(tmp_path / "1.coronary.nii.gz"))
     assert set(one) == set(pins.CONVERTER_LINE)
+
+
+# ------------------------------------------- #303: 1-F's layout.json on Trillium (job 1642720)
+def _cases_720(tmp_path, skip=()):
+    sp = split.load()
+    cases = tmp_path / "asclepius" / "cases"
+    for c in sorted(set(sp["train620"]) | set(sp["locked100"])):
+        (cases / c).mkdir(parents=True)
+        if c not in skip:
+            (cases / c / "ct.nii.gz").write_bytes(b"")
+    return sp, cases
+
+
+def test_trillium_layout_mode_writes_the_720_from_1ls_cases(tmp_path):
+    sp, cases = _cases_720(tmp_path)
+    r = _run(tmp_path, "layout", **TRI)
+    assert r.returncode == 0, r.stdout + r.stderr
+    d = json.loads((tmp_path / "janus1f" / "layout.json").read_text())
+    assert sorted(d["cases"]) == sorted(set(sp["train620"]) | set(sp["locked100"]))
+    assert d["cases_dir"] == str(cases) and not set(d["cases"]) & sp["sealed"]
+    assert "620 of the 620, 100 of the locked 100" in r.stdout
+    assert _run(tmp_path, "layout", **TRI).returncode == 0  # idempotent
+
+
+def test_trillium_layout_mode_refuses_a_missing_ct(tmp_path):
+    _cases_720(tmp_path, skip=set(split.load()["locked100"][:1]))
+    r = _run(tmp_path, "layout", **TRI)
+    assert r.returncode != 0 and "1 of the 720" in r.stderr and "fetch_cases.py" in r.stderr
+    assert not (tmp_path / "janus1f" / "layout.json").exists()
+
+
+def test_check_refuses_a_layout_that_misses_any_of_the_720(tmp_path):
+    sp = split.load()
+    ct = tmp_path / "ct.nii.gz"
+    ct.write_bytes(b"")
+    lay = tmp_path / "layout.json"
+    lay.write_text(json.dumps({"cases": {c: {"ct": str(ct)} for c in sp["train620"]}}))
+    r = _run(tmp_path, "check", **dict(TRI, J1F_LAYOUT=str(lay)))
+    assert r.returncode != 0 and "of the locked 100, 100 not listed" in r.stderr + r.stdout
+    assert not (tmp_path / "janus1f" / ".check_ok").exists()
+
+
+def test_prep_refuses_a_missing_layout(tmp_path):
+    with pytest.raises(layout.LayoutError, match="janus1f layout"):
+        dataset.prep(str(tmp_path), str(tmp_path / "nope.json"), str(tmp_path), str(tmp_path), 1)

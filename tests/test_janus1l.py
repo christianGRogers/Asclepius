@@ -109,7 +109,7 @@ def test_every_mode_writes_the_trillium_gpu_header(tmp_path):
         "prepare": "3:00:00",
         "train_a1_link1": "23:50:00",
         "predict": "6:00:00",
-        "transfer": "2:00:00",
+        "transfer": "5:00:00",
         "collect": "3:00:00",
         "s_train_link3": "23:50:00",
     }
@@ -493,3 +493,139 @@ def test_write_raw_names_the_directory_the_count_and_janus1l_icx(tmp_path):
     msg = str(e.value)
     assert f"0 of the 720 have no CT in {cdir}" in msg
     assert f"20 have no ImageCAS-X label in {icx}" in msg and "JANUS1L_ICX" in msg
+
+
+# ------------------------------------------- #302: transfer resumes after a timeout
+_STUB_TE = r'''
+import json, os, sys
+a = sys.argv[1:]
+out, ts = a[a.index("--out") + 1], []
+for x in a[a.index("--t") + 1:]:
+    if x.startswith("--"):
+        break
+    ts.append(float(x))
+ids = json.load(open(os.environ["D60"]))["drift60"]
+for t in ts:
+    os.makedirs(os.path.join(out, "t%.3f" % t), exist_ok=True)
+    for c in ids:
+        open(os.path.join(out, "t%.3f" % t, c + ".nii.gz"), "w").close()
+json.dump([{"case": c} for c in ids], open(os.path.join(out, "voxels.json"), "w"))
+open(os.environ["CALLS"], "a").write("TE " + out + "\n")
+'''
+_STUB_RT = r'''
+import hashlib, json, os, sys
+a = sys.argv[1:]
+cand, out, sel = (a[a.index(k) + 1] for k in ("--cand", "--out", "--select"))
+grid = []
+for x in a[a.index("--grid") + 1:]:
+    if x.startswith("--"):
+        break
+    grid.append(round(float(x), 3))
+open(os.environ["CALLS"], "a").write("RT " + cand + "\n")
+if os.environ.get("FAIL_ON") and os.environ["FAIL_ON"] in cand:
+    sys.exit("killed (TIMEOUT)")
+s = json.dumps({"grid": grid, "n_cases": 60, "t_C": 0.35, "cand": cand,
+                "select_sha256": hashlib.sha256(open(sel, "rb").read()).hexdigest()}, indent=1)
+open(out, "w").write(s)
+print("sha256", hashlib.sha256(s.encode()).hexdigest())
+'''
+
+
+def _transfer_env(tmp_path):
+    import hashlib
+
+    repo, w, w0 = tmp_path / "repo", tmp_path / "j1l", tmp_path / "j1l_job0"
+    for d in ("experiments/Crucible/j1l_r1", "experiments/Delta/j1l_r2"):
+        (repo / d).mkdir(parents=True)
+    (repo / "experiments/Crucible/j1l_r1/threshold_export.py").write_text(_STUB_TE)
+    (repo / "experiments/Delta/j1l_r2/rule_t.py").write_text(_STUB_RT)
+    w0.mkdir()
+    (w0 / "select.json").write_text(json.dumps({"chosen_t": "0.35"}))
+    for m in ("E", "f0", "f1", "j0"):
+        (w / "p" / m / "d60").mkdir(parents=True)
+        (w / "p" / m / "d60" / "x.npz").write_bytes(b"")
+    (w / ".predict_done").write_text("")
+    sel = hashlib.sha256((w0 / "select.json").read_bytes()).hexdigest()
+    body = jobs.transfer(_ctx(tmp_path))
+    body = body[body.index("# ---- transfer"):]
+    pre = f'set -euo pipefail\nR="{repo}"; W="{w}"; W0="{w0}"; SEL={sel}\n'
+    (tmp_path / "t.sh").write_text(pre + body)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "python").symlink_to(sys.executable)
+    env = dict(
+        os.environ,
+        PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        PYTHONPATH=os.pathsep.join([str(HERE / "lib"), str(ROOT / "trillium" / "janus1f" / "lib")]),
+        D60=config.D60_PATH,
+        CALLS=str(tmp_path / "calls.txt"),
+    )
+    return w, env
+
+
+def _calls(tmp_path):
+    f = tmp_path / "calls.txt"
+    out = f.read_text().splitlines() if f.exists() else []
+    f.write_text("")
+    return [line.replace(str(tmp_path), "") for line in out]
+
+
+def test_transfer_resumes_after_a_timeout_in_the_reports(tmp_path):
+    w, env = _transfer_env(tmp_path)
+    r = subprocess.run(["bash", str(tmp_path / "t.sh")], env=dict(env, FAIL_ON="/thr/f1/"),
+                       capture_output=True, text=True)
+    assert r.returncode != 0, r.stdout + r.stderr
+    first = _calls(tmp_path)
+    assert first == [
+        "TE /j1l/thr/E/d60", "TE /j1l/thr/f0/d60", "TE /j1l/thr/f1/d60", "TE /j1l/thr/j0/d60",
+        "RT /j1l/thr/E/d60", "RT /j1l/thr/f0/d60", "RT /j1l/thr/f1/d60",
+    ]
+    sha = (w / "rule_t.sha256").read_text()  # written before the reports
+    assert not (w / ".transfer_done").exists()
+    r = subprocess.run(["bash", str(tmp_path / "t.sh")], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _calls(tmp_path) == ["RT /j1l/thr/f1/d60"]  # only the unfinished report
+    assert (w / "rule_t.sha256").read_text() == sha and (w / ".transfer_done").exists()
+    assert not list((w / "p").rglob("*.npz"))
+    assert r.stdout.count("SKIP") == 4 + 2
+
+
+def test_transfer_recomputes_a_rule_t_json_without_its_marker(tmp_path):
+    w, env = _transfer_env(tmp_path)
+    assert subprocess.run(["bash", str(tmp_path / "t.sh")], env=env).returncode == 0
+    _calls(tmp_path)
+    sha = (w / "rule_t.sha256").read_text()
+    (w / "rule_t.json.done").unlink()  # as jobs 1634897 and 1642012 left it
+    (w / ".transfer_done").unlink()
+    assert subprocess.run(["bash", str(tmp_path / "t.sh")], env=env).returncode == 0
+    assert _calls(tmp_path) == ["RT /j1l/thr/E/d60"]
+    assert (w / "rule_t.sha256").read_text() == sha  # deterministic: the same bytes
+
+
+def test_resume_refuses_partial_exports_and_changed_rule_t(tmp_path):
+    from janus1l import resume
+
+    ids = resume.d60_ids()
+    d = tmp_path / "thr"
+    assert not resume.exported(str(d), ["0.5"])[0]
+    (d / "t0.500").mkdir(parents=True)
+    for c in ids:
+        (d / "t0.500" / (c + ".nii.gz")).write_bytes(b"")
+    (d / "voxels.json").write_text(json.dumps([{"case": c} for c in ids[:59]]))
+    assert not resume.exported(str(d), ["0.5"])[0]  # a case short
+    (d / "voxels.json").write_text(json.dumps([{"case": c} for c in ids]))
+    assert resume.exported(str(d), ["0.5"])[0]
+    assert not resume.exported(str(d), ["0.5", "0.475"])[0]  # a threshold folder missing
+    (d / "voxels.json").write_text('[{"case": ')  # cut off
+    assert not resume.exported(str(d), ["0.5"])[0]
+
+    out = tmp_path / "rule_t.json"
+    out.write_text(json.dumps({"grid": [0.5], "n_cases": 60, "select_sha256": "s", "t_C": 0.5}))
+    assert not resume.rule_t_done(str(out), "E", "s", ["0.5"])[0]  # no marker
+    resume.mark(str(out), "E", "s", ["0.5"])
+    assert resume.rule_t_done(str(out), "E", "s", ["0.5"])[0]
+    assert not resume.rule_t_done(str(out), "f0", "s", ["0.5"])[0]  # another candidate
+    assert not resume.rule_t_done(str(out), "E", "t", ["0.5"])[0]  # another select.json
+    assert not resume.rule_t_done(str(out), "E", "s", ["0.5", "0.475"])[0]  # another grid
+    out.write_text(out.read_text() + " ")
+    assert not resume.rule_t_done(str(out), "E", "s", ["0.5"])[0]  # the file changed

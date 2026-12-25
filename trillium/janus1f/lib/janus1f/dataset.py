@@ -28,7 +28,7 @@ import time
 
 import numpy as np
 
-from . import pins, plans as plans_check, ppinputs, split
+from . import layout as layout_mod, pins, plans as plans_check, ppinputs, split
 
 DS_ID, DS = 719, 'Dataset719_J1F'
 SRC_ID, SRC = 715, 'Dataset715_ICX4'
@@ -41,7 +41,7 @@ OWN = '.janus1f_dataset'
 FETCH_STEPS = ('the CT or label set is incomplete. Fetch with icx4\'s idempotent steps, then re-run prep:\n'
                '  python3 $SCRATCH/asclepius/repo/trillium/fetch_cases.py $SCRATCH/asclepius/cases   # CTs\n'
                '  python3 $SCRATCH/asclepius/repo/trillium/icx4/lib/fetch_icx.py $SCRATCH/icx4/icx  # labels\n'
-               '  python3 $SCRATCH/asclepius/repo/trillium/icx4/lib/layout.py <cases> $SCRATCH/icx4/layout.json')
+               '  janus1f layout          # Trillium: 1-F\'s layout.json of the 720 (trillium-run janus1f layout)')
 
 
 class PrepError(RuntimeError):
@@ -298,6 +298,7 @@ def prep(work, layout_json, icx_dir, j0_model_dir, n_proc):
     sp = split.load()
     refuse_used_id(work)
     p = paths(work)
+    layout_mod.check(layout_json, sp)      # #303: a CT for each of the 620 and the locked 100, before anything is written
     layout = pins.load_json(layout_json)
     census = os.path.join(work, 'prep_census.json')
     if not os.path.exists(os.path.join(work, '.labels_done')):
@@ -348,5 +349,5 @@ def main(argv):
 if __name__ == '__main__':
     try:
         sys.exit(main(sys.argv[1:]))
-    except (PrepError, ppinputs.InputError, split.SplitError, pins.PinError) as e:
+    except (PrepError, layout_mod.LayoutError, ppinputs.InputError, split.SplitError, pins.PinError) as e:
         sys.exit(f'[janus1f] {e}')

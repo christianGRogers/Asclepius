@@ -113,26 +113,43 @@ fi
 
 
 # ------------------------------------------------------------------------------------------------ transfer
+#: transfer's workers (#302): 20 of the job's 24 cores. Jobs 1634897 and 1642012 ran --np 8 and timed out at 2:00:00
+#: (UserCPU 8.6 h); each case is a separate process in both scripts and Pool.map keeps the order, so the outputs are
+#: the same bytes at any --np. Peak ~3.5 GiB a worker (one D60 case's probabilities, or 15 masks and two EDTs): ~70 GiB.
+TRANSFER_NP = 20
+
+
 def transfer(ctx):
     a1 = bool(ctx.get('A1_ONLY'))
     cands = 'f0' if a1 else 'E f0 f1'
     main = 'f0' if a1 else 'E'
-    reports = '' if a1 else f"""for m in f0 f1; do
-  python "$RT" --grid $G --j0 "$W/thr/j0/d60" --cand "$W/thr/$m/d60" --select "$W0/select.json" --out "$W/rule_t_$m.json" --np 8
+    reports = '' if a1 else """for m in f0 f1; do                                                 # a1's and a2's dr: reports
+  python -m janus1l.resume rule-t "$W/rule_t_$m.json" $m $SEL $G && continue
+  python "$RT" --grid $G --j0 "$W/thr/j0/d60" --cand "$W/thr/$m/d60" --select "$W0/select.json" --out "$W/rule_t_$m.json" --np $NP
+  python -m janus1l.resume mark "$W/rule_t_$m.json" $m $SEL $G
 done
 """
     body = f"""# ---- transfer: Rule T on {main} (0.025 grid, t{{t:.3f}} folders, L-A33); prints rule_t.json's sha256. POST it
+# Resumable (#302): a rerun skips each finished export and each rule_t.py run its marker records (janus1l.resume).
 [ -f "$W/.predict_done" ] || {{ echo "[janus1l] REFUSE: predict has not finished"; exit 2; }}
 echo "$SEL  $W0/select.json" | sha256sum -c || exit 1
 TE="$R/experiments/Crucible/j1l_r1/threshold_export.py"; RT="$R/experiments/Delta/j1l_r2/rule_t.py"
 G="{GRID_S}"
+NP={TRANSFER_NP}; export OMP_NUM_THREADS=1
 T=$(python -c "import json; print('%.2f' % float(json.load(open('$W0/select.json'))['chosen_t']))")   # L-A35 #1
 [ "$T" = "{config.TSTAR:.2f}" ] || {{ echo "[janus1l] REFUSE: t* is $T, not {config.TSTAR:.2f}"; exit 2; }}
-for m in {cands}; do python "$TE" --probs "$W/p/$m/d60" --out "$W/thr/$m/d60" --t $G --name-digits 3 --np 8; done
-python "$TE" --probs "$W/p/j0/d60" --out "$W/thr/j0/d60" --t $T --name-digits 3 --np 8
-python "$RT" --grid $G --j0 "$W/thr/j0/d60" --cand "$W/thr/{main}/d60" --select "$W0/select.json" --out "$W/rule_t.json" --np 8
-{reports}sha256sum "$W/rule_t.json" | tee "$W/rule_t.sha256"      # POST with rule_t.json
-for m in {cands} j0; do                                            # L-A35 #9: the D60 .npz go once exported
+for m in {cands}; do
+  python -m janus1l.resume exported "$W/thr/$m/d60" $G && continue
+  python "$TE" --probs "$W/p/$m/d60" --out "$W/thr/$m/d60" --t $G --name-digits 3 --np $NP
+done
+python -m janus1l.resume exported "$W/thr/j0/d60" $T || \
+  python "$TE" --probs "$W/p/j0/d60" --out "$W/thr/j0/d60" --t $T --name-digits 3 --np $NP
+if ! python -m janus1l.resume rule-t "$W/rule_t.json" {main} $SEL $G; then
+  python "$RT" --grid $G --j0 "$W/thr/j0/d60" --cand "$W/thr/{main}/d60" --select "$W0/select.json" --out "$W/rule_t.json" --np $NP
+  python -m janus1l.resume mark "$W/rule_t.json" {main} $SEL $G
+fi
+sha256sum "$W/rule_t.json" | tee "$W/rule_t.sha256"      # POST with rule_t.json (written before the reports)
+{reports}for m in {cands} j0; do                                            # L-A35 #9: the D60 .npz go once exported
   [ -f "$W/thr/$m/d60/voxels.json" ] && rm -f "$W/p/$m/d60/"*.npz
 done
 touch "$W/.transfer_done"

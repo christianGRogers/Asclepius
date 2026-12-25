@@ -230,12 +230,15 @@ jobs:
           python - <<'PY'
           import importlib, pathlib, sys
 
-          modules = sorted(p.stem for p in pathlib.Path("segqueue").glob("*.py")
-                           if p.stem != "__init__")
           print("Python", sys.version.split()[0])
-          for name in ["segqueue"] + [f"segqueue.{m}" for m in modules]:
-              importlib.import_module(name)
-              print("  ok", name)
+          # inference_bundle: the D66 model bundle check, which the Inference Engine
+          # Slicer module imports too (#445).
+          for package in ("segqueue", "inference_bundle"):
+              modules = sorted(p.stem for p in pathlib.Path(package).glob("*.py")
+                               if p.stem != "__init__")
+              for name in [package] + [f"{package}.{m}" for m in modules]:
+                  importlib.import_module(name)
+                  print("  ok", name)
           PY
 
   # --------------------------------------------------------------------------
@@ -301,6 +304,9 @@ jobs:
           # and SegQueue14's routes accept it (D62, #429).
           # test_segqueue_server14_activity.py: annotator sessions, active time, cases opened
           # and drafts, and the reviewer-only activity routes (D63, #434).
+          # test_segqueue_server_inference.py: the Inference Engine plugin (D66, #445): access,
+          # registering a fake bundle, tampered and duplicate bundles refused, downloads
+          # logged, deprecation.
           pytest -q -rs tests/test_segqueue_server.py tests/test_d36_consolidate.py \
             tests/test_segqueue_server_janusm.py tests/test_janusm_reads.py \
             tests/test_segqueue_server14.py tests/test_segqueue_server14_benchmark.py \
@@ -309,7 +315,7 @@ jobs:
             tests/test_segqueue_server14_recall.py tests/test_segqueue_server14_branding.py \
             tests/test_segqueue_server14_defect.py tests/test_segqueue_server14_notes.py \
             tests/test_segqueue_server14_upload_chunks.py tests/test_segqueue_server14_apikey.py \
-            tests/test_segqueue_server14_activity.py \
+            tests/test_segqueue_server14_activity.py tests/test_segqueue_server_inference.py \
             -k "not test_janusm_reads or r4s17 or r5s or ps3s11" --junitxml=junit.xml \
             2>&1 | tee server-tests.log
       - name: Fail if these skipped

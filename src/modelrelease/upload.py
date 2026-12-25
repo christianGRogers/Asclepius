@@ -101,6 +101,14 @@ def _refuse(message: str) -> UploadError:
     return UploadError(message, EXIT_REFUSED)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow no redirect. urllib would copy the Girder-Token header to wherever a 3xx points,
+    another host or plain http included; Girder's API never redirects, so a 3xx is an error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 # ------------------------------------------------------------------------ the bundle
 
 
@@ -243,7 +251,9 @@ class Girder:
         self._token: Optional[str] = None
         self.timeout = timeout
         host = urllib.parse.urlsplit(api_url).hostname
-        handlers = [urllib.request.ProxyHandler({})] if host in LOOPBACK_HOSTS else []
+        handlers: List[urllib.request.BaseHandler] = [NoRedirect()]
+        if host in LOOPBACK_HOSTS:
+            handlers.append(urllib.request.ProxyHandler({}))
         self._opener = urllib.request.build_opener(*handlers)
 
     def _scrub(self, text: str) -> str:

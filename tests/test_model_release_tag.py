@@ -298,3 +298,33 @@ def test_no_dashes_in_the_new_files():
     for p in (ROOT / "src/modelrelease/tag.py", WORKFLOW, Path(__file__)):
         text = p.read_text(encoding="utf-8")
         assert "\u2014" not in text and "\u2013" not in text, p
+
+
+def test_fetch_records_refuses_plain_http():
+    with pytest.raises(tag.TagError, match="not https"):
+        tag.fetch_records("http://janus.example.invalid/api/v1", "SECRETKEY")
+
+
+class _Redirecting(_Janus):
+    def do_GET(self):
+        self.seen.append(("GET", self.path, self.headers.get("Girder-Token")))
+        if self.path == "/api/v1/inference/models":
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._send(200, [record()])
+
+
+def test_fetch_records_follows_no_redirect():
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Redirecting)
+    _Janus.seen = []
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(tag.TagError, match="HTTP 302"):
+            tag.fetch_records(f"http://127.0.0.1:{srv.server_address[1]}/api/v1", "SECRETKEY")
+    finally:
+        srv.shutdown()
+    # The token never went to the redirect's target.
+    assert [s[1] for s in _Janus.seen] == ["/api/v1/api_key/token", "/api/v1/inference/models"]

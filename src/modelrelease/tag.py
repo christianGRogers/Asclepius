@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
 from . import spec
+from .upload import NoRedirect, UploadError, check_api_url
 
 #: What janus adds to a manifest in its ``inference/models`` record. None of it is in model.json.
 RECORD_KEYS = ("status", "size_bytes", "sha256", "file_id", "registered_at", "notes")
@@ -37,6 +38,8 @@ DEFAULT_API = "https://janus.bradensbay.com/api/v1"
 KEY_ENV = "MODEL_RELEASE_GIRDER_KEY"
 API_ENV = "MODEL_RELEASE_GIRDER_API"
 NOTES_NAME = "release-notes.md"
+#: No redirect is followed: urllib would carry the Girder-Token header along to its target.
+_OPENER = urllib.request.build_opener(NoRedirect())
 # The project writes no em or en dash; a description from janus that has one is written with '-'.
 _DASHES = {0x2014: "-", 0x2013: "-"}
 
@@ -111,7 +114,7 @@ def find_registered(records: Sequence[Any], name: str, version: str,
 
 def _json(req: urllib.request.Request, what: str, timeout: float = 60) -> Any:
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
@@ -136,7 +139,10 @@ def _json(req: urllib.request.Request, what: str, timeout: float = 60) -> Any:
 def fetch_records(api_url: str, api_key: str) -> List[Dict[str, Any]]:
     """``GET inference/models`` as the key's user. The key goes in a POST body, never printed."""
     _need(bool(api_key), "no API key")
-    api = api_url.rstrip("/")
+    try:  # https only (http to localhost for tests): the key must not travel in clear
+        api = check_api_url(api_url)
+    except UploadError as e:
+        raise TagError(str(e)) from None
     body = urllib.parse.urlencode({"key": api_key}).encode("ascii")
     req = urllib.request.Request(f"{api}/api_key/token", data=body, method="POST",
                                  headers={"Accept": "application/json"})

@@ -348,8 +348,12 @@ class ModelCache:
             raise CacheError("The downloaded bundle is {} bytes, not the {} the server "
                              "listed. It was deleted; try again.".format(
                                  os.path.getsize(zipPath), entry.size_bytes))
+        if entry is not None and not entry.sha256:
+            # Without the server's sha256 the only hashes left are the bundle's own.
+            raise CacheError("The server did not list a checksum for {}, so it cannot be "
+                             "checked and was not installed.".format(entry.key))
         zipSha = sha256File(zipPath, cancelled)
-        if entry is not None and entry.sha256 and zipSha != entry.sha256:
+        if entry is not None and zipSha != entry.sha256:
             raise CacheError("The downloaded bundle does not match its checksum. It was "
                              "deleted; try again.")
         try:

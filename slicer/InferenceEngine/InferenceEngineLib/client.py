@@ -251,7 +251,9 @@ class InferenceClient:
         return self.user
 
     def _tokenFromApiKey(self, key: str) -> None:
-        data = self._json("POST", API_KEY_TOKEN_PATH, params={"key": key})
+        # In the form body, never the URL: a query string lands in the server's access
+        # log, and in the text of a requests connection error shown to the user.
+        data = self._json("POST", API_KEY_TOKEN_PATH, data={"key": key})
         try:
             self.token = data["authToken"]["token"]
         except (KeyError, TypeError) as exc:

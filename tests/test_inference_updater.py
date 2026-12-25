@@ -27,7 +27,7 @@ PREFIX = "InferenceEngine/lib/Slicer-5.8/qt-scripted-modules/"
 def _asset(name, url=True, size=None):
     asset = {"name": name}
     if url:
-        asset["browser_download_url"] = "https://example.invalid/" + name
+        asset["browser_download_url"] = updater.DOWNLOAD_URL_PREFIX + "inference-v0/" + name
     if size is not None:
         asset["size"] = size
     return asset
@@ -364,3 +364,13 @@ def test_updater_imports_without_requests_until_it_needs_it():
                          env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "inference-v"
+
+
+def test_download_refuses_a_url_outside_this_repositorys_releases(tmp_path):
+    for url in ("https://github.com/someone/else/releases/download/x/x.zip",
+                "https://example.invalid/x.zip",
+                "http://github.com/christianGRogers/Asclepius/releases/download/x/x.zip"):
+        asset = {"name": "x.zip", "browser_download_url": url}
+        with pytest.raises(updater.UpdateError, match="not one of this project"):
+            updater.downloadAsset(asset, str(tmp_path / "u.zip"), session=_Session(200))
+        assert not (tmp_path / "u.zip.part").exists()

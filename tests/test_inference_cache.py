@@ -279,3 +279,13 @@ def test_the_fake_bundle_hashes_are_right(tmp_path):
     assert all(isinstance(c, list) and all(isinstance(v, int) for v in c)
                for c in bundle.manifest["colors"].values())
     assert bundle.manifest["folds"] == [0]
+
+
+def test_a_zip_the_server_lists_no_sha256_for_is_refused(server, client, tmp_path):
+    bundle = server.addModel(buildModelBundle(str(tmp_path / "b")))
+    row = bundle.listEntry()
+    row["sha256"] = ""
+    cache = ModelCache(str(tmp_path / "cache"))
+    with pytest.raises(CacheError, match="did not list a checksum"):
+        cache.ensure(client, mf.parseListEntry(row))
+    assert not cache.isReady("tinymodel", "1.0.0")

@@ -35,6 +35,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 #: Where releases are published. Read-only, unauthenticated, public.
 GITHUB_REPO = "christianGRogers/Asclepius"
 RELEASES_URL = "https://api.github.com/repos/{}/releases".format(GITHUB_REPO)
+#: Every archive the updater downloads starts with this: this repository's releases.
+DOWNLOAD_URL_PREFIX = "https://github.com/{}/releases/download/".format(GITHUB_REPO)
 
 #: The extension (archive, top directory, descriptor) and the module file inside it.
 EXTENSION_NAME = "InferenceEngine"
@@ -230,6 +232,9 @@ def downloadAsset(asset: Dict[str, Any], destPath: str, session: Any = None,
     url = asset.get("browser_download_url")
     if not url:
         raise UpdateError("That release has no downloadable archive attached.")
+    if not str(url).startswith(DOWNLOAD_URL_PREFIX):
+        raise UpdateError("The update is not one of this project's GitHub releases, so it "
+                          "was not downloaded.")
 
     declared = int(asset.get("size") or 0)
     if declared and declared > MAX_ARCHIVE_BYTES:

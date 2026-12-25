@@ -246,10 +246,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.state.requests.append({"method": self.command, "path": path,
                                         "headers": dict(self.headers.items())})
 
-    def _drainBody(self) -> None:
+    def _drainBody(self) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(length)
+        return self.rfile.read(length) if length else b""
 
     # ------------------------------------------------------------ routes
 
@@ -268,9 +267,12 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         path, query = self._route()
         self._record(path)
-        self._drainBody()
+        body = self._drainBody()
         if path == "api_key/token":
-            key = (query.get("key") or [""])[0]
+            if "key" in query:  # Girder would take it, but it must never be in a URL
+                return self._send(400, {"message": "API key in the URL.", "type": "rest"})
+            form = parse_qs(body.decode("utf-8", "replace"))
+            key = (form.get("key") or [""])[0]
             with self.state.lock:
                 doc = self.state.apiKeys.get(key)
             if not doc or not doc["active"]:

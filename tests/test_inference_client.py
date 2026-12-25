@@ -244,10 +244,12 @@ def test_a_non_member_cannot_download(server, tmp_path):
 
 
 def test_the_client_never_sends_a_request_body(server, tmp_path):
-    """The CT never leaves the computer: no upload route, no body but key params."""
+    """The CT never leaves the computer: no upload route, and the only body is the API
+    key's form field (kept out of the URL)."""
     source = (REPO / "slicer" / "InferenceEngine" / "InferenceEngineLib" /
               "client.py").read_text(encoding="utf-8")
-    for word in ("data=", "files=", "json=", "'PUT'", '"PUT"'):
+    assert source.count("data=") == 1 and 'data={"key": key}' in source
+    for word in ("files=", "json=", "'PUT'", '"PUT"'):
         assert word not in source, word
 
 
@@ -314,3 +316,12 @@ def test_an_unreachable_server_keeps_the_saved_login():
 
     assert savedlogin.autoLogin(settings, connect)[0] == savedlogin.AUTO_UNREACHABLE
     assert savedlogin.hasSavedLogin(settings)
+
+
+def test_the_api_key_never_goes_in_a_url(server):
+    client = _client(server)
+    client.login("alice", "alice-pw")
+    key = client.createApiKey("Inference Engine on test")["key"]
+    keyed = _client(server)
+    keyed.loginWithApiKey(key)  # the fake refuses a key in the query string
+    assert all(key not in r["path"] for r in server.requests)

@@ -83,9 +83,11 @@ inside **WSL**, and two small shims let agents call them from Windows.
 | `trillium-run log j1l/<file>` or `log janus1f/<file>` | the last 200 lines of a file in `$SCRATCH/j1l/logs/` or janus1f's `logs/` (under `J1F_WORK` when set, as every `janus1f/...` path here) |
 | `trillium-run result <name>` | one small result file from the list in `RESULTS` (`j1l/rule_t.sha256`, `janus1f/check.txt`, `janus1f/check.exit`, `janus1f/fitcheck-a1.json`, ...) |
 | `trillium-run git-pull` | `git pull --ff-only` of `$SCRATCH/asclepius/repo`, only on `dev`; prints the new HEAD |
+| `trillium-run model-release package <name>` | `python3 tools/model-release/model-release package <name>` in `$SCRATCH/asclepius/repo` (#447), with the config's `[model_release]` env, in the foreground (below) |
 
 **Always refused** (exit 2): anything else; any argument naming a data folder (`icx4`, `janus0`, the sealed lists,
-`labels`, `imagesTr`, `nnUNet_raw`, `nnUNet_preprocessed`, `pred_fir`); `collect`, `s-train`, `s-look`, the 1-F
+`labels`, `imagesTr`, `nnUNet_raw`, `nnUNet_preprocessed`, `pred_fir`), except the model name of
+`model-release package` (below); `model-release upload` and `model-release tag` (the lead's); `collect`, `s-train`, `s-look`, the 1-F
 identity check and every other one-time look (the lead runs those by hand); a log or result that is a symlink,
 or resolves outside its folder. Arguments are never a shell string: no pipes, globs, `;`, `&&` or redirection.
 
@@ -106,6 +108,28 @@ and return at once (exit 0, "check started detached on <node>, pid N"):
 - a second `check` while one runs is refused (exit 2).
 
 Agents poll `check-status` every few minutes and post `check.txt` on the issue once it is `done`, as before.
+
+### `model-release package`
+
+`trillium-run model-release package <name>` packages a trained model as a #444 bundle (#447) on Trillium, where
+the results are: in `$SCRATCH/asclepius/repo` it runs `python3 tools/model-release/model-release package <name>`,
+in the foreground (packaging is a few minutes of hashing, well inside the connection's life).
+
+- `<name>` is a model name (`[a-z][a-z0-9_-]`, at most 64 characters), the stem of `models/<name>.toml`. It is the
+  one argument not checked for data-folder words, because a model may be named like one: `janus0` is the first.
+  `model-release` and `package` themselves are still checked, and nothing else is accepted after the name.
+- The env comes from the config's `[model_release]` table, which accepts only `nnUNet_results`,
+  `nnUNet_preprocessed`, `MODEL_RELEASE_OUT` and `MODEL_RELEASE_PYTHON`. `MODEL_RELEASE_PYTHON`, if set, is the
+  interpreter used instead of `python3` and must be an absolute path:
+
+  ```toml
+  [model_release]
+  nnUNet_results = "/scratch/<user>/janus0/nnunet_results"
+  MODEL_RELEASE_OUT = "/scratch/<user>/model-release"
+  MODEL_RELEASE_PYTHON = "/scratch/<user>/venv/bin/python"
+  ```
+- `model-release upload` and `model-release tag` are **always refused**: a model is released only on the lead's
+  word, and the lead runs those.
 
 ### Exit codes
 

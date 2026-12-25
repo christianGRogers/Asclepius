@@ -1,0 +1,51 @@
+# Janus 0: the first Inference Engine candidate (#447). Writing this file releases nothing:
+# every release is on the lead's word (#444). `model-release package janus0` refuses while
+# `license` is empty, and the license is the lead's call.
+name = "janus0"
+version = "0.1.0"
+title = "Janus 0: coronary arteries by territory"
+description = "Segments the coronary arteries on a CT angiogram into four territories: left main, LAD, LCx and RCA."
+decode = "argmax"
+license = ""
+min_module_version = "0.1.0"
+min_vram_gb = 8
+
+[model]
+# trillium/icx4: Dataset 715, ImageCAS-X labels collapsed to four classes by territory (D25).
+nnunet_version = "2.8.1"
+dataset = "Dataset715_ICX4"
+trainer = "nnUNetTrainerICX4"
+plans = "nnUNetResEncUNetPlans_60G_iso05"
+configuration = "3d_fullres"
+folds = [0]
+checkpoint = "checkpoint_final.pth"
+
+# trillium/icx4/lib/prepare.py LABELS; colours as SegQueue14's
+# (src/segqueue14/labels.py), as integers 0..255 (#445's validator).
+[labels]
+"1" = "LM"
+"2" = "LAD"
+"3" = "LCx"
+"4" = "RCA"
+
+[colors]
+"1" = [242, 64, 51]
+"2" = [51, 179, 77]
+"3" = [64, 115, 230]
+"4" = [242, 191, 38]
+
+[inputs]
+modality = "CT"
+spacing_note = "Coronary CT angiography; resampled to 0.5 mm isotropic internally (nnU-Net plans iso05)."
+
+[ledger]
+# The nnU-Net splits the model trained and validated on: every identifier in it passes the
+# release guard (modelrelease.guard) before anything is packaged. Relative to $nnUNet_preprocessed
+# when not absolute.
+splits = "Dataset715_ICX4/splits_final.json"
+
+[card]
+intended_use = "Research use: labelling assistance for coronary artery territories on CCTA. Not for diagnosis."
+training_data = "ImageCAS-X training cases (Dataset 715), labels collapsed to four territories (D25). No sealed, quality-0 or TotalSegmentator twin case."
+limitations = "Trained on one public dataset; not validated on other scanners or populations."
+evaluation = "See the Janus 0 notes in the project vault."

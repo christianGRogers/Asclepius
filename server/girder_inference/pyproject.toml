@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "girder-inference"
+version = "0.1.0"
+description = "The Inference Engine model registry (D66): the inference-users group, released model bundles and their downloads, as a Girder 5 plugin separate from SegQueue14."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Christian Rogers" }]
+# Like girder-segqueue14, `inference_bundle` is NOT declared: it ships in the repository
+# root's `segtrain` distribution (src/), and `segtrain` on PyPI is an unrelated project.
+# Install the repository root first. See DEPLOY.md.
+dependencies = [
+    "girder>=5,<6",
+]
+
+# Its own plugin name: Girder loads it beside segqueue14, never in place of it.
+[project.entry-points."girder.plugin"]
+inference = "girder_inference:InferencePlugin"
+
+# The package is this directory, mapped onto "." as girder_janusm does, so it is a
+# distribution of its own and server/pyproject.toml (girder-segqueue) never ships it.
+[tool.setuptools]
+package-dir = { "girder_inference" = "." }
+packages = ["girder_inference"]
+
+[tool.setuptools.package-data]
+girder_inference = ["*.md"]

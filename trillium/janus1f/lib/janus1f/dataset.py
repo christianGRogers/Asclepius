@@ -298,10 +298,10 @@ def prep(work, layout_json, icx_dir, j0_model_dir, n_proc):
     sp = split.load()
     refuse_used_id(work)
     p = paths(work)
-    layout_mod.check(layout_json, sp)      # #303: a CT for each of the 620 and the locked 100, before anything is written
-    layout = pins.load_json(layout_json)
     census = os.path.join(work, 'prep_census.json')
     if not os.path.exists(os.path.join(work, '.labels_done')):
+        layout_mod.check(layout_json, sp)  # #303: a CT for each of the 620 and the locked 100, before anything is written
+        layout = pins.load_json(layout_json)
         tot, present = write_labels(work, sp, layout, icx_dir, n_proc)
         check_converter_line(tot)
         with open(os.path.join(p['raw'], 'dataset.json'), 'w') as f:

@@ -17,6 +17,10 @@ Then, as an admin of janus's Girder 5 (an API key from ``--api-key-file`` or
    the finished ``file_id`` with the sha256, and is removed only once registering succeeds.
 3. ``POST inference/models`` registers the file (#444, as server workstream #445 implements it).
 
+Before step 1 it asks ``GET inference/models`` whether ``name@version`` is registered (D68,
+#461). With this bundle's sha256 it prints the record and uploads nothing, so a re-run after a
+success leaves no second copy in Private; with another sha256 it refuses before uploading.
+
 If the shared validator ``inference_bundle`` (#445) is importable, its ``check_bundle`` runs too.
 
 Standard library only, Python 3.9+.
@@ -455,6 +459,18 @@ def _save_state(b: Bundle, api_url: str, folder_id: str, upload_id: Optional[str
     os.replace(tmp, b.state_path)
 
 
+def _leftover_file(b: Bundle) -> Optional[str]:
+    """The finished ``file_id`` an earlier run's state file names for this bundle, if any."""
+    try:
+        state = json.loads(b.state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict) or state.get("sha256") != b.sha256:
+        return None
+    v = state.get("file_id")
+    return v if isinstance(v, str) and v else None
+
+
 def _clear_state(b: Bundle) -> None:
     try:
         b.state_path.unlink()
@@ -566,9 +582,42 @@ def refusal(body: Dict[str, Any]) -> Dict[str, Any]:
             "existing": detail.get("existing") or body.get("existing")}
 
 
-def register(g: Girder, b: Bundle, file_id: str, out=None) -> int:
+def _different_release(b: Bundle, existing: Dict[str, Any]) -> UploadError:
+    return UploadError(f"{b.name} {b.version} is already registered with sha256 "
+                       f"{existing.get('sha256')}, not this bundle's {b.sha256}; a released "
+                       "version never changes, so release a new version")
+
+
+def require_admin(g: Girder) -> None:
+    """Refuse a key that is not a Girder admin's before anything else: the server's register
+    would refuse it (``not_an_inference_admin``), but only after the whole upload, and the
+    registered-release check (open to model users) would otherwise report success for it."""
+    me = g.me()
+    if me.get("admin") is False:
+        raise UploadError(f"not_an_inference_admin: {me.get('login') or 'this account'} is not "
+                          "a Girder admin, and only an admin may register a model; nothing "
+                          "was uploaded. Use a janus admin's API key")
+
+
+def already_registered(g: Girder, b: Bundle, out=None, err=None) -> bool:
+    """D68 part 3 (#461): before any byte is uploaded, ask the server whether ``name@version``
+    is registered. With this sha256, print its record and return True (nothing to upload, so
+    nothing is left in Private); with another, refuse; unregistered, return False."""
+    out, err = out or sys.stdout, err or sys.stderr
+    existing = find_release(g, b.name, b.version)
+    if existing is None:
+        return False
+    if existing.get("sha256") != b.sha256:
+        raise _different_release(b, existing)
+    print(f"model-release upload: {b.name} {b.version} is already registered with this "
+          "sha256; nothing uploaded", file=err)
+    print(json.dumps(existing, indent=2), file=out)
+    return True
+
+
+def register(g: Girder, b: Bundle, file_id: str, out=None, err=None) -> int:
     """``POST inference/models`` (#444/#445). Prints the record; returns an exit code."""
-    out = out or sys.stdout
+    out, err = out or sys.stdout, err or sys.stderr
     body = {"name": b.name, "version": b.version, "file_id": file_id}
     try:
         record = g.json_call("POST", "inference/models", body)
@@ -579,13 +628,10 @@ def register(g: Girder, b: Bundle, file_id: str, out=None) -> int:
             existing = r["existing"] or find_release(g, b.name, b.version) or {}
             if existing.get("sha256") == b.sha256:
                 print(f"model-release upload: {b.name} {b.version} already registered "
-                      "with this sha256", file=sys.stderr)
+                      "with this sha256", file=err)
                 print(json.dumps(existing, indent=2), file=out)
                 return EXIT_OK
-            raise UploadError(f"{b.name} {b.version} is already registered with sha256 "
-                              f"{existing.get('sha256')}, not this bundle's {b.sha256}; a "
-                              "released version never changes, so release a new version"
-                              ) from None
+            raise _different_release(b, existing) from None
         if e.status in (400, 403, 409):
             errors = r["errors"]
             detail = "".join(f"\n  {x}" for x in errors) if isinstance(errors, list) else ""
@@ -609,6 +655,15 @@ def run(bundle_path, api_url: str, key: str, do_register: bool = True,
           file=err)
     g = Girder(api_url, key)
     g.login()
+    require_admin(g)
+    if already_registered(g, b, out, err):
+        leftover = _leftover_file(b)
+        if leftover:
+            print(f"model-release upload: {b.state_path.name} names file {leftover}, from an "
+                  "earlier upload that was not the registered one; delete it in Girder if it "
+                  "is still in your Private folder", file=err)
+        _clear_state(b)
+        return EXIT_OK
     folder_id, file_id = find_folder(g, b, folder_id)
     if file_id:
         print(f"model-release upload: {b.filename} with this sha256 is already uploaded "
@@ -620,7 +675,7 @@ def run(bundle_path, api_url: str, key: str, do_register: bool = True,
         print(json.dumps({"name": b.name, "version": b.version, "file_id": file_id,
                           "size": b.size, "sha256": b.sha256}, indent=2), file=out)
         return EXIT_OK
-    code = register(g, b, file_id, out)
+    code = register(g, b, file_id, out, err)
     if code == EXIT_OK:
         _clear_state(b)
     return code

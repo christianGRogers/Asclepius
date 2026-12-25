@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - Python 3.9/3.10
 # the bundle's exact file set and the path rules (':' included), so release side and server
 # refuse the same bundles.
 from inference_bundle import check_bundle, scan_checkpoint  # noqa: F401 (package scans with it)
+from inference_bundle.labels import label_mismatch  # noqa: F401 (package checks with it)
 from inference_bundle.manifest import decode_param_problems, path_problem, required_files
 
 #: Decoders the Inference Engine module has built in (#446). A name not listed is refused here,

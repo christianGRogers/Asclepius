@@ -222,6 +222,17 @@ def run_gating_and_list(module, fake, tmp):
                 ok = True
             check("a manifest with {} is refused".format(label), ok)
 
+        # Janus 1-L's decoder (D69) compares in float32 under Slicer's numpy, as the export did.
+        import numpy as np
+
+        prob = np.zeros((5, 1, 1, 2), dtype=np.float32)
+        prob[0] = 1 - np.float32(0.35)
+        prob[2, ..., 0] = np.float32(0.35)
+        prob[3, ..., 1] = np.nextafter(np.float32(0.35), np.float32(0))
+        got = decoders.get("fg_threshold").decode(None, prob, {"decode_params": {"t": 0.35}})
+        check("fg_threshold decodes as Janus 1-L's export (float32 compare at t = 0.35)",
+              got.ravel().tolist() == [2, 0], str(got.ravel().tolist()))
+
         # Nothing but small GETs and the API-key routes: no image left the computer.
         sent = [(r["method"], r["path"]) for r in server.requests
                 if r["method"] not in ("GET", "HEAD") and not r["path"].startswith("api_key")]

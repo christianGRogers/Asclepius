@@ -384,3 +384,22 @@ def test_every_python_file_is_python_3_9(path):
             for sub in ast.walk(annotation):
                 assert not (isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr)), (
                     "{}:{} uses X | Y in an annotation".format(path.name, node.lineno))
+
+
+def test_an_old_slicer_is_refused_plainly_and_offered_no_set_up():
+    """D68 (#461): on a Slicer whose Python is older than 3.10 the panel shows
+    ``device.pythonTooOldReason()`` where the device line is, offers no Set up, and Run stays
+    off; the self-test's stub runner is exempt."""
+    reason = _segment("InferenceEngineLogic", "pythonBlockedReason")
+    assert "stubRunnerOn()" in reason and "device.pythonTooOldReason()" in reason
+    update = _segment("InferenceEngineWidget", "_updateDevice")
+    tooOld = update.index("self.logic.pythonBlockedReason()")
+    assert tooOld < update.index("if info is None")
+    assert update.index("self._setupPlans = []", tooOld) < update.index("return", tooOld)
+    assert update.index("self.deviceNote.setText(", tooOld) < update.index("return", tooOld)
+    assert "self.logic.pythonBlockedReason()" in _segment("InferenceEngineWidget",
+                                                         "_updateEnabled")
+    assert "self.logic.pythonBlockedReason()" in _segment("InferenceEngineWidget", "onRun")
+    assert "self.pythonBlockedReason()" in _segment("InferenceEngineLogic", "missingForRun")
+    detect = _segment("InferenceEngineWidget", "_startDeviceDetection")
+    assert detect.index("pythonBlockedReason()") < detect.index("_Job(")

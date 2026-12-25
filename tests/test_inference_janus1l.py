@@ -143,6 +143,18 @@ def test_decode_equals_the_export_at_the_threshold_edge(seed):
     np.testing.assert_array_equal(got, want)
 
 
+def test_the_comparison_is_float32_as_in_the_export():
+    """A voxel whose vessel mass is exactly float32(0.35) (0.34999999...) is vessel: the export
+    compared float32 sums with t in float32 (numpy's scalar rule), not in float64."""
+    prob = np.zeros((5, 1, 1, 2), dtype=np.float32)
+    prob[0] = 1 - np.float32(T_C)
+    prob[2, ..., 0] = np.float32(T_C)
+    prob[3, ..., 1] = np.nextafter(np.float32(T_C), np.float32(0))
+    got = decoders.get("fg_threshold").decode(None, prob, {"decode_params": {"t": T_C}})
+    np.testing.assert_array_equal(got, TE.threshold(prob, T_C))
+    assert got.ravel().tolist() == [2, 0]
+
+
 def test_t_one_half_is_argmax_and_lower_t_only_adds_foreground():
     dec = decoders.get("fg_threshold")
     prob = fold_probabilities(11)

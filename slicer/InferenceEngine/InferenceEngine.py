@@ -340,6 +340,13 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         minVram = getattr(manifest, "min_vram_gb", None) if manifest is not None else None
         return device.chooseDevice(choice or "auto", info, minVram)
 
+    def pythonBlockedReason(self):
+        """Text when this Slicer's Python is too old to run models (D68), else "".
+        The self-test's stub runner needs no nnU-Net, so it is never blocked."""
+        if stubRunnerOn() or device is None:
+            return ""
+        return device.pythonTooOldReason()
+
     def missingForRun(self, manifest):
         """What must be installed before a real run, as plain text, or "". Uses what
         detection found and never starts it (``detectDevice`` can take a minute)."""
@@ -347,6 +354,9 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
             return ""
         if device is None:
             return "Device detection is unavailable."
+        tooOld = self.pythonBlockedReason()
+        if tooOld:
+            return tooOld
         info = self.deviceInfo
         if info is None:
             return "Checking this computer first. Try again in a moment."
@@ -1341,6 +1351,9 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         """Detect PyTorch and the GPU off the UI thread (it starts a Python)."""
         if device is None or self._deviceJob is not None:
             return
+        if self.logic.pythonBlockedReason():
+            self._updateDevice()  # nothing to detect for: this Slicer cannot run models
+            return
         if self.logic.deviceInfo is not None and not refresh:
             self._updateDevice()
             return
@@ -1357,6 +1370,14 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         info = self.logic.deviceInfo
         if device is None:
             self.deviceNote.setText("Device detection did not load: {}".format(_DEVICE_ERROR))
+            return
+        tooOld = self.logic.pythonBlockedReason()
+        if tooOld:
+            # Nothing to set up on this Slicer: say why, and offer no Set up (D68).
+            self._setupPlans = []
+            self.deviceNote.setText("<span style='color:{}'>{}</span>".format(
+                _themeColours()["warn"], _escape(tooOld)))
+            self.deviceNote.setToolTip(info.summary() if info is not None else "")
             return
         if info is None:
             self._setupPlans = []
@@ -1577,7 +1598,8 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         volumeNode = self.volumeSelector.currentNode()
         if entry is None or volumeNode is None or self._busyWithWork():
             return
-        reason = self.logic.usableReason(entry) or self.logic.moduleBlockedReason()
+        reason = (self.logic.usableReason(entry) or self.logic.moduleBlockedReason()
+                  or self.logic.pythonBlockedReason())
         if reason:
             slicer.util.errorDisplay(reason)
             return
@@ -1866,6 +1888,7 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         entry = self._selectedEntry()
         usable = entry is not None and not self.logic.usableReason(entry)
         blocked = bool(self.logic.moduleBlockedReason()) if access else False
+        blocked = blocked or bool(self.logic.pythonBlockedReason())
         self.loginButton.setEnabled(not busy)
         self.workArea.setVisible(access)
         self.modelTable.setEnabled(access and not busy)

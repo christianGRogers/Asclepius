@@ -64,6 +64,8 @@ def make_bundle(dirpath, checkpoint_bytes=600 * 1024, extra=None):
     for p in spec.expected_files(_manifest({})):
         if p.endswith(spec.CHECKPOINT):
             contents[p] = fake_checkpoint(checkpoint_bytes)
+        elif p.endswith("/dataset.json"):
+            contents[p] = json.dumps({"labels": {"background": 0, "aorta": 1}}).encode()
         else:
             contents[p] = ("content of " + p).encode()
     man = spec.validate_manifest(
@@ -104,6 +106,9 @@ class FakeGirder:
         self.chunk_requests = 0
         self.register_status = None  # (status, body) to force
         self.conflict_has_existing = True  # whether a 409 carries ``existing``
+        #: Leave the registry out of the next this-many ``GET inference/models`` (a release
+        #: registered between upload's check and its register, so the 409 path is reached).
+        self.hide_from_list = 0
         #: Where register moves an item (Models/<name>/<version>/ on the real server).
         self.models_folder = self.new_id()
 
@@ -205,6 +210,9 @@ def _handler(fake):
             if route == "file/chunk" and method == "POST":
                 return self._chunk(q, body)
             if route == "inference/models" and method == "GET":
+                if fake.hide_from_list:
+                    fake.hide_from_list -= 1
+                    return self._send(200, [])
                 return self._send(200, list(fake.registry.values()))
             if route == "inference/models" and method == "POST":
                 return self._register(json.loads(body.decode()))
@@ -564,9 +572,73 @@ def test_same_size_different_sha256_is_never_registered(fake, tmp_path, capsys):
     assert fake.registry[(NAME, VERSION)]["sha256"] == spec.sha256_file(second)
 
 
+def _posts(fake, route):
+    return sum(1 for m, r, _ in fake.requests if (m, r) == ("POST", route))
+
+
+def test_rerun_after_success_uploads_nothing_and_leaves_no_copy(fake, bundle, capsys):
+    """D68 part 3 (#461): a re-run of a successful upload asks the server first, sends no
+    byte, registers nothing, and leaves no second copy in the admin's Private folder."""
+    assert run_upload(fake, bundle, capsys)[0] == 0
+    files_before = dict(fake.files)
+    requests_before = len(fake.requests)
+    code, out, err = run_upload(fake, bundle, capsys)
+    assert code == 0, err
+    assert "already registered with this sha256; nothing uploaded" in err
+    assert json.loads(out)["sha256"] == spec.sha256_file(bundle)
+    new = fake.requests[requests_before:]
+    assert ("GET", "inference/models", {}) in new
+    assert new == [("POST", "api_key/token", {}), ("GET", "inference/models", {})], new
+    assert fake.files == files_before
+    assert not any(it["folderId"] == fake.private_id for it in fake.items.values())
+    assert not bundle.with_name(BUNDLE + upload.STATE_SUFFIX).exists()
+
+
+def test_already_registered_with_no_register_uploads_nothing(fake, bundle, capsys):
+    assert run_upload(fake, bundle, capsys)[0] == 0
+    code, out, err = run_upload(fake, bundle, capsys, "--no-register")
+    assert code == 0, err
+    assert _posts(fake, "file") == 1 and "nothing uploaded" in err
+
+
+def test_registered_with_another_sha_is_refused_before_uploading(fake, bundle, capsys):
+    fake.registry[(NAME, VERSION)] = {"name": NAME, "version": VERSION, "file_id": "x",
+                                      "sha256": "0" * 64}
+    code, out, err = run_upload(fake, bundle, capsys)
+    assert code == 1 and "0" * 64 in err and "new version" in err
+    assert out == "" and fake.files == {} and _posts(fake, "file") == 0
+
+
+def test_rerun_names_a_leftover_file_from_an_earlier_upload(fake, bundle, capsys):
+    state_path = bundle.with_name(BUNDLE + upload.STATE_SUFFIX)
+    assert run_upload(fake, bundle, capsys, "--no-register")[0] == 0
+    left = json.loads(state_path.read_text())["file_id"]
+    sha = spec.sha256_file(bundle)
+    fake.registry[(NAME, VERSION)] = {"name": NAME, "version": VERSION, "file_id": "other",
+                                      "sha256": sha}
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 0, err
+    assert left in err and "delete it in Girder" in err
+    assert not state_path.exists() and _posts(fake, "file") == 1
+
+
+def test_409_from_a_race_still_counts_as_registered(fake, bundle, capsys):
+    """Registered by someone else between the check and register: the 409 path still holds,
+    and its message goes to the stream ``run`` was given."""
+    assert run_upload(fake, bundle, capsys)[0] == 0
+    fake.hide_from_list = 1
+    del fake.items[fake.files.pop(fake.registry[(NAME, VERSION)]["file_id"])["itemId"]]
+    out, err = io.StringIO(), io.StringIO()
+    code = upload.run(bundle, fake.url, KEY, out=out, err=err)
+    assert code == 0
+    assert "already registered with this sha256" in err.getvalue()
+    assert json.loads(out.getvalue())["sha256"] == spec.sha256_file(bundle)
+
+
 def test_409_without_existing_looks_the_release_up(fake, bundle, capsys):
     fake.conflict_has_existing = False
     assert run_upload(fake, bundle, capsys)[0] == 0
+    fake.hide_from_list = 1
     code, out, err = run_upload(fake, bundle, capsys)
     assert code == 0, err
     assert "already registered" in err

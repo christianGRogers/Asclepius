@@ -14,8 +14,9 @@ its sha256, the zip itself has matched the list's ``sha256``, and the zip held
 nothing else: no unlisted file, no path that leaves the folder, no symlink and no
 executable or script. Each checkpoint's pickle is then scanned with the shared
 allowlist (``inference_bundle.pickle_scan``, #444 PM decision 2), which loads
-nothing. The checked folder is then moved into place in one rename, so a
-half-written model is never "ready".
+nothing, and the manifest's ``labels`` are matched against the model's own
+``dataset.json`` (``inference_bundle.labels``, D68). The checked folder is then
+moved into place in one rename, so a half-written model is never "ready".
 
 Unpacking is not enough: the folder can change on disk afterwards. So ``verify``
 repeats the sha256 of every file and the pickle scan, and the module calls it
@@ -35,6 +36,7 @@ import zipfile
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
+from inference_bundle.labels import label_mismatch
 from inference_bundle.pickle_scan import scan_checkpoint
 
 from .manifest import (
@@ -203,7 +205,27 @@ def checkModelFolder(root: str, manifest: Manifest) -> str:
     if missing:
         raise CacheError("The bundle's nnU-Net folder is missing {}.".format(
             ", ".join(missing[:3])))
+    checkLabels(folder, manifest)
     return folder
+
+
+def checkLabels(folder: str, manifest: Manifest) -> None:
+    """Refuse a model whose manifest ``labels`` differ from its own ``dataset.json``
+    (D68), the match the release tool and the server check too: otherwise segments
+    would be wrongly named, or a structure silently dropped. Raises ``CacheError``."""
+    path = os.path.join(folder, "dataset.json")
+    try:
+        with open(path, "rb") as handle:
+            dataset = json.loads(handle.read().decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        raise CacheError("The model's dataset.json cannot be read ({}).".format(exc)) from None
+    labels = manifest.raw.get("labels") if isinstance(manifest.raw, dict) else None
+    if not isinstance(labels, dict):
+        labels = {str(k): v for k, v in manifest.labels.items()}
+    problems = label_mismatch(labels, dataset)
+    if problems:
+        raise CacheError("This model's labels do not match what it was trained on ({}), so "
+                         "it was refused.".format(problems[0]))
 
 
 def scanCheckpoints(root: str, manifest: Manifest,

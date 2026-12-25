@@ -13,9 +13,11 @@ writes, in ``--out``:
 Refuses: a toml that breaks the contract or has no license; a missing fold, checkpoint or trainer
 file; a checkpoint the shared pickle scan refuses; a training
 ledger that is missing, names a refused case, or is not this model's (its dataset folder, and
-its case count against ``dataset.json``'s ``numTraining``); a version that already exists (its
-git tag, or a bundle already in ``--out``). Each file is read once, hashed as it is written.
-The zip is written to a ``.partial`` file and renamed only once it verifies.
+its case count against ``dataset.json``'s ``numTraining``); TOML ``labels`` that differ from the
+model's own ``dataset.json`` (D68, the same match the server and the module check); a version
+that already exists (its git tag, or a bundle already in ``--out``). Each file is read once,
+hashed as it is written. The zip is written to a ``.partial`` file and renamed only once it
+verifies.
 """
 
 from __future__ import annotations
@@ -157,6 +159,22 @@ def check_ledger_is_this_models(conf: Dict[str, Any], ledger: Path, names, sourc
                            f"says numTraining = {n}: it is not this model's ledger")
 
 
+def check_labels_match(conf: Dict[str, Any], sources) -> None:
+    """D68 part 2 (#461): the TOML's ``labels`` are exactly what nnU-Net trained, as the
+    trainer folder's ``dataset.json`` says (``inference_bundle.label_mismatch``, the check the
+    server runs at register and the module runs on its cache)."""
+    ds_json = sources[f"{spec.trainer_dir(conf['model'])}/dataset.json"]
+    try:
+        dataset = json.loads(ds_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise PackageError(f"{ds_json}: cannot read it ({e})") from None
+    problems = spec.label_mismatch(conf["labels"], dataset)
+    if problems:
+        raise PackageError(f"refusing to package: the [labels] of models/{conf['name']}.toml "
+                           f"differ from {ds_json}, which is what nnU-Net trained: "
+                           + "; ".join(problems))
+
+
 def _write_member(zf: zipfile.ZipFile, arcname: str, src: Path) -> str:
     h = sha256()
     comp = zipfile.ZIP_STORED if arcname.endswith(STORED_SUFFIXES) else zipfile.ZIP_DEFLATED
@@ -263,6 +281,7 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
     names = release_guard.read_ledger(ledger)
     checked = release_guard.refuse_trained_on_sealed(names, root=repo)
     check_ledger_is_this_models(conf, ledger, names, sources)
+    check_labels_match(conf, sources)
     log(f"release guard: {checked['identifiers']} training identifiers in {ledger}, none refused")
     scan_checkpoints(sources, log=log)
 

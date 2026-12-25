@@ -40,12 +40,26 @@ def manifest(name="janus0", version="1.0.0", **overrides):
     return m
 
 
+def dataset_json(labels):
+    """nnU-Net's ``dataset.json`` for manifest ``labels`` (D68: they must match)."""
+    names = {"background": 0}
+    for value, name in labels.items():
+        try:
+            names[name] = int(value) if str(value).isascii() else value
+        except (TypeError, ValueError):
+            pass  # an invalid manifest label: validate_manifest reports it
+
+    return json.dumps({"labels": names, "numTraining": 3,
+                       "channel_names": {"0": "CT"}}).encode("utf-8")
+
+
 def contents(m):
     """The files a bundle for manifest ``m`` holds (beside model.json)."""
     base = "nnunet_results/{dataset}/{trainer}__{plans}__{configuration}".format(**m)
     out = {"MODEL_CARD.md": b"# Janus 0\n\nTest card.\n",
            base + "/plans.json": b'{"plans": 1}',
-           base + "/dataset.json": b'{"labels": {}}',
+           base + "/dataset.json": dataset_json(m["labels"]) if isinstance(m.get("labels"), dict)
+           else b'{"labels": {}}',
            base + "/dataset_fingerprint.json": b"{}"}
     for fold in m["folds"]:
         out[f"{base}/fold_{fold}/{m['checkpoint']}"] = checkpoint(fold)

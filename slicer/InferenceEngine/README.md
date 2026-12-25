@@ -4,13 +4,19 @@ A 3D Slicer module that runs a released Bradensbay model on a CT, **on your own
 computer**. The CT never leaves the computer: the module downloads the model and
 runs it locally. It never uploads an image.
 
-The contract it follows is issue #444 (D66). The module is version 0.1.0 and
-needs Slicer 5.8 or newer.
+The contract it follows is issue #444 (D66). The module is version 0.1.0.
 
 ## Install
 
+**Use the current Slicer, 5.12** (from download.slicer.org). Running a model needs a
+Slicer whose Python is 3.10 or newer, because nnU-Net 2.8.1 needs it (D68). Slicer 5.12
+ships Python 3.12; Slicer 5.8 ships 3.9. On an older Slicer the module still opens, but
+says plainly that this Slicer is too old to run models and offers no **Set up**.
+SegQueue14 keeps its own minimum.
+
 1. Download `InferenceEngine-<version>-Slicer-5.8.zip` from the newest
-   `inference-v<version>` release on GitHub. On macOS, use `-macOS.zip`.
+   `inference-v<version>` release on GitHub. On macOS, use `-macOS.zip`. The
+   file name says 5.8, the oldest Slicer the module opens in; install it in 5.12.
 2. Unzip it, and in Slicer open **Edit > Application Settings > Modules**.
    Add the unzipped `qt-scripted-modules` folder to **Additional module paths**,
    then restart Slicer.
@@ -85,6 +91,9 @@ code. So, besides the sha256 checks, the module:
   - PyTorch through Slicer's PyTorch extension if you have it, otherwise pip
     with the CUDA or CPU wheel that matches your NVIDIA driver;
   - the exact nnU-Net v2 version the model names.
+- On a Slicer whose Python is older than 3.10 (Slicer 5.8), there is no **Set up**:
+  the device line says the Slicer is too old to run models and names the current
+  release. Install Slicer 5.12 and add the module to it.
 - Setting up downloads about 2 GB and can take several minutes. Its output is
   under **Details**.
 - **macOS runs on the CPU**: PyTorch has no NVIDIA GPU support there.

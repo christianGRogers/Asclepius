@@ -21,9 +21,9 @@ by the fake Girder + inference server of ``tests/inference_fake.py``. Through
     nnU-Net are installed into Slicer with the module's own Set up plans
     (``device.torchInstallPlan``, ``nnunetInstallPlan``), and nnU-Net really runs: the
     labels must match the synthetic truth (Dice). Where Slicer's Python is older than
-    3.10, nnU-Net 2.8.1 cannot be installed at all (#444, the #448 mismatch comment):
-    that refusal is checked and reported as a KNOWN MISMATCH, and the run falls back to
-    the stub runner.
+    3.10 (Slicer 5.8), the module refuses to run models at all (D68): that expected
+    refusal is checked (no Set up is attempted), and the run falls back to the stub
+    runner.
   - Otherwise (macOS) the stub runner (``INFERENCE_ENGINE_STUB_RUNNER=1``) runs in a real
     subprocess on the real cached model.
 * **Step 6:** the release is deprecated on the server; the module's list hides it unless
@@ -167,17 +167,22 @@ def run():
         real = False
         if realRun:
             say("Real run requested.", INSTALL_TIMEOUT_NOTE)
-            ok, detail = _setUp(logic, cached.manifest)
-            if sys.version_info < (3, 10) and cached.manifest.nnunet_version == "2.8.1":
-                # Only pip's Python-version refusal of nnU-Net itself is the known mismatch:
-                # any other Set up failure (PyTorch, the network, pip) must fail here.
-                refusal = (not ok and "Requires-Python" in str(detail)
-                           and "No matching distribution found for nnunetv2==2.8.1"
-                           in str(detail))
-                check("KNOWN MISMATCH (#444): nnU-Net 2.8.1 cannot be installed in Slicer "
-                      "with Python {} (it needs 3.10 or later); stub run instead".format(
-                          sys.version.split()[0]), refusal, detail, show=True)
+            if sys.version_info < (3, 10):
+                # D68: the module refuses plainly, before any pip, on a Slicer this old.
+                from InferenceEngineLib import device
+
+                os.environ[STUB_ENV] = "0"
+                reason = logic.pythonBlockedReason()
+                missing = logic.missingForRun(cached.manifest)
+                refusal = (reason == device.pythonTooOldReason() and bool(reason)
+                           and "3.10 or newer" in reason
+                           and "Slicer ({} or newer)".format(device.CURRENT_SLICER) in reason
+                           and missing == reason)
+                check("expected refusal (D68): Slicer with Python {} is told it is too old "
+                      "to run models, with no Set up; stub run instead".format(
+                          sys.version.split()[0]), refusal, reason or missing, show=True)
             else:
+                ok, detail = _setUp(logic, cached.manifest)
                 check("Set up installs PyTorch (CPU) and nnU-Net {} into Slicer".format(
                     cached.manifest.nnunet_version), ok, detail, show=True)
                 real = ok

@@ -11,7 +11,8 @@ A bundle holds no executable code:
 ``validate_manifest`` checks a parsed ``model.json``; ``check_bundle`` checks a whole zip:
 the manifest, ``files`` equal to exactly the contract's set (#444 PM decision 1), every
 listed sha256, nothing unlisted, no path that leaves the zip, no file that could run, and
-each checkpoint's pickle against an allowlist (``pickle_scan``, decision 2). Both return
+each checkpoint's pickle against an allowlist (``pickle_scan``, decision 2), and
+``labels`` against the bundle's own ``dataset.json`` (``labels``, D68). Both return
 a list of plain-English errors; empty means valid.
 """
 
@@ -24,6 +25,7 @@ import stat
 import zipfile
 import zlib
 
+from .labels import label_mismatch
 from .pickle_scan import scan_checkpoint
 
 #: Reported by ``GET inference/project``.
@@ -396,6 +398,18 @@ def _check_zip(zf):
         if got != listed[path]:
             errors.append(f"{path}: sha256 is {got}, model.json says {listed[path]}")
             unverified.add(path)
+    # The manifest's labels against what nnU-Net trained (D68 part 2).
+    dataset_path = run_dir(manifest) + "/dataset.json"
+    if dataset_path in entries and dataset_path not in unverified:
+        try:
+            dataset = json.loads(zf.read(entries[dataset_path]).decode("utf-8"))
+        except ENTRY_ERRORS as exc:
+            errors.append(f"{dataset_path} cannot be read from the zip: {exc}")
+        except (ValueError, UnicodeDecodeError) as exc:
+            errors.append(f"{dataset_path} is not valid JSON: {exc}")
+        else:
+            errors.extend(f"labels differ from {dataset_path}: {p}"
+                          for p in label_mismatch(manifest["labels"], dataset))
     # Each checkpoint's pickle, without loading it. Only checkpoints whose bytes matched
     # their sha256 are scanned; a mismatch is already an error.
     for path in checkpoint_files(manifest):

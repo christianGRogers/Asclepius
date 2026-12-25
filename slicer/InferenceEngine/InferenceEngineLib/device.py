@@ -539,6 +539,27 @@ def torchInstallPlan(info: DeviceInfo, backend: Optional[str] = None,
                        torchRequirement=torchRequirement)
 
 
+#: The oldest Python the Inference Engine runs models on (D68, #461): nnU-Net 2.8.1, which
+#: Janus 0 was trained with, needs Python 3.10. Slicer 5.8 ships 3.9; 5.12 ships 3.12.
+MIN_PYTHON = (3, 10)
+#: The Slicer release the install notes name (D68).
+CURRENT_SLICER = "5.12"
+
+
+def pythonTooOldReason(versionInfo: Optional[Sequence[int]] = None) -> str:
+    """Plain text when this Slicer's Python is older than ``MIN_PYTHON``, else "".
+
+    The panel shows it instead of offering Set up: pip would otherwise fail deep in
+    installing nnU-Net, with an error no user can act on (D68)."""
+    have = tuple(int(x) for x in tuple(versionInfo or sys.version_info)[:2])
+    if have >= MIN_PYTHON:
+        return ""
+    return ("This Slicer is too old to run models: its Python is {}.{}, and the Inference "
+            "Engine needs Python {}.{} or newer. Install the current Slicer ({} or newer) "
+            "from download.slicer.org, then add this module to it.".format(
+                have[0], have[1], MIN_PYTHON[0], MIN_PYTHON[1], CURRENT_SLICER))
+
+
 def nnunetInstallPlan(version: Optional[str], info: Optional[DeviceInfo] = None) -> InstallPlan:
     """Plan to install nnU-Net v2 pinned to ``version`` (the manifest's nnunet_version).
 

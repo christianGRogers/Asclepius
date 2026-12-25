@@ -40,7 +40,7 @@ It reads `nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/`. It ref
 - `plans.json`, `dataset.json` or `dataset_fingerprint.json`;
 - any `fold_N/checkpoint_final.pth` listed in `folds`.
 
-Next it checks the **training ledger** (below). Then every `fold_N/checkpoint_final.pth` goes through the shared **pickle scan**, `inference_bundle.scan_checkpoint` from #450 (D66 decision 2 on #444). A `.pth` is a pickle, and the scan refuses any global reference outside an allowlist without loading anything. The file set the bundle must hold (`required_files`) and the path rules (no `:`, no code) also come from `inference_bundle`, the module the server checks with at registration. Then it writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
+Next it checks the **training ledger** (below). Then every `fold_N/checkpoint_final.pth` goes through the shared **pickle scan**, `inference_bundle.scan_checkpoint` from #450 (D66 decision 2 on #444). A `.pth` is a pickle, and the scan refuses any global reference outside an allowlist without loading anything. The file set the bundle must hold (`required_files`) and the path rules (no `:`, no code) also come from `inference_bundle`, the module the server checks with at registration. **The TOML's `labels` must equal the model's own `dataset.json`** (D68): every non-zero label value, with its name, and nothing else (`ignore` is left out). Two labels swapped or one left out is a refusal, from `inference_bundle.label_mismatch`, the same check the server runs at registration and the module runs on its cache. Then it writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
 
 The bundle (the #444 contract):
 
@@ -95,8 +95,9 @@ tools/model-release/model-release upload $SCRATCH/model-release/janus0-0.1.0.zip
 ```
 
 1. It re-verifies the bundle against its `.sha256` and `model.json`, before any network call.
-2. With an **admin** API key and the core Girder API, it uploads `<name>-<version>.zip` into the admin's own `Private` folder (or `--folder-id`), in 768 KiB chunks. A chunk is halved on HTTP 413, down to 64 KiB, because nginx on janus caps a request at 1 MiB.
-3. It registers the file with `POST inference/models`, which moves it into `Models/<name>/<version>/` (#445), and prints the registered record.
+2. It asks `GET inference/models` whether `name@version` is registered (D68). With this bundle's sha256, it prints the record and stops: nothing is uploaded, so nothing is left in `Private`. With another sha256, it refuses before uploading.
+3. With an **admin** API key and the core Girder API, it uploads `<name>-<version>.zip` into the admin's own `Private` folder (or `--folder-id`), in 768 KiB chunks. A chunk is halved on HTTP 413, down to 64 KiB, because nginx on janus caps a request at 1 MiB.
+4. It registers the file with `POST inference/models`, which moves it into `Models/<name>/<version>/` (#445), and prints the registered record.
 
 **The key** comes from `--api-key-file` or `$MODEL_RELEASE_GIRDER_KEY`, exactly one of the two. It is never printed, logged or written down, and never goes in the repository. Create it in Girder as an admin, and keep the file at mode 600.
 
@@ -107,6 +108,7 @@ tools/model-release/model-release upload $SCRATCH/model-release/janus0-0.1.0.zip
 **Girder's chunk minimum.** If janus still has Girder's default `core.upload_minimum_chunk_size` of 5 MiB, every chunk is refused. The tool then says so and stops. The fix is the lead's one-time `deploy/segqueue14-deploy.sh upload-chunks --apply` (`server/girder_segqueue14/DEPLOY.md`).
 
 **Re-running after a timeout** is safe:
+- a release already registered with this sha256 is found in step 2, and nothing is uploaded;
 - a 409 `duplicate_release` whose sha256 equals the bundle's counts as already registered;
 - any other duplicate is refused.
 

@@ -259,3 +259,26 @@ def test_nnunet_plan():
         device.nnunetInstallPlan("")
     with pytest.raises(ValueError):
         device.nnunetInstallPlan("2.5; rm -rf /")
+
+
+# ------------------------------------------------------------- D68: Python 3.10+
+
+
+@pytest.mark.parametrize("version", [(3, 10), (3, 12, 4), (3, 13)])
+def test_python_310_or_newer_is_not_blocked(version):
+    assert device.pythonTooOldReason(version) == ""
+
+
+def test_slicer_58s_python_39_is_refused_plainly():
+    """D68 (#461): Slicer 5.8 ships Python 3.9; nnU-Net 2.8.1 needs 3.10. The panel says so
+    and names the current Slicer, instead of offering a Set up that fails in pip."""
+    text = device.pythonTooOldReason((3, 9, 10))
+    assert "Python is 3.9" in text and "3.10 or newer" in text
+    assert "Slicer ({} or newer)".format(device.CURRENT_SLICER) in text
+    assert device.CURRENT_SLICER == "5.12" and device.MIN_PYTHON == (3, 10)
+    assert "pip" not in text and "\u2014" not in text
+
+
+def test_this_python_is_checked_by_default():
+
+    assert (device.pythonTooOldReason() == "") == (sys.version_info[:2] >= (3, 10))

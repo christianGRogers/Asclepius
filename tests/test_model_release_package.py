@@ -92,6 +92,7 @@ def model(tmp_path, monkeypatch):
     for f in spec.TRAINER_FILES:
         (td / f).write_text(json.dumps({"file": f}))
     (td / "dataset.json").write_text(json.dumps({"file": "dataset.json",
+                                                 "labels": {"background": 0, "LM": 1, "LAD": 2},
                                                  "numTraining": len(OPEN)}))
     pre = tmp_path / "pre" / "Dataset999_Tiny"
     pre.mkdir(parents=True)
@@ -335,6 +336,27 @@ def test_ledger_count_must_equal_num_training(model):
     (model["td"] / "dataset.json").write_text(json.dumps({"numTraining": 500}))
     with pytest.raises(pk.PackageError, match="numTraining = 500"):
         run(model)
+
+
+@pytest.mark.parametrize("labels, needle", [
+    ({"background": 0, "LAD": 1, "LM": 2}, "label 1 is 'LM' in model.json but 'LAD'"),
+    ({"background": 0, "LM": 1}, "label 2 ('LAD') is in model.json labels but not in"),
+    ({"background": 0, "LM": 1, "LAD": 2, "LCx": 3}, "label 3 ('LCx') is in dataset.json"),
+])
+def test_toml_labels_must_match_dataset_json(model, labels, needle):
+    """D68 part 2 (#461): the TOML's labels are what nnU-Net trained, or nothing is written."""
+    (model["td"] / "dataset.json").write_text(json.dumps({"labels": labels,
+                                                          "numTraining": len(OPEN)}))
+    with pytest.raises(pk.PackageError, match="differ from") as exc:
+        run(model)
+    assert needle in str(exc.value)
+    assert not model["out"].exists() or not any(model["out"].iterdir())
+
+
+def test_dataset_json_ignore_label_is_not_a_mismatch(model):
+    (model["td"] / "dataset.json").write_text(json.dumps({
+        "labels": {"background": 0, "LM": 1, "LAD": 2, "ignore": 3}, "numTraining": len(OPEN)}))
+    assert run(model)["manifest"]["labels"] == {"1": "LM", "2": "LAD"}
 
 
 def test_dataset_json_without_num_training_refused(model):

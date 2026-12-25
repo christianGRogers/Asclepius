@@ -210,6 +210,7 @@ REQUIRED = (
     "InferenceEngineLib/predict_worker.py",
     "InferenceEngineLib/updater.py",
     "inference_bundle/pickle_scan.py",
+    "inference_bundle/labels.py",
     "Resources/Icons/InferenceEngine.png",
     "Resources/Icons/wordmark-light.png",
     "Resources/Icons/wordmark-dark.png",

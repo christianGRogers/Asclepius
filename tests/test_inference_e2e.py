@@ -280,7 +280,7 @@ def test_1_package_writes_a_bundle_all_three_parts_accept(bundle, toy):
     and whose real nnU-Net 2.8.1 checkpoint passes the pickle allowlist scan."""
     from InferenceEngineLib import manifest as mf
 
-    from inference_bundle import check_bundle, scan_checkpoint
+    from inference_bundle import check_bundle, label_mismatch, scan_checkpoint
 
     manifest, errors = check_bundle(str(bundle["bundle"]))
     assert errors == []
@@ -289,17 +289,20 @@ def test_1_package_writes_a_bundle_all_three_parts_accept(bundle, toy):
     assert sorted(parsed.requiredFiles) == sorted(manifest["files"])
     mf.checkUsable(parsed, "0.1.0", ["argmax"])
     assert scan_checkpoint(str(toy["trainer_dir"] / "fold_0" / "checkpoint_final.pth")) == []
-    # The labels the manifest names are the ones nnU-Net trained (dataset.json).
+    # The labels the manifest names are the ones nnU-Net trained (dataset.json): the D68
+    # check package, the server and the module all run.
     dj = json.loads((toy["trainer_dir"] / "dataset.json").read_text())
     assert {str(v): k for k, v in dj["labels"].items() if v} == manifest["labels"]
+    assert label_mismatch(manifest["labels"], dj) == []
 
 
-def test_2_admin_uploads_and_registers(world, bundle, server, capsys):
+def test_2_admin_uploads_and_registers(world, bundle, server):
     """**Step 2.** ``model-release upload`` (C) with an admin API key uploads the bundle in
     768 KiB chunks to the admin's Private folder and registers it with
     ``POST inference/models`` (A). The plugin moves it to ``Models/<name>/<version>/``,
-    and the record's sha256 is the packaged one. A second run is a no-op (the 409
-    ``duplicate_release`` with the same sha256 counts as done)."""
+    and the record's sha256 is the packaged one. A second run asks the server first
+    (D68): the release is registered with this sha256, so it uploads nothing and leaves
+    no second copy in Private."""
     from modelrelease import upload as up
 
     out, err = io.StringIO(), io.StringIO()
@@ -318,9 +321,14 @@ def test_2_admin_uploads_and_registers(world, bundle, server, capsys):
 
     out2, err2 = io.StringIO(), io.StringIO()
     assert up.run(bundle["bundle"], world.url, world.admin_key, out=out2, err=err2) == 0
-    # (register() writes this line to sys.stderr, not to the err it was given.)
-    assert "already registered with this sha256" in err2.getvalue() + capsys.readouterr().err
+    assert "already registered with this sha256; nothing uploaded" in err2.getvalue()
+    assert "uploaded (file" not in err2.getvalue()
     assert json.loads(out2.getvalue())["sha256"] == bundle["sha256"]
+    _, me = world.admin.call("GET", "user/me")
+    _, folders = world.admin.call("GET", "folder", params={
+        "parentType": "user", "parentId": me["_id"], "name": "Private"})
+    _, left = world.admin.call("GET", "item", params={"folderId": folders[0]["_id"]})
+    assert [i["name"] for i in left] == [], left
 
 
 def test_3_member_lists_downloads_verifies_and_runs(world, bundle, cache, toy, tmp_path):
@@ -431,8 +439,11 @@ def test_5_outsiders_get_403_at_every_step(world, bundle, tmp_path):
     _, key = world.mona.call("POST", "api_key", params={"name": "e2e", "active": "true"})
     other = Path(bundle["bundle"])
     # The code itself: a bare "admin" would also match the refused-key message ("is it an
-    # active key of a janus admin?"), which is not the refusal this step claims.
-    with pytest.raises(up.UploadError, match=r"HTTP 403\): not_an_inference_admin"):
+    # active key of a janus admin?"), which is not the refusal this step claims. upload
+    # refuses a non-admin key before it uploads or asks the list (D68); the server's own
+    # 403 on POST inference/models is asserted above.
+    with pytest.raises(up.UploadError, match=r"not_an_inference_admin: mona is not a Girder "
+                                             r"admin.*nothing was uploaded"):
         up.run(other, world.url, key["key"], out=io.StringIO(), err=io.StringIO())
 
 

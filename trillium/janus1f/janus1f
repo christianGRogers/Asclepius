@@ -4,6 +4,8 @@
 #
 #   L=$SCRATCH/asclepius/repo/trillium/janus1f/janus1f
 #   J1F_CLUSTER=fir|trillium is required by every mode (D64): no default. The README has both command blocks.
+#   $L layout                             login node, Trillium: write 1-F's layout.json (the 620 + the locked 100's
+#                                         CT paths) from $J1F_CASES; stats 720 files, opens none (#303)
 #   $L check | tee $J1F_WORK/check.txt   login node: pins, self-tests, the scorer's tests, F0-r2's lines, versions,
 #                                         the SBATCH headers. Post it on #303
 #   $L prep                               CPU job: Dataset 719 = the 620, ignore 13, plans moved and checked,
@@ -19,8 +21,9 @@
 # $SCRATCH/janus0_out; Trillium: $SCRATCH/janus0, Step T's copy), J1F_WORK (default $SCRATCH/janus1f),
 # JANUS0_COMPILE (t|f; required: the value job 1's grep gave, F-A33), J1F_SCORER_SHA256 and J1F_GATES_SHA256 (the
 # hashes posted on #303; checked against the hashes of record), J1F_RUN (a1|a2), J1F_VENV (default
-# $HOME/icx14-venv), J1F_ICX (ImageCAS-X labels, default $SCRATCH/icx4/icx), J1F_LAYOUT (CT paths, default
-# $SCRATCH/icx4/layout.json), J1F_AORTA (default $JANUS0/aorta), J1F_JANUS0_PRED (Janus 0's Fir predictions of the
+# $HOME/icx14-venv), J1F_ICX (ImageCAS-X labels, default $SCRATCH/icx4/icx), J1F_LAYOUT (CT paths; Fir default
+# $SCRATCH/icx4/layout.json, icx4's; Trillium default $J1F_WORK/layout.json, written by `layout`: Trillium's icx4
+# copy has none, job 1642720), J1F_CASES (Trillium's CTs, default $SCRATCH/asclepius/cases, 1-L's), J1F_AORTA (default $JANUS0/aorta), J1F_JANUS0_PRED (Janus 0's Fir predictions of the
 # locked 100, default $JANUS0/pred_fir; only identity and collect read them on Trillium, where they must match
 # configs/janus1/j1f_pred_fir.sha256, made on Fir), J1F_PRED_FIR_LIST_SHA256 (that list's hash, printed on Fir),
 # J1F_FIR_LOOKS (Trillium: the lead's statement that Fir's ledger shows no look: 0), J1F_FIR_LEDGER (optional copy
@@ -45,8 +48,8 @@ GATES_SHA256=198b3b158098d846358971ad8a85f22eda7f9a76c00f0e1ee798e15171191406
 say() { printf '[janus1f] %s\n' "$*"; }
 die() { printf '[janus1f] REFUSE: %s\n' "$*" >&2; exit 1; }
 
-case "$MODE" in check|prep|status|train|predict|identity|collect) ;;
-    *) die "usage: janus1f check|prep|status|train|predict|identity|collect (see the header of $0)" ;; esac
+case "$MODE" in layout|check|prep|status|train|predict|identity|collect) ;;
+    *) die "usage: janus1f layout|check|prep|status|train|predict|identity|collect (see the header of $0)" ;; esac
 
 # D64: the cluster is chosen explicitly, in every mode; nothing defaults to either
 CLUSTER="${J1F_CLUSTER:-}"
@@ -66,7 +69,9 @@ if [ -z "${JANUS0:-}" ]; then
 fi
 VENV="${J1F_VENV:-$HOME/icx14-venv}"
 ICX="${J1F_ICX:-$SCRATCH/icx4/icx}"
-LAYOUT="${J1F_LAYOUT:-$SCRATCH/icx4/layout.json}"
+if [ "$CLUSTER" = trillium ]; then LAYOUT="${J1F_LAYOUT:-$W/layout.json}"      # 1-F's own (`layout`; #303)
+else LAYOUT="${J1F_LAYOUT:-$SCRATCH/icx4/layout.json}"; fi                       # icx4's, on Fir
+CASES="${J1F_CASES:-$SCRATCH/asclepius/cases}"
 AORTA="${J1F_AORTA:-$JANUS0/aorta}"
 J0_MODEL="$JANUS0/$J0_MODEL_REL"
 J0_PRED="${J1F_JANUS0_PRED:-$JANUS0/pred_fir}"
@@ -187,7 +192,19 @@ JOBNAMES=janus1f-prep,janus1f-train-a1,janus1f-train-a2,janus1f-predict-a1,janus
 
 fold_of() { case "$1" in a1) echo 0 ;; a2) echo 1 ;; *) die "J1F_RUN must be a1 or a2, not '$1'" ;; esac; }
 
+# #303: the layout must give a CT for each of the 620 and the locked 100 (job 1642720 failed on a missing one)
+layout_ok() {
+    "$PY" -m janus1f.layout check "$LAYOUT" || die "no usable layout at $LAYOUT (see above): on Trillium run 'janus1f layout' first"
+}
+
 # ------------------------------------------------------------------------------------------------- modes
+mode_layout() {
+    load_env
+    say "cluster: $CLUSTER; CTs: $CASES; layout: $LAYOUT"
+    [ "$CLUSTER" = trillium ] || say "on Fir, icx4's $SCRATCH/icx4/layout.json is the layout of record; writing $LAYOUT only because you asked"
+    "$PY" -m janus1f.layout build "$CASES" "$LAYOUT" || die "the layout was not written (see above)"
+}
+
 mode_check() {
     load_env
     say "cluster: $CLUSTER (J1F_CLUSTER; D64)"
@@ -204,6 +221,8 @@ for p in ("nnunetv2", "torch", "nibabel"):
     except Exception: out.append(f"{p} absent")
 print(" ".join(out))')"
     "$PY" -c 'from janus1f import pins; print("\n".join("[janus1f] " + l for l in pins.check_four()))' || die "a pin differs"
+    if [ "$DRY" = "1" ] && [ ! -f "$LAYOUT" ]; then say "dry run: no $LAYOUT; the layout is not checked"
+    else layout_ok; fi
     "$PY" -m janus1f.selftest || die "a self-test failed"
     if [ -f "$ICX/train.txt" ]; then
         "$PY" -c "from janus1f import split, pins; print('\n'.join('[janus1f] F0-r2 ' + l for l in split.f0r2_lines('$ICX'))); print('[janus1f] F0-r2 converter line prep must reproduce:', pins.CONVERTER_LINE)" \
@@ -246,6 +265,7 @@ need_check() {
 mode_prep() {
     load_env; compile_flag; exported_hashes; janus0_sums; fir_looks; need_check
     [ -f "$W/.prep_done" ] && { say "prep already done"; return 0; }
+    [ "$DRY" = "1" ] || layout_ok
     running janus1f-prep && { say "prep already queued or running"; return 0; }
     local J="$W/prep.sh"
     { header prep janus1f-prep; job_preamble

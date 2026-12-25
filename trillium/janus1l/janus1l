@@ -9,7 +9,8 @@
 #   ./janus1l train a1 ; ./janus1l train a2        concurrent; two chained 23:50:00 links each (afterany)
 #   ./janus1l status                               epochs, s/epoch, completed markers, class-weighted CE lines
 #   ./janus1l predict                              6:00:00: folds 0, 1 on the locked 100 and D60, Janus 0 on D60, E
-#   ./janus1l transfer                             2:00:00: Rule T on E (0.025 grid); prints rule_t.json's sha256
+#   ./janus1l transfer                             5:00:00: Rule T on E (0.025 grid); prints rule_t.json's sha256;
+#                                                  resumable: just run it again after a timeout (#302)
 #   JANUS1L_RULE_T_SHA256=<posted> ./janus1l collect   3:00:00: hashes, the ledger, then the one look
 #   ./janus1l s-train ; ./janus1l s-look           only if collect printed S_triggers: true
 #

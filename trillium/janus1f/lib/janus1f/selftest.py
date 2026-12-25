@@ -16,7 +16,7 @@ from fractions import Fraction
 
 import numpy as np
 
-from . import collect, dataset, decode, identity, ledger, parents, pins, plans, sbatch, split, verdict
+from . import collect, dataset, decode, identity, layout, ledger, parents, pins, plans, sbatch, split, verdict
 
 
 def _softmax(z):
@@ -527,9 +527,46 @@ def t_fir_looks():
     return 'J1F_FIR_LOOKS=0 required on Trillium; a Fir look refuses; the cluster is in the look'
 
 
+def t_layout():
+    """20. 1-F's layout.json (#303, job 1642720): a CT file for each of the 620 and the locked 100, written from a
+    cases folder by stat alone; broken: a missing layout, a missing CT, an absent id, a sealed id."""
+    sp = split.load()
+    tmp = tempfile.mkdtemp()
+    try:
+        cases, out = os.path.join(tmp, 'cases'), os.path.join(tmp, 'w', 'layout.json')
+        ids = layout.ids720(sp)
+        for c in ids:
+            os.makedirs(os.path.join(cases, c))
+            open(os.path.join(cases, c, 'ct.nii.gz'), 'w').close()
+        assert _fails(layout.check, out, sp), 'a missing layout passed'
+        os.remove(os.path.join(cases, sp['locked100'][0], 'ct.nii.gz'))
+        assert _fails(layout.build, cases, out, sp) and not os.path.exists(out), 'a missing CT passed'
+        open(os.path.join(cases, sp['locked100'][0], 'ct.nii.gz'), 'w').close()
+        layout.build(cases, out, sp)
+        layout.build(cases, out, sp)                                    # idempotent
+        d = pins.load_json(out)
+        assert sorted(d['cases']) == ids and not set(d['cases']) & sp['sealed']
+        layout.check(out, sp)
+        bad = copy.deepcopy(d)
+        del bad['cases'][sp['train620'][5]]
+        json.dump(bad, open(out, 'w'))
+        assert _fails(layout.check, out, sp), 'an absent training id passed'
+        assert _fails(layout.build, cases, out, sp), 'a differing layout was overwritten'
+        bad = copy.deepcopy(d)
+        bad['cases'][sorted(sp['sealed'])[0]] = {'ct': d['cases'][ids[0]]['ct'], 'mask': None}
+        json.dump(bad, open(out, 'w'))
+        assert _fails(layout.check, out, sp), 'a sealed id passed'
+        json.dump(d, open(out, 'w'))
+        os.remove(os.path.join(cases, sp['train620'][0], 'ct.nii.gz'))
+        assert _fails(layout.check, out, sp), 'a CT gone since the layout was written passed'
+    finally:
+        shutil.rmtree(tmp)
+    return '720 CTs (620 + locked 100) by stat; missing layout, CT, id and a sealed id refuse; no overwrite'
+
+
 TESTS = [t_parent_copy, t_hierarchical_decode, t_fa19_T, t_G_round_trip, t_fa20_val, t_chunk_hygiene, t_plans,
          t_scorer_and_gates, t_ignore13, t_no_locked_in_719, t_verdict, t_ledger, t_pins, t_sbatch, t_collect_wait,
-         t_deferred_T, t_pred_fir_list, t_identity, t_fir_looks]
+         t_deferred_T, t_pred_fir_list, t_identity, t_fir_looks, t_layout]
 
 
 def run_all(names=None):

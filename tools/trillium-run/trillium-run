@@ -9,7 +9,7 @@ Agents call this; they never call ssh. It uses only a master connection the lead
     trillium-run squeue
     trillium-run sacct [--since YYYY-MM-DD] [--job N]
     trillium-run janus1l status|check|prepare|transfer|predict|train a1|train a2
-    trillium-run janus1f status|check|prep|train a1|train a2|predict a1|predict a2
+    trillium-run janus1f status|layout|check|prep|train a1|train a2|predict a1|predict a2
     trillium-run check-status janus1l|janus1f             the detached check: running, done or lost
     trillium-run log j1l/<file> | log janus1f/<file>      last 200 lines of a job log
     trillium-run result <name>                            one small result file (see RESULTS)
@@ -52,12 +52,14 @@ DATA_WORDS = ("icx4", "janus0", "sealed", "labels", "imagestr", "nnunet_raw",
               "nnunet_preprocessed", "pred_fir")
 
 JANUS1L_MODES = {"status", "check", "transfer", "predict", "prepare", "train a1", "train a2"}
-JANUS1F_MODES = {"status", "check", "prep", "train a1", "train a2", "predict a1", "predict a2"}
+# janus1f layout (#303): writes 1-F's layout.json of the 720 CT paths; stats files, opens none.
+JANUS1F_MODES = {"status", "layout", "check", "prep", "train a1", "train a2", "predict a1",
+                 "predict a2"}
 # The env each launcher gets, from the config's [janus1l] / [janus1f] tables. No other names.
 ENV_NAMES = {
     "janus1l": ("JANUS0_COMPILE", "JANUS1L_SELECT_SHA256", "JANUS1L_ICX"),
     "janus1f": ("J1F_CLUSTER", "JANUS0_COMPILE", "J1F_SCORER_SHA256", "J1F_GATES_SHA256",
-                "J1F_FIR_LOOKS", "J1F_ICX", "J1F_LAYOUT", "JANUS0", "J1F_WORK"),
+                "J1F_FIR_LOOKS", "J1F_ICX", "J1F_LAYOUT", "J1F_CASES", "JANUS0", "J1F_WORK"),
 }
 LOG_DIRS = {"j1l": "j1l/logs", "janus1f": "janus1f/logs"}
 CHECK_DIRS = {"janus1l": "j1l", "janus1f": "janus1f"}  # where each launcher's detached check writes

@@ -62,7 +62,8 @@ and verdict. Only the cluster, the job sizes and the paths change.
 | Jobs | GPU: `def-aso22_gpu`, `h100:1`, 12 cores, 280G. CPU (prep, collect): 16 cores, 64G | **Every job is a 1-GPU job**, prep, identity and collect included: `--account=def-aso22 --nodes=1 --gpus-per-node=1`, no `--mem`, no `--partition` (24 cores, ~188 GiB) |
 | Times | train 23:50:00 per link, predict 6:00:00, prep 3:00:00, collect 4:00:00, identity 1:00:00 | the same |
 | `JANUS0` | `$HOME/janus0-keep`, else `$SCRATCH/janus0_out` | `$SCRATCH/janus0` (Step T's copy, with SHA256SUMS) |
-| `J1F_ICX`, `J1F_LAYOUT` | `$SCRATCH/icx4/icx`, `$SCRATCH/icx4/layout.json` | the same paths: Trillium's copy, the one 1-L used |
+| `J1F_ICX` | `$SCRATCH/icx4/icx` | the same path: Trillium's copy, the one 1-L used |
+| `J1F_LAYOUT` | `$SCRATCH/icx4/layout.json` (icx4's, all 1000) | **`$J1F_WORK/layout.json`, written by `janus1f layout`** (#303): Trillium's icx4 copy has no layout.json (prep job 1642720 failed on it). `layout` lists the 620 + the locked 100 only, with CTs from `J1F_CASES` (default `$SCRATCH/asclepius/cases`, where 1-L's `prepare` read them); it tests that each of the 720 files exists and opens none, and never names a sealed or quality-0 case. `check` and `prep` refuse a layout that lacks a CT for any of the 720 (`predict`, one of the locked 100) |
 | Janus 0's Fir predictions | `$JANUS0/pred_fir`, read by `check` and `predict` | **not read by `check`, `prep`, `train` or `predict`.** `identity` and `collect` read the copy in `J1F_JANUS0_PRED` (default `$JANUS0/pred_fir`), which must match `configs/janus1/j1f_pred_fir.sha256`, made on Fir |
 | T | decoded in `predict` | **built in `collect`**, from the stored G maps and Janus 0's Fir map, by the same `decode_t` under the same assertion. T is a function of G and that map alone, so it is the same array |
 | Fir's ledger | n/a | `J1F_FIR_LOOKS=0` is required: the lead's statement that Fir's `results/looks.json` shows no look. It is recorded in `.check_ok` and in the look. `J1F_FIR_LEDGER=<copy of Fir's looks.json>`, when given, must hold no look |
@@ -102,7 +103,8 @@ export J1F_CLUSTER=trillium
 export J1F_FIR_LOOKS=0          # D64: you state that no J1F-A look was opened on Fir (Fir's results/looks.json)
 L=$SCRATCH/asclepius/repo/trillium/janus1f/janus1f
 
-$L check | tee $J1F_WORK/check.txt    # login node: cluster, F0-r2 on Trillium's copy, pins, headers. Post it on #303
+$L layout                             # login node: $J1F_WORK/layout.json, the 720 CTs in $SCRATCH/asclepius/cases (#303)
+$L check | tee $J1F_WORK/check.txt    # login node: cluster, F0-r2 on Trillium's copy, pins, layout, headers. Post it on #303
 $L prep                               # 1-GPU job, 3:00:00
 $L status                             # after prep: plans check, label counts, sacct MaxRSS
 J1F_RUN=a1 $L train                   # fold 0: two chained 23:50 1-GPU links (afterok)
@@ -255,7 +257,7 @@ The wait lasts at most 14 days. To apply F-A32, set `J1F_JANUS1L_ADOPTED=1` and 
 | `janus1f` | The launcher (seven modes) |
 | `lib/j1f_scorer.py` | The scorer of record, a byte copy of `experiments/Atlas/j1f_r3/j1f_scorer.py` (F-A28) |
 | `lib/test_scorer.py` | Its tests on six training fixtures, a byte copy of Atlas's |
-| `lib/janus1f/` | `pins`, `split`, `parents`, `decode`, `plans`, `dataset`, `predict_inputs`, `ledger`, `verdict`, `sbatch`, `identity`, `collect`, `selftest` |
+| `lib/janus1f/` | `pins`, `split`, `parents`, `decode`, `plans`, `dataset`, `layout`, `predict_inputs`, `ledger`, `verdict`, `sbatch`, `identity`, `collect`, `selftest` |
 | `../../configs/janus1/j1f_pred_fir.sha256` | D64: Janus 0's Fir predictions of the locked 100, hashed on Fir (made by the lead; absent until then) |
 | `../../configs/janus1/j1f_gates.json` | The gate file of record, a byte copy of `experiments/Judge/j1f_r3/j1f_gates.json` (F-A27) |
 | `../../configs/janus1/j1f_parents.json` | The parent-copy rule |

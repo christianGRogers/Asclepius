@@ -185,6 +185,18 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   server used to refuse them with `not_an_annotator`); until it is deployed those
   accounts see an empty thread. Protocol stays 21.
 
+### The saved login's key stays out of web addresses (0.26.1, #452)
+
+A saved login (0.25.16, below) used to send its key in the web address of every
+automatic login and token renewal, and servers and proxies write web addresses to
+their logs. It now goes in the body of the request, which those logs do not keep.
+Nothing changes on screen, and the server needs no update.
+
+If you chose **Yes** to stay logged in before 0.26.1, your key may be in a log.
+When the project lead asks, use **Log out and forget me on this computer** in the
+**Server** section, log in with your password, and choose **Yes** again: that
+makes a new key and deletes the old one.
+
 ### Open at startup and stay logged in, if you choose (0.25.16, D62, #429)
 
 The first time you log in with your password, SegQueue asks: *"Open SegQueue when

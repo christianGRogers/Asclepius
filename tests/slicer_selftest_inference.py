@@ -1,0 +1,366 @@
+"""The Inference Engine module (#446) inside a real 3D Slicer, with no server.
+
+    xvfb-run -a Slicer --no-splash --no-main-window \
+        --python-script tests/slicer_selftest_inference.py
+
+It starts the fake Girder + inference server and builds tiny fake model bundles
+from ``tests/inference_fake.py`` (standard library only, in a thread inside
+Slicer's own Python), then drives ``InferenceEngineLogic`` the way the panel
+does:
+
+* login gating: a member of ``inference-users`` gets in and sees the models; a
+  non-member is refused with ``not_an_inference_user`` and sees no models;
+* the model list: a deprecated model is hidden unless "Show older models";
+* the cache: a download cut halfway resumes with a Range request; every file is
+  checked by sha256; a tampered bundle is refused and nothing of it is kept;
+  a manifest with an unknown decoder or a newer ``min_module_version`` is refused;
+* the device choice: macOS is CPU only, a missing GPU or too little VRAM falls
+  back to the CPU with a note, and detection on this machine never raises;
+* a run on a tiny volume with the stub runner (``INFERENCE_ENGINE_STUB_RUNNER=1``):
+  ``predict_worker.py --stub`` in a real subprocess, polled to completion;
+* the result loaded as a segmentation with the manifest's labels and colours,
+  on the input's geometry; and no request sent the image anywhere.
+
+With ``INFERENCE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
+from that installed folder (the release zip unzipped and added under Additional
+module paths) instead of the checkout.
+
+The report goes to ``$INFERENCE_SELFTEST_OUT`` (default
+``./selftest-inference.txt``); its last line is ``RESULT PASS`` or
+``RESULT FAIL``, and Slicer exits with status 0 or 1.
+"""
+
+import os
+import sys
+import tempfile
+import time
+import traceback
+
+OUT = os.environ.get("INFERENCE_SELFTEST_OUT", os.path.abspath("selftest-inference.txt"))
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STUB_ENV = "INFERENCE_ENGINE_STUB_RUNNER"
+SHAPE = (12, 16, 20)  # k, j, i
+RUN_TIMEOUT = 180.0
+
+log = []
+checks = []
+
+
+def say(*parts):
+    log.append(" ".join(str(p) for p in parts))
+
+
+def check(name, passed, detail=""):
+    checks.append(bool(passed))
+    say("PASS" if passed else "FAIL", name, detail)
+
+
+def _importModule():
+    """The module under test and its library, from the install or the checkout."""
+    installed = os.environ.get("INFERENCE_SELFTEST_INSTALLED")
+    if not installed:
+        sys.path.insert(0, os.path.join(REPO, "slicer", "InferenceEngine"))
+    import InferenceEngine as module
+
+    if installed:
+        where = os.path.dirname(os.path.abspath(module.__file__))
+        check("testing the installed module", os.path.normcase(where)
+              == os.path.normcase(os.path.abspath(installed)), where)
+    # The fake server only: appended, so nothing in tests/ shadows the module.
+    tests = os.path.join(REPO, "tests")
+    if tests not in sys.path:
+        sys.path.append(tests)
+    return module
+
+
+def _makeLogic(module, cacheRoot):
+    """``InferenceEngineLogic`` with its model cache under ``cacheRoot``."""
+    from InferenceEngineLib import modelcache
+
+    try:
+        logic = module.InferenceEngineLogic(cacheRoot=cacheRoot)
+    except TypeError:
+        logic = module.InferenceEngineLogic()
+    cache = getattr(logic, "cache", None)
+    if cache is None or os.path.abspath(getattr(cache, "root", "")) != os.path.abspath(cacheRoot):
+        logic.cache = modelcache.ModelCache(cacheRoot)
+    return logic
+
+
+def _key(entry):
+    if isinstance(entry, dict):
+        return "{}@{}".format(entry.get("name"), entry.get("version"))
+    return entry.key
+
+
+def _connectRefused(logic, server, login, password):
+    """``(refused, detail)``: refused means the logic said "no access", not some other error."""
+    from InferenceEngineLib.client import InferenceError
+
+    try:
+        result = logic.connect(server, login, password)
+    except InferenceError as exc:
+        return bool(exc.noAccess), "{} ({})".format(exc, exc.code)
+    # A logic that reports instead of raising: a falsy result, or one saying no access.
+    noAccess = (result is False or getattr(result, "noAccess", False)
+                or getattr(logic, "noAccess", False)
+                or (isinstance(result, dict) and result.get("noAccess")))
+    return bool(noAccess), repr(result)
+
+
+def _models(logic, showOlder):
+    from InferenceEngineLib.client import InferenceError
+
+    try:
+        return [_key(e) for e in (logic.refreshModels(showOlder) or [])]
+    except InferenceError as exc:
+        return "refused: {} ({})".format(exc, exc.code)
+
+
+def run_gating_and_list(module, fake, tmp):
+    import InferenceEngineLib.manifest as manifestLib
+
+    server = fake.FakeInferenceServer().start()
+    try:
+        # Padded past the client's 1 MB read size with incompressible bytes, so a
+        # download cut halfway leaves a partial file to resume from.
+        current = server.addModel(fake.buildModelBundle(
+            os.path.join(tmp, "b1"), name="tinymodel", version="1.1.0",
+            releasedAt="2026-12-20T00:00:00Z",
+            extraFiles={"padding.bin": os.urandom(3 * 1024 * 1024)}))
+        server.addModel(fake.buildModelBundle(
+            os.path.join(tmp, "b0"), name="tinymodel", version="1.0.0", status="deprecated",
+            releasedAt="2026-11-01T00:00:00Z"))
+
+        # Non-member: refused at login, sees no models.
+        outsider = _makeLogic(module, os.path.join(tmp, "cache-bob"))
+        refused, detail = _connectRefused(outsider, server.url, "bob", "bob-pw")
+        check("a non-member of inference-users is refused with no-access", refused, detail)
+        shown = _models(outsider, True)
+        check("  and sees no models", not isinstance(shown, list) or shown == [], shown)
+        text = getattr(module, "NO_ACCESS_TEXT", "") or open(module.__file__,
+                                                             encoding="utf-8").read()
+        check("  the panel says \"You don't have access to models\"",
+              "have access to models" in text)
+
+        # Member: gets in, sees the current model; the deprecated one only with Show older.
+        logic = _makeLogic(module, os.path.join(tmp, "cache"))
+        result = logic.connect(server.url, "alice", "alice-pw")
+        check("a member of inference-users logs in", result is not False
+              and not getattr(result, "noAccess", False), repr(result))
+        shown = _models(logic, False)
+        check("the list shows the current model", shown == [current.manifest["name"] + "@1.1.0"],
+              shown)
+        older = _models(logic, True)
+        check("  and the deprecated one only with Show older models",
+              older == ["tinymodel@1.1.0", "tinymodel@1.0.0"], older)
+
+        # The cache: a cut download resumes; every file is checked by sha256.
+        entries = [e if not isinstance(e, dict) else manifestLib.parseListEntry(e)
+                   for e in logic.refreshModels(False)]
+        entry = entries[0]
+        server.cutNextDownloadAfter(max(1, current.size // 2))
+        try:
+            logic.ensureModel(entry)
+            interrupted = False
+        except Exception as exc:
+            interrupted = True
+            say("  (interrupted as intended: {})".format(exc))
+        cached = logic.ensureModel(entry)
+        downloads = server.downloads
+        check("a cut download resumes where it stopped", interrupted and len(downloads) >= 2
+              and downloads[-1]["start"] > 0 and downloads[-1]["status"] == 206, downloads)
+        check("  the model is in the cache, checked", logic.cache.isReady("tinymodel", "1.1.0")
+              and os.path.isdir(cached.modelFolder), cached)
+        logic.cache.verify("tinymodel", "1.1.0")
+        check("  and its files verify by sha256", True)
+        again = logic.ensureModel(entry)
+        check("  a second ensure uses the copy on disk", len(server.downloads) == len(downloads)
+              and again.path == cached.path)
+
+        # A tampered bundle (one file's bytes no longer match the manifest) is refused.
+        bad = server.addModel(fake.buildModelBundle(
+            os.path.join(tmp, "bad"), name="tampered", version="1.0.0",
+            corruptFile="MODEL_CARD.md", releasedAt="2026-12-21T00:00:00Z"))
+        badEntry = manifestLib.parseListEntry(bad.listEntry())
+        try:
+            logic.ensureModel(badEntry)
+            refusedBad, why = False, "accepted"
+        except Exception as exc:
+            refusedBad, why = True, str(exc)
+        check("a tampered bundle is refused", refusedBad, why)
+        check("  and nothing of it is kept", not logic.cache.isReady("tampered", "1.0.0")
+              and not os.path.isdir(logic.cache.pathFor("tampered", "1.0.0")))
+
+        # Manifests this module cannot honour are refused before anything runs.
+        from InferenceEngineLib import decoders
+
+        version = getattr(module, "__version__", "0.1.0")
+        for label, overrides in (("an unknown decoder", {"decode": "janus1f_hierarchical"}),
+                                 ("a newer min_module_version", {"min_module_version": "99.0.0"})):
+            m = manifestLib.parseManifest(dict(current.manifest, **overrides))
+            try:
+                manifestLib.checkUsable(m, version, decoders.names())
+                ok = False
+            except manifestLib.ManifestError:
+                ok = True
+            check("a manifest with {} is refused".format(label), ok)
+
+        # Nothing but small GETs and the API-key routes: no image left the computer.
+        sent = [(r["method"], r["path"]) for r in server.requests
+                if r["method"] not in ("GET", "HEAD") and not r["path"].startswith("api_key")]
+        check("no request sent data to the server", sent == [], sent)
+        return logic, cached, server
+    except Exception:
+        server.stop()
+        raise
+
+
+def run_device():
+    from InferenceEngineLib import device
+
+    mac = device.DeviceInfo(platform="macos")
+    choice, note = device.chooseDevice("cuda", mac, 1.0)
+    check("macOS runs on the CPU, said plainly", choice == "cpu" and "macOS" in note, note)
+    none = device.DeviceInfo(platform="linux", torchInstalled=True, torchVersion="2.5.1")
+    choice, note = device.chooseDevice("cuda", none, 1.0)
+    check("NVIDIA GPU asked for but absent falls back to the CPU with a note",
+          choice == "cpu" and "CPU" in note, note)
+    small = device.DeviceInfo(platform="windows", torchInstalled=True, cudaAvailable=True,
+                              gpuName="Tiny GPU", vramGb=2.0, nvidiaGpu=True)
+    choice, note = device.chooseDevice("auto", small, 8.0)
+    check("too little VRAM falls back to the CPU and says why",
+          choice == "cpu" and "8.0" in note and "2.0" in note, note)
+    big = device.DeviceInfo(platform="linux", torchInstalled=True, cudaAvailable=True,
+                            gpuName="Big GPU", vramGb=24.0, nvidiaGpu=True)
+    check("enough VRAM runs on the GPU", device.chooseDevice("auto", big, 8.0)[0] == "cuda")
+    check("CPU chosen is CPU", device.chooseDevice("cpu", big, 8.0)[0] == "cpu")
+    started = time.time()
+    try:
+        info = device.detect()
+        detail = info.summary()
+        ok = info.platform in ("linux", "windows", "macos")
+    except Exception:
+        ok, detail = False, traceback.format_exc()
+    check("detecting this machine's device does not raise", ok,
+          "{} ({:.1f} s)".format(detail, time.time() - started))
+    return "cpu"
+
+
+def run_inference(module, logic, cached, deviceName):
+    import numpy as np
+    from InferenceEngineLib import runner as runnerLib
+
+    import slicer
+
+    os.environ[STUB_ENV] = "1"
+    k, j, i = np.meshgrid(np.arange(SHAPE[0]), np.arange(SHAPE[1]), np.arange(SHAPE[2]),
+                          indexing="ij")
+    ct = (k * 37 + j * 11 + i * 5 - 300).astype(np.int16)
+    volume = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode", "tiny ct")
+    slicer.util.updateVolumeFromArray(volume, ct)
+    volume.SetSpacing(0.8, 0.8, 1.5)
+    volume.SetOrigin(-10.0, 5.0, 20.0)
+
+    started = logic.startRun(volume, cached, deviceName)
+    run = started if hasattr(started, "poll") else getattr(logic, "runner", None)
+    check("the run starts with the stub runner (a real subprocess)",
+          isinstance(run, runnerLib.StubRunner), repr(run))
+    if run is None:
+        return
+    deadline = time.time() + RUN_TIMEOUT
+    status = run.poll()
+    progressSeen = []
+    while status.state in ("idle", "running") and time.time() < deadline:
+        slicer.app.processEvents()
+        time.sleep(0.05)
+        status = run.poll()
+        if status.progress is not None:
+            progressSeen.append(status.progress)
+    check("the run finishes", status.state == "done",
+          "{}: {}\n{}".format(status.state, status.message, status.log))
+    if status.state != "done":
+        return
+    check("  progress was reported", bool(progressSeen), progressSeen[-3:])
+    outputs = run.result()
+    check("  and wrote a label map", bool(outputs.get("labels"))
+          and os.path.isfile(outputs["labels"]), outputs)
+
+    # finishRun: decode with the manifest's decoder, then loadResult on the input's grid.
+    workDir = (getattr(logic, "run", None) or {}).get("workDir")
+    if hasattr(logic, "finishRun"):
+        segmentation = logic.finishRun()
+    else:
+        labelPath = runnerLib.decodeOutputs(outputs, cached.manifest)
+        segmentation = logic.loadResult(labelPath, cached.manifest)
+    check("the result loads as a segmentation", segmentation is not None
+          and segmentation.IsA("vtkMRMLSegmentationNode"), repr(segmentation))
+    if segmentation is None:
+        return
+    if workDir:
+        check("  and the temporary input file is gone", not os.path.exists(workDir), workDir)
+    seg = segmentation.GetSegmentation()
+    found = {}
+    for index in range(seg.GetNumberOfSegments()):
+        segment = seg.GetNthSegment(index)
+        found[segment.GetName()] = tuple(segment.GetColor())
+    labels = cached.manifest.labels
+    colors = cached.manifest.colors
+    check("  with the manifest's labels", sorted(found) == sorted(labels.values()),
+          (found, labels))
+    colourOk = all(name in found and all(abs(a - b) < 0.01 for a, b in
+                                         zip(found[name], colors[value]))
+                   for value, name in labels.items() if value in colors)
+    check("  and colours", colourOk, (found, colors))
+    voxels = {}
+    for name in labels.values():
+        segmentId = seg.GetSegmentIdBySegmentName(name)
+        array = slicer.util.arrayFromSegmentBinaryLabelmap(segmentation, segmentId, volume)
+        voxels[name] = int((array > 0).sum()) if array is not None else 0
+    check("  every label has voxels on the input's grid", all(v > 0 for v in voxels.values())
+          and sum(voxels.values()) <= ct.size, voxels)
+
+
+def run():
+    module = _importModule()
+    import inference_fake as fake
+
+    tmp = tempfile.mkdtemp(prefix="inference-selftest-")
+    say("Inference Engine", getattr(module, "__version__", "?"), "from",
+        os.path.dirname(os.path.abspath(module.__file__)))
+    try:
+        import slicer
+
+        if os.environ.get("INFERENCE_SELFTEST_INSTALLED"):
+            widget = slicer.util.getModuleWidget("InferenceEngine")
+            check("Slicer loaded the module and its panel", widget is not None)
+            title = slicer.util.getModule("InferenceEngine").title
+            check("  titled Inference Engine", title == "Inference Engine", title)
+    except Exception:
+        check("Slicer loaded the module and its panel", False, traceback.format_exc())
+
+    logic, cached, server = run_gating_and_list(module, fake, tmp)
+    try:
+        deviceName = run_device()
+        run_inference(module, logic, cached, deviceName)
+        logic.cache.delete(cached.name, cached.version)
+        check("a downloaded model can be deleted",
+              not logic.cache.isReady(cached.name, cached.version))
+    finally:
+        server.stop()
+
+
+try:
+    run()
+except Exception:
+    say("EXCEPTION", traceback.format_exc())
+    checks.append(False)
+
+passed = bool(checks) and all(checks)
+say("RESULT", "PASS" if passed else "FAIL")
+with open(OUT, "w") as handle:
+    handle.write("\n".join(log) + "\n")
+
+import slicer  # noqa: E402  (only importable inside Slicer)
+
+slicer.app.exit(0 if passed else 1)

@@ -1,0 +1,1803 @@
+"""Inference Engine: run a released Bradensbay model on a CT, on this computer (#446).
+
+Shown in Slicer as **Inference Engine**. The contract it follows is #444 (D66):
+
+* **Log in** with a Girder username and password, on ``https://janus.bradensbay.com``
+  by default. Only members of ``inference-users`` get past login; anyone else sees
+  a plain "You don't have access to models". "Stay logged in on this computer"
+  saves a revocable API key, never the password (D62, ``savedlogin.py``).
+* **Models** come from ``GET inference/models``. Deprecated releases are hidden
+  unless "Show older models" is ticked. A model whose ``decode`` this module does
+  not have, or whose ``min_module_version`` is above ``__version__``, is listed
+  but refused (``manifest.checkUsable``).
+* **Download** is resumable and every file's sha256 is checked before the model is
+  used (``modelcache.py``). "Downloaded models" lists and deletes local copies.
+* **Device**: Auto, NVIDIA GPU or CPU (``device.py``). PyTorch and nnU-Net v2 are
+  installed on request, pinned to the manifest's ``nnunet_version``. macOS runs on
+  the CPU, and says so.
+* **Run** writes the chosen volume to a temporary NIfTI file and runs nnU-Net in a
+  separate process (``runner.py``), polled by a timer, so Slicer never freezes.
+  Progress is shown inline, with Cancel. The result is decoded by the manifest's
+  built-in decoder and loaded as a segmentation with the manifest's labels and
+  colours. **The CT never leaves the computer**: no code path uploads it.
+* **Updates**: the banner offers a newer ``inference-v`` release (``updater.py``).
+
+Text rule (#446): no em dash anywhere in this module; ``tests/test_inference_module.py``
+fails if one appears.
+"""
+
+import json
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+import time
+import traceback
+
+import ctk
+import qt
+import slicer
+import vtk
+from slicer.ScriptedLoadableModule import (
+    ScriptedLoadableModule,
+    ScriptedLoadableModuleLogic,
+    ScriptedLoadableModuleWidget,
+)
+
+_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
+_RESOURCES = os.path.join(_MODULE_DIR, "Resources")
+_LOGO_LABEL_NAME = "LogoLabel"
+_PANEL_DOCK_NAME = "PanelDockWidget"
+
+from InferenceEngineLib import manifest as mf  # noqa: E402
+from InferenceEngineLib import modelcache, savedlogin  # noqa: E402
+from InferenceEngineLib.client import (  # noqa: E402
+    DEFAULT_SERVER_URL,
+    InferenceClient,
+    InferenceError,
+)
+
+
+def _optionalLib(name):
+    """``InferenceEngineLib.<name>``, or ``(None, reason)`` if it cannot be imported.
+
+    The decoder, device, runner and updater modules can each fail on a broken
+    install; the panel then says what is missing instead of not loading at all."""
+    import importlib
+
+    try:
+        return importlib.import_module("InferenceEngineLib." + name), ""
+    except Exception as exc:  # pragma: no cover - surfaced in the UI
+        return None, "{}: {}".format(name, exc)
+
+
+decoders, _DECODERS_ERROR = _optionalLib("decoders")
+device, _DEVICE_ERROR = _optionalLib("device")
+runner, _RUNNER_ERROR = _optionalLib("runner")
+updater, _UPDATER_ERROR = _optionalLib("updater")
+
+#: The module's release. The release tag is ``inference-v`` + this.
+__version__ = "0.1.0"
+
+HELP_URL = "https://github.com/christianGRogers/Asclepius/tree/main/slicer/InferenceEngine"
+
+UPDATE_CHECK_HOURS = 6
+UPDATE_CHECK_DELAY_MS = 1200
+#: How often the panel looks at a download or a run in progress.
+POLL_MS = 200
+
+#: The device menu: label and ``device.chooseDevice`` choice.
+DEVICE_CHOICES = (("Auto", "auto"), ("NVIDIA GPU", "cuda"), ("CPU", "cpu"))
+
+#: Settings keys, all this module's own.
+_SETTING_SERVER = "InferenceEngine/serverUrl"
+_SETTING_CACHE = "InferenceEngine/cacheRoot"
+_SETTING_DEVICE = "InferenceEngine/device"
+_SETTING_SHOW_OLDER = "InferenceEngine/showOlderModels"
+_SETTING_UPDATE = "InferenceEngine/updateCheck"
+
+#: Shown to an account outside ``inference-users`` (#446).
+NO_ACCESS_TEXT = "You don't have access to models."
+NO_ACCESS_DETAIL = "Ask the project lead to add your account to the model users."
+
+
+def settingIsOn(value):
+    """A QSettings value as a bool: QSettings hands back "true"/"false" strings."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def defaultCacheRoot():
+    """The model cache: a saved folder, else Slicer's cache folder."""
+    saved = ""
+    try:
+        saved = str(slicer.util.settingsValue(_SETTING_CACHE, "") or "")
+    except Exception:
+        pass
+    if saved:
+        return saved
+    base = None
+    try:
+        base = str(slicer.app.cachePath) or None
+    except Exception:
+        base = None
+    return modelcache.defaultRoot(base)
+
+
+def stubRunnerOn():
+    """``INFERENCE_ENGINE_STUB_RUNNER=1``: the self-test's runner, no torch needed."""
+    return str(os.environ.get("INFERENCE_ENGINE_STUB_RUNNER", "")).strip().lower() in (
+        "1", "true", "yes")
+
+
+class InferenceEngine(ScriptedLoadableModule):
+    def __init__(self, parent):
+        ScriptedLoadableModule.__init__(self, parent)
+        self.parent.title = "Inference Engine"
+        self.parent.categories = ["Segmentation"]
+        self.parent.dependencies = []
+        self.parent.contributors = ["Christian Rogers (Bradensbay)"]
+        self.parent.helpText = (
+            "Run a released Bradensbay model on a CT, on this computer. The CT never "
+            'leaves the computer. Documentation: <a href="{0}">{0}</a>'.format(HELP_URL))
+        self.parent.acknowledgementText = ""
+        icon = os.path.join(_RESOURCES, "Icons", "InferenceEngine.png")
+        if os.path.isfile(icon):
+            self.parent.icon = qt.QIcon(icon)
+
+
+# =============================================================================
+#  Logic
+# =============================================================================
+
+
+class InferenceEngineLogic(ScriptedLoadableModuleLogic):
+    """Everything the module does, callable without the panel (the self-test does).
+
+    Typical use::
+
+        logic = InferenceEngineLogic(cacheRoot)
+        logic.connect(server, user, password)       # InferenceError if refused
+        entries = logic.refreshModels(showOlder=False)
+        cached = logic.ensureModel(entries[0])      # download + sha256 checks
+        dev, note = logic.chooseDevice("auto", cached.manifest)
+        logic.startRun(volumeNode, cached, dev)     # separate process
+        while not logic.pollRun().finished: ...     # from a QTimer
+        segmentationNode = logic.finishRun()        # decode + loadResult
+    """
+
+    def __init__(self, cacheRoot=None):
+        ScriptedLoadableModuleLogic.__init__(self)
+        self.client = None
+        self.user = None
+        self.project = None
+        #: False after a login the server refused as ``not_an_inference_user``.
+        self.hasAccess = False
+        #: Every parsed model the server listed, and the rows it could not read.
+        self.entries = []
+        self.problems = []
+        self.cache = modelcache.ModelCache(cacheRoot or defaultCacheRoot())
+        self.deviceInfo = None
+        self.runner = None
+        #: The run in progress: ``{workDir, volumeNode, cached, device, startedAt}``.
+        self.run = None
+
+    # ------------------------------------------------------------------ login
+
+    def makeClient(self, serverUrl):
+        return InferenceClient(serverUrl, moduleVersion=__version__)
+
+    def connect(self, server, user, pw):
+        """Log in with a password, then ask the server whether this account may
+        use models. Returns the Girder user. Raises ``InferenceError``; a
+        non-member's has ``code == "not_an_inference_user"`` and leaves the
+        account logged in (``loggedIn`` true, ``hasAccess`` false)."""
+        client = self.makeClient(server)
+        self.user = client.login(user, pw)
+        self.client = client
+        self._gate()
+        return self.user
+
+    def connectWithApiKey(self, server, key):
+        """Log in with a saved login's API key (D62), then gate as ``connect``."""
+        client = self.makeClient(server)
+        self.user = client.loginWithApiKey(key)
+        self.client = client
+        self._gate()
+        return self.user
+
+    def _gate(self):
+        self.hasAccess = False
+        self.project = None
+        self.entries, self.problems = [], []
+        self.project = self.client.project()
+        self.hasAccess = True
+
+    def disconnect(self):
+        if self.client is not None:
+            self.client.logout()
+        self.client = None
+        self.user = None
+        self.project = None
+        self.hasAccess = False
+        self.entries, self.problems = [], []
+
+    @property
+    def loggedIn(self):
+        return self.client is not None and self.client.loggedIn
+
+    @property
+    def login(self):
+        return str((self.user or {}).get("login") or "")
+
+    def moduleBlockedReason(self):
+        """Text when the server needs a newer module (``module.min_version``), else ""."""
+        module = (self.project or {}).get("module") or {}
+        needed = str(module.get("min_version") or "").strip()
+        if not needed:
+            return ""
+        try:
+            if mf.parseVersion(needed) > mf.parseVersion(__version__):
+                return ("The server needs Inference Engine {} or newer; this is {}. "
+                        "Update the module to run models.".format(needed, __version__))
+        except mf.ManifestError:
+            return ""
+        return ""
+
+    # ----------------------------------------------------------------- models
+
+    def knownDecoders(self):
+        return decoders.names() if decoders is not None else []
+
+    def refreshModels(self, showOlder=False):
+        """Fetch the model list. Returns the entries to show (newest first)."""
+        if not self.loggedIn:
+            raise InferenceError("Log in first.")
+        rows = self.client.models()
+        self.entries, self.problems = mf.parseList(rows)
+        return mf.visibleEntries(self.entries, showOlder)
+
+    def usableReason(self, entry):
+        """Why this module cannot run ``entry``'s model, or "" when it can."""
+        manifest = getattr(entry, "manifest", entry)
+        try:
+            mf.checkUsable(manifest, __version__, self.knownDecoders())
+        except mf.ManifestError as exc:
+            return str(exc)
+        return ""
+
+    def ensureModel(self, entry, progress=None, cancelled=None, stage=None):
+        """The model ready in the local cache: downloaded (resumably) and every
+        file checked against its sha256, or the copy already here. Safe to call
+        from a worker thread. Raises ``ManifestError`` for a model this module
+        refuses, ``CacheError`` for a bad bundle, ``InferenceError`` for the
+        network (``code == "cancelled"`` when cancelled)."""
+        if isinstance(entry, dict):
+            entry = mf.parseListEntry(entry)
+        mf.checkUsable(entry.manifest, __version__, self.knownDecoders())
+        client = self.client.detached() if self.loggedIn else None
+        if client is None and not self.cache.isReady(entry.name, entry.version):
+            raise InferenceError("Log in to download models.")
+        return self.cache.ensure(client, entry, progress=progress,
+                                 cancelled=cancelled or (lambda: False), stage=stage)
+
+    def cachedModels(self):
+        return self.cache.listCached()
+
+    def deleteModel(self, name, version):
+        self.cache.delete(name, version)
+
+    # ----------------------------------------------------------------- device
+
+    def detectDevice(self, refresh=False):
+        """This computer's PyTorch, CUDA and nnU-Net (``device.detect``), cached."""
+        if device is None:
+            return None
+        if self.deviceInfo is None or refresh:
+            self.deviceInfo = device.detect()
+        return self.deviceInfo
+
+    def chooseDevice(self, choice, manifest=None):
+        """``("cuda"|"cpu", note)`` for the menu's choice and the model's needs."""
+        if device is None:
+            return "cpu", "Device detection is unavailable ({}).".format(_DEVICE_ERROR)
+        info = self.detectDevice()
+        minVram = getattr(manifest, "min_vram_gb", None) if manifest is not None else None
+        return device.chooseDevice(choice or "auto", info, minVram)
+
+    def missingForRun(self, manifest):
+        """What must be installed before a real run, as plain text, or ""."""
+        if stubRunnerOn():
+            return ""
+        info = self.detectDevice()
+        if info is None:
+            return "Device detection is unavailable."
+        missing = []
+        if not info.torchInstalled:
+            missing.append("PyTorch")
+        if not info.nnunetVersion:
+            missing.append("nnU-Net {}".format(manifest.nnunet_version).strip())
+        if not missing:
+            return ""
+        return "Install {} first (under Device).".format(" and ".join(missing))
+
+    # -------------------------------------------------------------------- run
+
+    def startRun(self, volumeNode, cached, device="cpu"):
+        """Write ``volumeNode`` to a temporary NIfTI and start nnU-Net on it in a
+        separate process. Returns at once with the runner; poll with ``pollRun``.
+        The file stays on this computer and is deleted with the run."""
+        if runner is None:
+            raise RuntimeError("The runner is unavailable ({}).".format(_RUNNER_ERROR))
+        if self.runner is not None and not self.pollRun().finished:
+            raise RuntimeError("A run is already in progress.")
+        if volumeNode is None:
+            raise ValueError("Pick an input volume.")
+        mf.checkUsable(cached.manifest, __version__, self.knownDecoders())
+        self.cleanupRun()
+        workDir = tempfile.mkdtemp(prefix="inference-engine-")
+        try:
+            inputDir = os.path.join(workDir, "input")
+            os.makedirs(inputDir)
+            inputPath = os.path.join(inputDir, "case_0000.nii.gz")
+            writeVolume(volumeNode, inputPath)
+            request = runner.requestFor(inputPath, os.path.join(workDir, "output"), cached,
+                                        device)
+            job = runner.runnerFromEnvironment()
+            job.start(request)
+        except BaseException:
+            shutil.rmtree(workDir, ignore_errors=True)
+            raise
+        self.runner = job
+        self.run = {"workDir": workDir, "volumeNode": volumeNode, "cached": cached,
+                    "device": device, "startedAt": time.time()}
+        return job
+
+    def pollRun(self):
+        """The run's ``RunStatus`` (state, progress 0..1 or None, message, log)."""
+        if self.runner is None:
+            return runner.RunStatus(state="idle") if runner is not None else None
+        return self.runner.poll()
+
+    def cancelRun(self):
+        if self.runner is not None:
+            self.runner.cancel()
+
+    def finishRun(self, name=None):
+        """Decode a finished run and load it as a segmentation. Returns the node."""
+        if self.runner is None or self.run is None:
+            raise RuntimeError("No run to finish.")
+        status = self.runner.poll()
+        if status.state != "done":
+            raise RuntimeError(status.message or "The run did not finish.")
+        try:
+            manifest = self.run["cached"].manifest
+            labelPath = runner.decodeOutputs(self.runner.result(), manifest)
+            return self.loadResult(labelPath, manifest, self.run["volumeNode"], name=name)
+        finally:
+            self.cleanupRun()
+
+    def runToCompletion(self, volumeNode, cached, device="cpu", timeout=600.0):
+        """``startRun``, wait, ``finishRun``: for scripts and the self-test.
+        Raises ``RuntimeError`` with the run's message if it does not finish."""
+        job = self.startRun(volumeNode, cached, device)
+        status = job.wait(timeout)
+        if status.state != "done":
+            message = status.message or status.state
+            self.cancelRun()
+            self.cleanupRun()
+            raise RuntimeError("The run {}: {}\n{}".format(status.state, message,
+                                                          status.log or ""))
+        return self.finishRun()
+
+    def cleanupRun(self):
+        """Forget the run and delete its temporary folder (the input NIfTI too)."""
+        if self.run is not None:
+            shutil.rmtree(self.run.get("workDir") or "", ignore_errors=True)
+        self.run = None
+        self.runner = None
+
+    def resultName(self, volumeNode, manifest):
+        base = volumeNode.GetName() if volumeNode is not None else "Volume"
+        return "{} ({} {})".format(base, manifest.displayTitle, manifest.version)
+
+    def loadResult(self, labelPath, manifest, volumeNode=None, name=None):
+        """Load a label map as a segmentation with the manifest's labels and colours.
+
+        One segment per manifest label, in label order, named and coloured from
+        the manifest, each imported from its own 0/1 mask (the SegQueue14 way: no
+        guessing how values map to segments). A label with no voxels is still
+        added, empty, so the list always matches the model card. Values the
+        manifest does not name are dropped. Returns the segmentation node."""
+        import numpy as np
+
+        labelNode = scratch = None
+        try:
+            if labelPath.lower().endswith(".npy"):
+                if volumeNode is None:
+                    raise ValueError("A .npy result needs the input volume for its geometry.")
+                values = np.load(labelPath)
+                labelNode = slicer.mrmlScene.AddNewNodeByClass(
+                    "vtkMRMLLabelMapVolumeNode", "InferenceEngineResult")
+                slicer.util.updateVolumeFromArray(labelNode, values.astype(np.int16))
+                labelNode.CopyOrientation(volumeNode)
+            else:
+                labelNode = slicer.util.loadLabelVolume(labelPath, {"show": False})
+                values = slicer.util.arrayFromVolume(labelNode).copy()
+            segmentationNode = slicer.mrmlScene.AddNewNodeByClass(
+                "vtkMRMLSegmentationNode",
+                name or self.resultName(volumeNode, manifest))
+            segmentationNode.CreateDefaultDisplayNodes()
+            if volumeNode is not None:
+                segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)
+            else:
+                segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(labelNode)
+            scratch = slicer.mrmlScene.AddNewNodeByClass(
+                "vtkMRMLLabelMapVolumeNode", "InferenceEngineClass")
+            logic = slicer.modules.segmentations.logic()
+            segmentation = segmentationNode.GetSegmentation()
+            for value, labelName in sorted(manifest.labels.items()):
+                color = manifest.colors.get(value, (0.5, 0.5, 0.5))
+                segmentId = segmentation.AddEmptySegment(labelName, labelName, list(color))
+                mask = (values == int(value)).astype(np.uint8)
+                if not mask.any():
+                    continue
+                slicer.util.updateVolumeFromArray(scratch, mask)
+                scratch.CopyOrientation(labelNode)
+                target = vtk.vtkStringArray()
+                target.InsertNextValue(segmentId)
+                logic.ImportLabelmapToSegmentationNode(scratch, segmentationNode, target)
+                segment = segmentation.GetSegment(segmentId)
+                if segment is not None:
+                    segment.SetName(labelName)
+                    segment.SetColor(*color)
+            segmentationNode.SetAttribute("InferenceEngine.model", manifest.key)
+            segmentationNode.SetAttribute("InferenceEngine.moduleVersion", __version__)
+            return segmentationNode
+        finally:
+            for node in (labelNode, scratch):
+                if node is not None:
+                    slicer.mrmlScene.RemoveNode(node)
+
+
+def writeVolume(volumeNode, path):
+    """Write a volume to ``path`` without changing the node's own storage (so the
+    scene does not start pointing at a temporary file)."""
+    storage = slicer.vtkMRMLVolumeArchetypeStorageNode()
+    storage.SetFileName(path)
+    storage.SetUseCompression(True)
+    if not storage.WriteData(volumeNode):
+        raise RuntimeError("Could not write the input volume for the model.")
+    return path
+
+
+# =============================================================================
+#  Background work for the panel
+# =============================================================================
+
+
+class _Job:
+    """A function run on a worker thread; the panel polls ``done`` from a timer.
+
+    ``fn(job)`` may set ``job.progress = (done, total)`` and ``job.stage``, and
+    should check ``job.cancelled()``. Its return value lands in ``result``, an
+    exception in ``error``."""
+
+    def __init__(self, fn):
+        self.fn = fn
+        self.done = False
+        self.result = None
+        self.error = None
+        self.progress = (0, 0)
+        self.stage = ""
+        self._cancel = False
+        self.thread = threading.Thread(target=self._main, daemon=True)
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def _main(self):
+        try:
+            self.result = self.fn(self)
+        except BaseException as exc:  # handed to the UI thread
+            self.error = exc
+        finally:
+            self.done = True
+
+    def cancel(self):
+        self._cancel = True
+
+    def cancelled(self):
+        return self._cancel
+
+
+# =============================================================================
+#  Widget
+# =============================================================================
+
+
+class InferenceEngineWidget(ScriptedLoadableModuleWidget):
+    def __init__(self, parent=None):
+        ScriptedLoadableModuleWidget.__init__(self, parent)
+        self.logic = None
+        self._slicerLogo = None
+        self._pendingUpdate = None
+        self._shownEntries = []
+        #: The model download in progress (a ``_Job``), and what to do after it.
+        self._job = None
+        self._afterJob = None
+        self._deviceJob = None
+        self._runStartedAt = None
+        self._cachedModels = []
+        #: A pip install in progress (``qt.QProcess``) and the commands after it.
+        self._installProcess = None
+        self._installQueue = []
+        self._lastInstallProcess = None
+        self.pollTimer = None
+
+    # ------------------------------------------------------------------ setup
+
+    def setup(self):
+        ScriptedLoadableModuleWidget.setup(self)
+        self.logic = InferenceEngineLogic()
+        self.layout.setSpacing(10)
+
+        self._buildUpdateBanner()
+        self._buildAccountSection()
+        self._buildModelSection()
+        self._buildInputSection()
+        self._buildDeviceSection()
+        self._buildRunSection()
+        self._buildDownloadedSection()
+        self._buildFooter()
+        self.layout.addStretch(1)
+
+        self.pollTimer = qt.QTimer()
+        self.pollTimer.setInterval(POLL_MS)
+        self.pollTimer.timeout.connect(self._onPoll)
+
+        problems = [p for p in (_DECODERS_ERROR, _DEVICE_ERROR, _RUNNER_ERROR) if p]
+        if problems:
+            self.runStatus.setText("Part of the module did not load: " + "; ".join(problems))
+        self._refreshDownloaded()
+        self._updateEnabled()
+        if savedlogin.hasSavedLogin(self._settings()):
+            qt.QTimer.singleShot(0, self._autoLogin)
+
+    def _settings(self):
+        """Where settings live (Slicer's, per OS user). The self-test replaces it."""
+        return qt.QSettings()
+
+    # --------------------------------------------------------- update banner
+
+    def _buildUpdateBanner(self):
+        frame = qt.QFrame()
+        frame.setFrameShape(qt.QFrame.StyledPanel)
+        frame.setVisible(False)
+        self.updateBanner = frame
+        layout = qt.QVBoxLayout(frame)
+        layout.setContentsMargins(8, 6, 8, 6)
+        self.updateLabel = qt.QLabel()
+        self.updateLabel.setWordWrap(True)
+        layout.addWidget(self.updateLabel)
+        row = qt.QHBoxLayout()
+        self.updateButton = _primary(qt.QPushButton("Update and restart"))
+        self.updateButton.setToolTip(
+            "Downloads the new version, installs it over this one and restarts Slicer.")
+        self.updateButton.clicked.connect(self.onUpdateNow)
+        row.addWidget(self.updateButton)
+        self.updateNotesButton = _link(qt.QPushButton("What changed"))
+        self.updateNotesButton.clicked.connect(self.onOpenReleaseNotes)
+        row.addWidget(self.updateNotesButton)
+        self.updateLaterButton = _link(qt.QPushButton("Not now"))
+        self.updateLaterButton.clicked.connect(lambda: self.updateBanner.setVisible(False))
+        row.addWidget(self.updateLaterButton)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.updateProgress = qt.QProgressBar()
+        self.updateProgress.setVisible(False)
+        layout.addWidget(self.updateProgress)
+        self.layout.addWidget(frame)
+
+    def _slicerMinorVersion(self):
+        try:
+            return "{}.{}".format(int(slicer.app.majorVersion), int(slicer.app.minorVersion))
+        except Exception:
+            return ""
+
+    def _updateSlicerVersion(self):
+        packaged = None
+        if updater is not None:
+            try:
+                packaged = updater.packagedSlicerVersion(_MODULE_DIR)
+            except Exception:
+                packaged = None
+        return packaged or self._slicerMinorVersion()
+
+    def _checkForUpdateQuietly(self):
+        """The startup check: silent about everything but a real update."""
+        if updater is None:
+            return
+        try:
+            cached = updater.readCache(slicer.util.settingsValue(_SETTING_UPDATE, ""))
+            if updater.cacheIsFresh(cached, UPDATE_CHECK_HOURS * 3600):
+                return
+            release = updater.checkForUpdate(__version__, self._updateSlicerVersion())
+        except Exception:
+            return
+        self._recordCheck(release)
+        if release is not None:
+            self._showUpdate(release)
+
+    def onCheckForUpdates(self):
+        if updater is None:
+            slicer.util.errorDisplay("The updater did not load: {}".format(_UPDATER_ERROR))
+            return
+        with _busy():
+            try:
+                release = updater.checkForUpdate(__version__, self._updateSlicerVersion())
+            except Exception as exc:
+                slicer.util.errorDisplay(str(exc))
+                return
+        self._recordCheck(release)
+        if release is None:
+            slicer.util.infoDisplay(
+                "Inference Engine {} is the newest published version.".format(__version__))
+            return
+        self._showUpdate(release)
+
+    def _recordCheck(self, release):
+        tag = str((release or {}).get("tag_name") or "")
+        self._settings().setValue(_SETTING_UPDATE, json.dumps(
+            {"checkedAt": time.time(), "tag": tag}))
+
+    def _describeRelease(self, release):
+        describe = getattr(updater, "describe", None)
+        if describe is not None:
+            try:
+                return describe(release)
+            except Exception:
+                pass
+        return str(release.get("tag_name") or "?")
+
+    def _showUpdate(self, release):
+        self._pendingUpdate = release
+        ok, reason = updater.canInstall(_MODULE_DIR)
+        self.updateLabel.setText(
+            "<b>Inference Engine {} is available.</b> You are running {}.{}".format(
+                _escape(self._describeRelease(release)), __version__,
+                "" if ok else "<br>{}".format(_escape(reason))))
+        self.updateButton.setEnabled(ok)
+        self.updateNotesButton.setEnabled(bool(release.get("html_url")))
+        self.updateBanner.setVisible(True)
+
+    def onOpenReleaseNotes(self):
+        url = str((self._pendingUpdate or {}).get("html_url") or "")
+        if url:
+            qt.QDesktopServices.openUrl(qt.QUrl(url))
+
+    def onUpdateNow(self):
+        release = self._pendingUpdate
+        if not release or updater is None:
+            return
+        ok, reason = updater.canInstall(_MODULE_DIR)
+        if not ok:
+            slicer.util.errorDisplay(reason)
+            return
+        asset = updater.assetFor(release, self._updateSlicerVersion())
+        if asset is None:
+            slicer.util.errorDisplay("That release has no archive for Slicer {}.".format(
+                self._updateSlicerVersion()))
+            return
+        if self._busyWithWork():
+            slicer.util.errorDisplay("Wait for the current download or run to finish.")
+            return
+        if not slicer.util.confirmYesNoDisplay(
+                "Install Inference Engine {} and restart Slicer?".format(
+                    self._describeRelease(release))):
+            return
+        self.updateProgress.setVisible(True)
+        self.updateProgress.setValue(0)
+        self.updateButton.setEnabled(False)
+        staging = tempfile.mkdtemp(prefix="inference-engine-update-")
+        try:
+            with _busy():
+                archive = os.path.join(staging, str(asset.get("name") or "update.zip"))
+                updater.downloadAsset(asset, archive, progress=_progressInto(self.updateProgress))
+                backup = updater.installArchive(archive, _MODULE_DIR, self._updateSlicerVersion())
+        except Exception as exc:
+            slicer.util.errorDisplay(
+                "The update failed:\n\n{}\n\nThe previous version is still installed.".format(
+                    exc))
+            return
+        finally:
+            self.updateProgress.setVisible(False)
+            self.updateButton.setEnabled(True)
+            shutil.rmtree(staging, ignore_errors=True)
+        self._settings().remove(_SETTING_UPDATE)
+        self.updateBanner.setVisible(False)
+        if slicer.util.confirmOkCancelDisplay(
+                "Inference Engine {} is installed.\n\nSlicer needs to restart to load it. "
+                "The previous version was backed up to:\n{}".format(
+                    self._describeRelease(release), backup)):
+            self._restartSlicer()
+
+    def _restartSlicer(self):
+        for restart in (getattr(slicer.util, "restart", None),
+                        getattr(slicer.app, "restart", None)):
+            if restart is None:
+                continue
+            try:
+                restart()
+                return
+            except Exception:
+                continue
+        slicer.util.infoDisplay("Please close and reopen Slicer to finish the update.")
+
+    # --------------------------------------------------------------- branding
+
+    def enter(self):
+        if self.logic is None:
+            return
+        self._applyPanelBranding()
+        self._selectCurrentVolume(onlyIfEmpty=True)
+        qt.QTimer.singleShot(UPDATE_CHECK_DELAY_MS, self._checkForUpdateQuietly)
+
+    def exit(self):
+        self._restorePanelBranding()
+
+    def cleanup(self):
+        if self.pollTimer is not None:
+            self.pollTimer.stop()
+        if self._job is not None:
+            self._job.cancel()
+        if self._installProcess is not None:
+            self._installProcess.kill()
+        if self.logic is not None and self.logic.runner is not None:
+            self.logic.cancelRun()
+        self._restorePanelBranding()
+
+    def _logoLabel(self):
+        try:
+            main = slicer.util.mainWindow()
+        except Exception:
+            return None
+        if main is None:
+            return None
+        label = main.findChild(qt.QLabel, _LOGO_LABEL_NAME)
+        if label is not None:
+            return label
+        dock = main.findChild(qt.QDockWidget, _PANEL_DOCK_NAME)
+        widget = dock.titleBarWidget() if dock is not None else None
+        return widget if hasattr(widget, "setPixmap") else None
+
+    def _applyPanelBranding(self):
+        """The Bradensbay wordmark in place of Slicer's logo, as SegQueue14 does."""
+        label = self._logoLabel()
+        if label is None:
+            return
+        if self._slicerLogo is None:
+            try:
+                self._slicerLogo = qt.QPixmap(label.pixmap)
+            except Exception:
+                self._slicerLogo = qt.QPixmap()
+        wordmark = self._wordmarkPixmap()
+        if wordmark is None:
+            return
+        label.setPixmap(wordmark)
+        label.setToolTip("Inference Engine {} - Bradensbay".format(__version__))
+
+    def _restorePanelBranding(self):
+        label = self._logoLabel()
+        if label is None or self._slicerLogo is None:
+            return
+        try:
+            if self._slicerLogo.isNull():
+                label.clear()
+            else:
+                label.setPixmap(self._slicerLogo)
+            label.setToolTip("")
+        except Exception:
+            pass
+
+    def _wordmarkPixmap(self):
+        dark = False
+        try:
+            dark = slicer.app.palette().color(qt.QPalette.Window).lightness() < 128
+        except Exception:
+            pass
+        path = os.path.join(_RESOURCES, "Icons",
+                            "wordmark-dark.png" if dark else "wordmark-light.png")
+        if not os.path.isfile(path):
+            return None
+        pixmap = qt.QPixmap(path)
+        if pixmap.isNull():
+            return None
+        height, ratio = 0, 1.0
+        original = self._slicerLogo
+        if original is not None and not original.isNull():
+            height = int(original.height())
+            try:
+                ratio = float(original.devicePixelRatio()) or 1.0
+            except Exception:
+                ratio = 1.0
+        if height <= 0:
+            height, ratio = 24, 1.0
+        pixmap = pixmap.scaledToHeight(height, qt.Qt.SmoothTransformation)
+        try:
+            pixmap.setDevicePixelRatio(ratio)
+        except Exception:
+            pass
+        return pixmap
+
+    # ---------------------------------------------------------------- account
+
+    def _buildAccountSection(self):
+        self.layout.addWidget(_heading("Account"))
+
+        self.loginForm = qt.QWidget()
+        form = qt.QFormLayout(self.loginForm)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.serverEdit = qt.QLineEdit(
+            slicer.util.settingsValue(_SETTING_SERVER, DEFAULT_SERVER_URL))
+        self.serverEdit.setToolTip("The model server. /api/v1 is added automatically.")
+        form.addRow("Server", self.serverEdit)
+        self.userEdit = qt.QLineEdit()
+        self.userEdit.setPlaceholderText("Username")
+        self.userEdit.returnPressed.connect(self.onLogin)
+        form.addRow("Username", self.userEdit)
+        self.passwordEdit = qt.QLineEdit()
+        self.passwordEdit.setEchoMode(qt.QLineEdit.Password)
+        self.passwordEdit.setPlaceholderText("Password")
+        self.passwordEdit.setToolTip("Never saved.")
+        self.passwordEdit.returnPressed.connect(self.onLogin)
+        form.addRow("Password", self.passwordEdit)
+        self.stayLoggedInCheck = qt.QCheckBox(savedlogin.STAY_LOGGED_IN)
+        self.stayLoggedInCheck.setToolTip(savedlogin.STAY_LOGGED_IN_TIP)
+        form.addRow(self.stayLoggedInCheck)
+        self.loginButton = _primary(qt.QPushButton("Log in"))
+        self.loginButton.clicked.connect(self.onLogin)
+        form.addRow(self.loginButton)
+        self.layout.addWidget(self.loginForm)
+
+        self.accountRow = qt.QWidget()
+        row = qt.QHBoxLayout(self.accountRow)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.accountLabel = qt.QLabel("")
+        row.addWidget(self.accountLabel, 1)
+        self.forgetButton = _link(qt.QPushButton(savedlogin.FORGET_ME))
+        self.forgetButton.setToolTip("Deletes the saved login on this computer and the server.")
+        self.forgetButton.clicked.connect(self.onForgetMe)
+        row.addWidget(self.forgetButton)
+        self.logoutButton = _link(qt.QPushButton("Log out"))
+        self.logoutButton.clicked.connect(self.onLogout)
+        row.addWidget(self.logoutButton)
+        self.accountRow.setVisible(False)
+        self.layout.addWidget(self.accountRow)
+
+        self.loginStatus = _caption("")
+        self.loginStatus.setVisible(False)
+        self.layout.addWidget(self.loginStatus)
+
+        self.noAccessLabel = qt.QLabel(
+            "<b>{}</b><br>{}".format(NO_ACCESS_TEXT, NO_ACCESS_DETAIL))
+        self.noAccessLabel.setWordWrap(True)
+        _tint(self.noAccessLabel, "warn")
+        self.noAccessLabel.setVisible(False)
+        self.layout.addWidget(self.noAccessLabel)
+
+    def onLogin(self):
+        server = self.serverEdit.text.strip() or DEFAULT_SERVER_URL
+        username = self.userEdit.text.strip()
+        if not username:
+            self._loginMessage("Enter your username.")
+            return
+        password = self.passwordEdit.text
+        self.passwordEdit.setText("")
+        with _busy():
+            try:
+                self.logic.connect(server, username, password)
+            except InferenceError as exc:
+                if exc.noAccess and self.logic.loggedIn:
+                    self._settings().setValue(_SETTING_SERVER, server)
+                    self._loggedIn(saved=False)
+                    return
+                self.logic.disconnect()
+                self._loginMessage(str(exc))
+                return
+        self._settings().setValue(_SETTING_SERVER, server)
+        if self.stayLoggedInCheck.checked:
+            error = savedlogin.trySaveLogin(self._settings(), self.logic.client, server,
+                                            socket.gethostname())
+            if error:
+                slicer.util.warningDisplay(error)
+        self._loggedIn(saved=False)
+
+    def _loginMessage(self, text):
+        self.loginStatus.setText(text)
+        self.loginStatus.setVisible(bool(text))
+
+    def _autoLogin(self):
+        if self.logic is None or self.logic.loggedIn:
+            return
+        settings = self._settings()
+        saved = savedlogin.savedLogin(settings)
+        if saved is None:
+            return
+        self.serverEdit.setText(saved["serverUrl"])
+        self.userEdit.setText(saved["login"])
+        self._loginMessage("Logging in as {}...".format(saved["login"] or "you"))
+        with _busy():
+            outcome, _user, message = savedlogin.autoLogin(settings,
+                                                           self.logic.connectWithApiKey)
+        if outcome == savedlogin.AUTO_OK or (
+                outcome == savedlogin.AUTO_NO_ACCESS and self.logic.loggedIn):
+            self._loggedIn(saved=True)
+            return
+        self.logic.disconnect()
+        self._loginMessage({
+            savedlogin.AUTO_EXPIRED: savedlogin.EXPIRED_MESSAGE,
+            savedlogin.AUTO_UNREACHABLE: savedlogin.UNREACHABLE_MESSAGE,
+        }.get(outcome, message or "Saved login failed, please log in."))
+        self._updateEnabled()
+
+    def _loggedIn(self, saved):
+        self._loginMessage("")
+        login = self.logic.login or self.userEdit.text.strip()
+        self.accountLabel.setText("Logged in as <b>{}</b>".format(_escape(login)))
+        self.accountLabel.setToolTip("{}{}".format(
+            self.logic.client.baseUrl if self.logic.client else "",
+            " (saved login on this computer)" if saved else ""))
+        self.loginForm.setVisible(False)
+        self.accountRow.setVisible(True)
+        self.forgetButton.setVisible(savedlogin.hasSavedLogin(self._settings()))
+        self.noAccessLabel.setVisible(not self.logic.hasAccess)
+        if self.logic.hasAccess:
+            blocked = self.logic.moduleBlockedReason()
+            if blocked:
+                self.runStatus.setText(blocked)
+                qt.QTimer.singleShot(0, self._checkForUpdateQuietly)
+            self.onRefreshModels()
+            self._startDeviceDetection()
+        self._updateEnabled()
+
+    def onLogout(self):
+        if self._busyWithWork():
+            slicer.util.errorDisplay("Wait for the current download or run to finish.")
+            return
+        self._logOut()
+
+    def onForgetMe(self):
+        if self._busyWithWork():
+            slicer.util.errorDisplay("Wait for the current download or run to finish.")
+            return
+        with _busy():
+            savedlogin.forget(self._settings(), self.logic.client, self.logic.makeClient)
+        self._logOut()
+
+    def _logOut(self):
+        self.logic.disconnect()
+        self.loginForm.setVisible(True)
+        self.accountRow.setVisible(False)
+        self.noAccessLabel.setVisible(False)
+        self._loginMessage("")
+        self._shownEntries = []
+        self._fillModelTable()
+        self._updateEnabled()
+
+    # ----------------------------------------------------------------- models
+
+    def _buildModelSection(self):
+        self.modelSection = qt.QWidget()
+        layout = qt.QVBoxLayout(self.modelSection)
+        layout.setContentsMargins(0, 0, 0, 0)
+        header = qt.QHBoxLayout()
+        header.addWidget(_heading("Model"), 1)
+        self.showOlderCheck = qt.QCheckBox("Show older models")
+        self.showOlderCheck.setChecked(settingIsOn(
+            slicer.util.settingsValue(_SETTING_SHOW_OLDER, False)))
+        self.showOlderCheck.toggled.connect(self.onShowOlderToggled)
+        header.addWidget(self.showOlderCheck)
+        self.refreshButton = _link(qt.QPushButton("Refresh"))
+        self.refreshButton.clicked.connect(self.onRefreshModels)
+        header.addWidget(self.refreshButton)
+        layout.addLayout(header)
+
+        table = qt.QTableWidget()
+        table.setColumnCount(4)
+        table.setHorizontalHeaderLabels(["Model", "Version", "Size", "Status"])
+        table.setSelectionBehavior(qt.QAbstractItemView.SelectRows)
+        table.setSelectionMode(qt.QAbstractItemView.SingleSelection)
+        table.setEditTriggers(qt.QAbstractItemView.NoEditTriggers)
+        table.verticalHeader().setVisible(False)
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
+        table.horizontalHeader().setStretchLastSection(False)
+        table.horizontalHeader().setSectionResizeMode(0, qt.QHeaderView.Stretch)
+        for column in (1, 2, 3):
+            table.horizontalHeader().setSectionResizeMode(
+                column, qt.QHeaderView.ResizeToContents)
+        table.setMinimumHeight(110)
+        table.setMaximumHeight(180)
+        table.itemSelectionChanged.connect(self.onModelSelected)
+        self.modelTable = table
+        layout.addWidget(table)
+
+        self.modelDetails = _caption("Log in to see the models.")
+        self.modelDetails.setTextFormat(qt.Qt.RichText)
+        layout.addWidget(self.modelDetails)
+        self.layout.addWidget(self.modelSection)
+
+    def onShowOlderToggled(self, on):
+        self._settings().setValue(_SETTING_SHOW_OLDER, bool(on))
+        if self.logic.loggedIn and self.logic.hasAccess:
+            self._shownEntries = mf.visibleEntries(self.logic.entries, bool(on))
+            self._fillModelTable()
+
+    def onRefreshModels(self):
+        if not (self.logic.loggedIn and self.logic.hasAccess):
+            return
+        with _busy():
+            try:
+                self._shownEntries = self.logic.refreshModels(bool(self.showOlderCheck.checked))
+            except InferenceError as exc:
+                if exc.noAccess:
+                    self.logic.hasAccess = False
+                    self.noAccessLabel.setVisible(True)
+                    self._shownEntries = []
+                else:
+                    self.modelDetails.setText(_escape(str(exc)))
+                self._fillModelTable()
+                self._updateEnabled()
+                return
+        self._fillModelTable()
+
+    def _statusText(self, entry):
+        if self.logic.usableReason(entry):
+            return "Not usable"
+        if self.logic.cache.isReady(entry.name, entry.version):
+            return "Downloaded"
+        if entry.deprecated:
+            return "Older"
+        if self.logic.cache.partialBytes(entry.name, entry.version):
+            return "Partly downloaded"
+        return "Available"
+
+    def _fillModelTable(self):
+        previous = self._selectedEntry()
+        table = self.modelTable
+        table.blockSignals(True)
+        table.setRowCount(0)
+        for entry in self._shownEntries:
+            row = table.rowCount
+            table.insertRow(row)
+            cells = (entry.manifest.displayTitle, entry.version,
+                     mf.formatSize(entry.size_bytes), self._statusText(entry))
+            for column, text in enumerate(cells):
+                item = qt.QTableWidgetItem(text)
+                if column == 0:
+                    item.setToolTip(entry.manifest.description or entry.key)
+                table.setItem(row, column, item)
+        table.blockSignals(False)
+        selectRow = 0 if self._shownEntries else -1
+        if previous is not None:
+            for index, entry in enumerate(self._shownEntries):
+                if entry.key == previous.key:
+                    selectRow = index
+        if selectRow >= 0:
+            table.selectRow(selectRow)
+        if not self._shownEntries:
+            if not self.logic.loggedIn:
+                self.modelDetails.setText("Log in to see the models.")
+            elif not self.logic.hasAccess:
+                self.modelDetails.setText("")
+            else:
+                self.modelDetails.setText("No models have been released yet.")
+        self.onModelSelected()
+
+    def _selectedEntry(self):
+        rows = self.modelTable.selectionModel().selectedRows() if \
+            self.modelTable.selectionModel() else []
+        if not rows:
+            return None
+        index = rows[0].row()
+        if 0 <= index < len(self._shownEntries):
+            return self._shownEntries[index]
+        return None
+
+    def onModelSelected(self):
+        entry = self._selectedEntry()
+        if entry is not None:
+            self.modelDetails.setText(self._detailsText(entry))
+        self._updateDevice()
+        self._updateEnabled()
+
+    def _detailsText(self, entry):
+        m = entry.manifest
+        lines = []
+        if m.description:
+            lines.append(_escape(m.description))
+        lines.append("Labels: {}".format(_escape(mf.labelSummary(m))))
+        facts = ["{} input".format(_escape(m.modality))]
+        if m.min_vram_gb:
+            facts.append("needs {:g} GB of GPU memory".format(m.min_vram_gb))
+        if m.license:
+            facts.append("license: {}".format(_escape(m.license)))
+        lines.append(", ".join(facts))
+        if entry.notes:
+            lines.append("Notes: {}".format(_escape(entry.notes)))
+        if entry.deprecated:
+            lines.append("An older release.")
+        reason = self.logic.usableReason(entry)
+        if reason:
+            lines.append("<span style='color:{}'>{}</span>".format(
+                _themeColours()["warn"], _escape(reason)))
+        return "<br>".join(lines)
+
+    # ------------------------------------------------------------------ input
+
+    def _buildInputSection(self):
+        self.layout.addWidget(_heading("Input"))
+        self.volumeSelector = slicer.qMRMLNodeComboBox()
+        self.volumeSelector.nodeTypes = ["vtkMRMLScalarVolumeNode"]
+        self.volumeSelector.addAttribute("vtkMRMLScalarVolumeNode", "LabelMap", 0)
+        self.volumeSelector.selectNodeUponCreation = True
+        self.volumeSelector.addEnabled = False
+        self.volumeSelector.removeEnabled = False
+        self.volumeSelector.noneEnabled = True
+        self.volumeSelector.showHidden = False
+        self.volumeSelector.setMRMLScene(slicer.mrmlScene)
+        self.volumeSelector.setToolTip(
+            "The CT to segment. It stays on this computer; nothing is uploaded.")
+        self.volumeSelector.currentNodeChanged.connect(self.onVolumeChanged)
+        self.layout.addWidget(self.volumeSelector)
+        self._selectCurrentVolume(onlyIfEmpty=False)
+
+    def _selectCurrentVolume(self, onlyIfEmpty=True):
+        """Pick the volume shown in the views, unless one is already chosen."""
+        if onlyIfEmpty and self.volumeSelector.currentNode() is not None:
+            return
+        try:
+            selection = slicer.app.applicationLogic().GetSelectionNode()
+            volumeId = selection.GetActiveVolumeID() if selection else None
+        except Exception:
+            volumeId = None
+        node = slicer.mrmlScene.GetNodeByID(volumeId) if volumeId else None
+        if node is not None:
+            self.volumeSelector.setCurrentNode(node)
+
+    def onVolumeChanged(self, _node=None):
+        self._updateEnabled()
+
+    # ----------------------------------------------------------------- device
+
+    def _buildDeviceSection(self):
+        self.layout.addWidget(_heading("Device"))
+        self.deviceCombo = qt.QComboBox()
+        for label, choice in DEVICE_CHOICES:
+            self.deviceCombo.addItem(label, choice)
+        saved = str(slicer.util.settingsValue(_SETTING_DEVICE, "auto") or "auto")
+        for index, (_label, choice) in enumerate(DEVICE_CHOICES):
+            if choice == saved:
+                self.deviceCombo.setCurrentIndex(index)
+        self.deviceCombo.currentIndexChanged.connect(self.onDeviceChanged)
+        self.layout.addWidget(self.deviceCombo)
+        self.deviceNote = _caption("Checking this computer...")
+        self.layout.addWidget(self.deviceNote)
+
+        row = qt.QHBoxLayout()
+        self.installTorchButton = qt.QPushButton("Install PyTorch")
+        self.installTorchButton.clicked.connect(self.onInstallTorch)
+        row.addWidget(self.installTorchButton)
+        self.installNnunetButton = qt.QPushButton("Install nnU-Net")
+        self.installNnunetButton.clicked.connect(self.onInstallNnunet)
+        row.addWidget(self.installNnunetButton)
+        row.addStretch(1)
+        self.layout.addLayout(row)
+        self.installTorchButton.setVisible(False)
+        self.installNnunetButton.setVisible(False)
+
+    def _deviceChoice(self):
+        index = max(0, int(self.deviceCombo.currentIndex))
+        return DEVICE_CHOICES[min(index, len(DEVICE_CHOICES) - 1)][1]
+
+    def onDeviceChanged(self, _index=None):
+        self._settings().setValue(_SETTING_DEVICE, self._deviceChoice())
+        self._updateDevice()
+
+    def _startDeviceDetection(self, refresh=False):
+        """Detect PyTorch and the GPU off the UI thread (it starts a Python)."""
+        if device is None or self._deviceJob is not None:
+            return
+        if self.logic.deviceInfo is not None and not refresh:
+            self._updateDevice()
+            return
+        self.deviceNote.setText("Checking this computer...")
+        self._deviceJob = _Job(lambda job: self.logic.detectDevice(refresh=True)).start()
+        self.pollTimer.start()
+
+    def _updateDevice(self):
+        info = self.logic.deviceInfo
+        if device is None:
+            self.deviceNote.setText("Device detection did not load: {}".format(_DEVICE_ERROR))
+            return
+        if info is None:
+            return
+        macos = info.platform == "macos"
+        model = self.deviceCombo.model()
+        try:
+            model.item(1).setEnabled(not macos)
+        except Exception:
+            pass
+        if macos and self._deviceChoice() == "cuda":
+            self.deviceCombo.setCurrentIndex(0)
+        entry = self._selectedEntry()
+        manifest = entry.manifest if entry is not None else None
+        chosen, note = self.logic.chooseDevice(self._deviceChoice(), manifest)
+        lines = [_escape(info.summary())]
+        if note:
+            lines.append(_escape(note))
+        elif manifest is not None:
+            lines.append(_escape(device.vramText(info, manifest.min_vram_gb)))
+        self.deviceNote.setText("<br>".join(lines))
+        torchPlan, nnunetPlan = self._installPlans(info, manifest)
+        self.installTorchButton.setVisible(torchPlan is not None and torchPlan.needed)
+        if torchPlan is not None:
+            self.installTorchButton.setToolTip(torchPlan.description)
+        self.installNnunetButton.setVisible(nnunetPlan is not None and nnunetPlan.needed)
+        if nnunetPlan is not None:
+            self.installNnunetButton.setText("Install nnU-Net {}".format(
+                manifest.nnunet_version))
+            self.installNnunetButton.setToolTip(nnunetPlan.description)
+
+    def _installPlans(self, info, manifest):
+        torchPlan = nnunetPlan = None
+        try:
+            torchPlan = device.torchInstallPlan(info)
+        except Exception:
+            torchPlan = None
+        if manifest is not None and manifest.nnunet_version:
+            try:
+                nnunetPlan = device.nnunetInstallPlan(manifest.nnunet_version, info)
+            except Exception:
+                nnunetPlan = None
+        return torchPlan, nnunetPlan
+
+    def onInstallTorch(self):
+        info = self.logic.detectDevice()
+        if info is None:
+            return
+        self._runInstall(device.torchInstallPlan(info))
+
+    def onInstallNnunet(self):
+        entry = self._selectedEntry()
+        if entry is None or not entry.manifest.nnunet_version:
+            return
+        info = self.logic.detectDevice()
+        if info is not None and not info.torchInstalled:
+            slicer.util.errorDisplay("Install PyTorch first: nnU-Net needs it.")
+            return
+        self._runInstall(device.nnunetInstallPlan(entry.manifest.nnunet_version, info))
+
+    def _runInstall(self, plan):
+        """Run an install plan with its output in Details.
+
+        A pip plan runs its command lines one after another in a ``qt.QProcess``,
+        so Slicer stays responsive; only the PyTorch extension's installer
+        (``kind == "pytorchutils"``) runs in-process, under a wait cursor."""
+        if not plan.needed:
+            self._updateDevice()
+            return
+        if self._installProcess is not None:
+            return
+        if not slicer.util.confirmOkCancelDisplay(
+                "{}\n\nThis downloads packages from the internet and can take several "
+                "minutes.".format(plan.description)):
+            return
+        self.logView.clear()
+        self._setDetailsVisible(True)
+        self.runStatus.setText("Installing. This can take several minutes...")
+        pythonExe = runner.defaultPythonExe() if runner is not None else sys.executable
+        if plan.kind == "pytorchutils":
+            def log(line):
+                self.logView.appendPlainText(str(line))
+                slicer.app.processEvents()
+
+            try:
+                with _busy():
+                    plan.run(pythonExe, log)
+            except Exception as exc:
+                log(str(exc))
+                self._installFinished(False)
+                return
+            self._installFinished(True)
+            return
+        self._installQueue = [list(c) for c in plan.commandLines(pythonExe)]
+        self._nextInstallCommand()
+
+    def _nextInstallCommand(self):
+        if not self._installQueue:
+            self._installFinished(True)
+            return
+        command = self._installQueue.pop(0)
+        self.logView.appendPlainText("$ " + " ".join(command))
+        process = qt.QProcess()
+        process.setProcessChannelMode(qt.QProcess.MergedChannels)
+        process.readyReadStandardOutput.connect(self._onInstallOutput)
+        process.finished.connect(self._onInstallCommandFinished)
+        self._installProcess = process
+        self._updateEnabled()
+        process.start(command[0], command[1:])
+
+    def _onInstallOutput(self):
+        if self._installProcess is None:
+            return
+        data = self._installProcess.readAllStandardOutput()
+        try:
+            text = bytes(data).decode("utf-8", "replace")
+        except Exception:
+            text = str(data)
+        if text.strip():
+            self.logView.appendPlainText(text.rstrip())
+
+    def _onInstallCommandFinished(self, *args):
+        process, self._installProcess = self._installProcess, None
+        # Kept until the next install: freeing a QProcess inside its own
+        # finished signal can crash Qt.
+        self._lastInstallProcess = process
+        code = int(process.exitCode()) if process is not None else 1
+        ok = process is not None and code == 0 and \
+            process.exitStatus() == qt.QProcess.NormalExit
+        if not ok:
+            self.logView.appendPlainText("Exited with code {}.".format(code))
+            self._installQueue = []
+            self._installFinished(False)
+            return
+        self._nextInstallCommand()
+
+    def _installFinished(self, ok):
+        self._installProcess = None
+        self.runStatus.setText("Installed." if ok else "The install failed. See Details.")
+        self.logic.deviceInfo = None
+        self._startDeviceDetection(refresh=True)
+        self._updateEnabled()
+
+    # -------------------------------------------------------------------- run
+
+    def _buildRunSection(self):
+        self.runButton = _primary(qt.QPushButton("Run"))
+        self.runButton.setToolTip(
+            "Downloads the model if needed, then segments the input on this computer.")
+        self.runButton.clicked.connect(self.onRun)
+        self.layout.addWidget(self.runButton)
+
+        row = qt.QHBoxLayout()
+        self.progressBar = qt.QProgressBar()
+        self.progressBar.setTextVisible(False)
+        self.progressBar.setMaximumHeight(8)
+        self.progressBar.setVisible(False)
+        row.addWidget(self.progressBar, 1)
+        self.cancelButton = _link(qt.QPushButton("Cancel"))
+        self.cancelButton.clicked.connect(self.onCancel)
+        self.cancelButton.setVisible(False)
+        row.addWidget(self.cancelButton)
+        self.layout.addLayout(row)
+
+        statusRow = qt.QHBoxLayout()
+        self.runStatus = _caption("")
+        statusRow.addWidget(self.runStatus, 1)
+        self.detailsButton = _link(qt.QPushButton("Details"))
+        self.detailsButton.clicked.connect(self.onToggleDetails)
+        statusRow.addWidget(self.detailsButton)
+        self.layout.addLayout(statusRow)
+        self.logView = qt.QPlainTextEdit()
+        self.logView.setReadOnly(True)
+        self.logView.setMaximumHeight(140)
+        self.logView.setVisible(False)
+        self.layout.addWidget(self.logView)
+
+    def onToggleDetails(self):
+        self._setDetailsVisible(not self.logView.visible)
+
+    def _setDetailsVisible(self, on):
+        self.logView.setVisible(bool(on))
+        self.detailsButton.setText("Hide details" if on else "Details")
+
+    def _busyWithWork(self):
+        return self._job is not None or self._installProcess is not None or (
+            self.logic is not None and self.logic.runner is not None)
+
+    def onRun(self):
+        entry = self._selectedEntry()
+        volumeNode = self.volumeSelector.currentNode()
+        if entry is None or volumeNode is None or self._busyWithWork():
+            return
+        reason = self.logic.usableReason(entry) or self.logic.moduleBlockedReason()
+        if reason:
+            slicer.util.errorDisplay(reason)
+            return
+        with _busy():
+            missing = self.logic.missingForRun(entry.manifest)
+        if missing:
+            self._updateDevice()
+            self.runStatus.setText(missing)
+            return
+        if self.logic.cache.isReady(entry.name, entry.version):
+            self._startRun(entry, volumeNode)
+            return
+        self._startDownload(entry, then=lambda cached: self._startRun(entry, volumeNode,
+                                                                      cached))
+
+    def _startDownload(self, entry, then=None):
+        logic = self.logic
+
+        def work(job):
+            def progress(done, total):
+                job.progress = (done, total)
+
+            def stage(text):
+                job.stage = text
+
+            return logic.ensureModel(entry, progress=progress, cancelled=job.cancelled,
+                                     stage=stage)
+
+        self._job = _Job(work).start()
+        self._afterJob = then
+        self._showProgress("Downloading {} {}".format(entry.manifest.displayTitle,
+                                                       entry.version))
+        self.pollTimer.start()
+        self._updateEnabled()
+
+    def onDownload(self):
+        entry = self._selectedEntry()
+        if entry is None or self._busyWithWork():
+            return
+        reason = self.logic.usableReason(entry)
+        if reason:
+            slicer.util.errorDisplay(reason)
+            return
+        self._startDownload(entry)
+
+    def _startRun(self, entry, volumeNode, cached=None):
+        try:
+            if cached is None:
+                cached = self.logic.cache.load(entry.name, entry.version)
+            chosen, note = self.logic.chooseDevice(self._deviceChoice(), cached.manifest)
+            self.logView.clear()
+            self.logic.startRun(volumeNode, cached, chosen)
+        except Exception as exc:
+            self._hideProgress()
+            self.runStatus.setText("Could not start: {}".format(exc))
+            self._updateEnabled()
+            return
+        self._runStartedAt = time.time()
+        where = "the GPU" if chosen == "cuda" else "the CPU"
+        self._showProgress("Running on {}{}".format(where, ". " + note if note and
+                                                     chosen == "cpu" else ""))
+        self.pollTimer.start()
+        self._updateEnabled()
+
+    def onCancel(self):
+        if self._job is not None:
+            self._job.cancel()
+            self.runStatus.setText("Cancelling...")
+        elif self.logic.runner is not None:
+            self.logic.cancelRun()
+            self.runStatus.setText("Cancelling...")
+
+    def _showProgress(self, text):
+        self.progressBar.setRange(0, 0)
+        self.progressBar.setVisible(True)
+        self.cancelButton.setVisible(True)
+        self.runStatus.setText(text)
+
+    def _hideProgress(self):
+        self.progressBar.setVisible(False)
+        self.cancelButton.setVisible(False)
+
+    def _onPoll(self):
+        """The one timer: device detection, the download, then the run."""
+        active = False
+        if self._deviceJob is not None:
+            if self._deviceJob.done:
+                self._deviceJob = None
+                self._updateDevice()
+                self._updateEnabled()
+            else:
+                active = True
+        if self._job is not None:
+            active = self._pollDownload() or active
+        if self.logic.runner is not None:
+            active = self._pollRun() or active
+        if not active:
+            self.pollTimer.stop()
+
+    def _pollDownload(self):
+        job = self._job
+        if not job.done:
+            done, total = job.progress
+            if total:
+                self.progressBar.setRange(0, 1000)
+                self.progressBar.setValue(int(1000.0 * done / max(1, total)))
+                self.runStatus.setText("{} {} of {}".format(
+                    job.stage or "Downloading", mf.formatSize(done), mf.formatSize(total)))
+            elif job.stage == "Checking":
+                self.progressBar.setRange(0, 0)
+                self.runStatus.setText("Checking the model files...")
+            return True
+        self._job = None
+        then, self._afterJob = self._afterJob, None
+        self._refreshDownloaded()
+        self._fillModelTable()
+        if job.error is not None:
+            self._hideProgress()
+            error = job.error
+            if getattr(error, "code", None) == "cancelled":
+                self.runStatus.setText("Download paused. Run again to continue.")
+            else:
+                self.runStatus.setText("Download failed: {}".format(error))
+            self._updateEnabled()
+            return False
+        if then is not None:
+            then(job.result)
+            return self.logic.runner is not None
+        self._hideProgress()
+        self.runStatus.setText("{} is downloaded and checked.".format(job.result.key))
+        self._updateEnabled()
+        return False
+
+    def _pollRun(self):
+        status = self.logic.pollRun()
+        if status.log:
+            text = status.log if isinstance(status.log, str) else "\n".join(status.log)
+            if text != self.logView.toPlainText():
+                self.logView.setPlainText(text)
+        if not status.finished:
+            if status.progress is not None:
+                self.progressBar.setRange(0, 1000)
+                self.progressBar.setValue(int(1000 * status.progress))
+            if status.message:
+                elapsed = int(time.time() - (self._runStartedAt or time.time()))
+                self.runStatus.setText("{} ({}:{:02d})".format(
+                    status.message, elapsed // 60, elapsed % 60))
+            return True
+        self._hideProgress()
+        if status.state == "done":
+            try:
+                with _busy():
+                    node = self.logic.finishRun()
+                self._showResult(node)
+                elapsed = int(time.time() - (self._runStartedAt or time.time()))
+                self.runStatus.setText("Done in {}:{:02d}: {}".format(
+                    elapsed // 60, elapsed % 60, node.GetName()))
+            except Exception as exc:
+                traceback.print_exc()
+                self.runStatus.setText("The result could not be loaded: {}".format(exc))
+        elif status.state == "cancelled":
+            self.logic.cleanupRun()
+            self.runStatus.setText("Cancelled.")
+        else:
+            self.logic.cleanupRun()
+            self.runStatus.setText("The run failed: {}".format(
+                status.message or "see Details"))
+            self._setDetailsVisible(True)
+        self._updateEnabled()
+        return False
+
+    def _showResult(self, segmentationNode):
+        """Show the new segmentation over its CT, in 2D and 3D."""
+        volumeNode = self.volumeSelector.currentNode()
+        try:
+            if volumeNode is not None:
+                slicer.util.setSliceViewerLayers(background=volumeNode, fit=False)
+            segmentationNode.CreateClosedSurfaceRepresentation()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------ downloaded models
+
+    def _buildDownloadedSection(self):
+        box = ctk.ctkCollapsibleButton()
+        box.text = "Downloaded models"
+        box.collapsed = True
+        self.downloadedBox = box
+        layout = qt.QVBoxLayout(box)
+        self.downloadedList = qt.QListWidget()
+        self.downloadedList.setMaximumHeight(110)
+        self.downloadedList.itemSelectionChanged.connect(self._updateEnabled)
+        layout.addWidget(self.downloadedList)
+        row = qt.QHBoxLayout()
+        self.cacheLabel = _caption("")
+        row.addWidget(self.cacheLabel, 1)
+        self.downloadButton = _link(qt.QPushButton("Download selected model"))
+        self.downloadButton.setToolTip("Download the model selected above without running it.")
+        self.downloadButton.clicked.connect(self.onDownload)
+        row.addWidget(self.downloadButton)
+        self.deleteButton = qt.QPushButton("Delete")
+        self.deleteButton.clicked.connect(self.onDeleteCached)
+        row.addWidget(self.deleteButton)
+        layout.addLayout(row)
+        self.layout.addWidget(box)
+
+    def _refreshDownloaded(self):
+        self.downloadedList.clear()
+        self._cachedModels = self.logic.cachedModels()
+        total = 0
+        for cached in self._cachedModels:
+            total += cached.sizeBytes
+            item = qt.QListWidgetItem("{} {}  ({})".format(
+                cached.manifest.displayTitle, cached.version, mf.formatSize(cached.sizeBytes)))
+            item.setToolTip(cached.path)
+            self.downloadedList.addItem(item)
+        self.downloadedBox.text = "Downloaded models ({})".format(len(self._cachedModels)) \
+            if self._cachedModels else "Downloaded models"
+        self.cacheLabel.setText("{} in {}".format(mf.formatSize(total), self.logic.cache.root)
+                                if self._cachedModels else "None yet.")
+        self.cacheLabel.setToolTip(self.logic.cache.root)
+
+    def onDeleteCached(self):
+        row = int(self.downloadedList.currentRow)
+        if row < 0 or row >= len(self._cachedModels) or self._busyWithWork():
+            return
+        cached = self._cachedModels[row]
+        if not slicer.util.confirmYesNoDisplay("Delete {} {} from this computer?".format(
+                cached.manifest.displayTitle, cached.version)):
+            return
+        try:
+            self.logic.deleteModel(cached.name, cached.version)
+        except Exception as exc:
+            slicer.util.errorDisplay(str(exc))
+        self._refreshDownloaded()
+        self._fillModelTable()
+
+    # ----------------------------------------------------------------- footer
+
+    def _buildFooter(self):
+        row = qt.QHBoxLayout()
+        self.versionLabel = _caption("Inference Engine {}".format(__version__))
+        row.addWidget(self.versionLabel, 1)
+        self.checkUpdateButton = _link(qt.QPushButton("Check for updates"))
+        self.checkUpdateButton.clicked.connect(self.onCheckForUpdates)
+        row.addWidget(self.checkUpdateButton)
+        self.layout.addLayout(row)
+
+    # ---------------------------------------------------------------- enabled
+
+    def _updateEnabled(self):
+        if self.logic is None:
+            return
+        busy = self._busyWithWork()
+        loggedIn = self.logic.loggedIn
+        access = loggedIn and self.logic.hasAccess
+        entry = self._selectedEntry()
+        usable = entry is not None and not self.logic.usableReason(entry)
+        blocked = bool(self.logic.moduleBlockedReason()) if access else False
+        self.loginButton.setEnabled(not busy)
+        self.modelSection.setVisible(not loggedIn or access)
+        self.modelTable.setEnabled(access and not busy)
+        self.refreshButton.setEnabled(access and not busy)
+        self.showOlderCheck.setEnabled(access and not busy)
+        self.volumeSelector.setEnabled(not busy)
+        self.deviceCombo.setEnabled(not busy)
+        self.installTorchButton.setEnabled(not busy)
+        self.installNnunetButton.setEnabled(not busy)
+        hasVolume = self.volumeSelector.currentNode() is not None
+        self.runButton.setEnabled(access and usable and hasVolume and not busy and not blocked
+                                  and runner is not None)
+        ready = entry is not None and self.logic.cache.isReady(entry.name, entry.version)
+        self.downloadButton.setEnabled(access and usable and not busy and not ready)
+        self.deleteButton.setEnabled(not busy and int(self.downloadedList.currentRow) >= 0)
+        self.logoutButton.setEnabled(not busy)
+        self.forgetButton.setEnabled(not busy)
+
+
+# =============================================================================
+#  Look
+# =============================================================================
+
+
+def _escape(text):
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _progressInto(bar):
+    def progress(done, total):
+        bar.setMaximum(max(1, total))
+        bar.setValue(done)
+        slicer.app.processEvents()
+    return progress
+
+
+_THEMES = {
+    "dark": {"muted": "#9aa3ad", "accent": "#4c9be8", "accentHover": "#63aaf0",
+             "accentText": "#10171f", "warn": "#e8a24c", "ok": "#5fb878",
+             "line": "#4a515b"},
+    "light": {"muted": "#5a5f66", "accent": "#1a6fb5", "accentHover": "#2280cd",
+              "accentText": "#ffffff", "warn": "#8a3b00", "ok": "#1d7a3a",
+              "line": "#d4d8dd"},
+    "unknown": {"muted": "#808a94", "accent": "#2f8fd8", "accentHover": "#46a0e4",
+                "accentText": "#ffffff", "warn": "#c07000", "ok": "#2f9152",
+                "line": "#808a94"},
+}
+
+
+def _themeColours():
+    try:
+        window = qt.QApplication.palette().color(qt.QPalette.Window)
+        return _THEMES["dark" if window.lightness() < 128 else "light"]
+    except Exception:  # pragma: no cover
+        return _THEMES["unknown"]
+
+
+def _muted(label):
+    label.setStyleSheet("QLabel { color: %s; }" % _themeColours()["muted"])
+    return label
+
+
+def _tint(label, kind):
+    label.setStyleSheet("QLabel { color: %s; }" % _themeColours()[kind])
+    return label
+
+
+def _caption(text):
+    label = qt.QLabel(text)
+    label.setWordWrap(True)
+    return _muted(label)
+
+
+def _heading(text):
+    label = qt.QLabel(text)
+    label.setStyleSheet("QLabel { font-weight: bold; padding-top: 4px; }")
+    return label
+
+
+def _primary(button):
+    """The one action a section exists for."""
+    button.setStyleSheet(
+        "QPushButton {"
+        " background-color: %(accent)s; color: %(accentText)s; border: none;"
+        " border-radius: 4px; padding: 7px 14px; font-weight: bold; }"
+        "QPushButton:hover { background-color: %(accentHover)s; }"
+        "QPushButton:disabled {"
+        " background-color: transparent; color: %(muted)s;"
+        " border: 1px solid %(line)s; font-weight: normal; }" % _themeColours())
+    return button
+
+
+def _link(button):
+    """A rarely-wanted action: reads as text, behaves as a button."""
+    button.setFlat(True)
+    button.setStyleSheet(
+        "QPushButton { border: none; padding: 2px 6px; color: %s; }"
+        "QPushButton:hover { text-decoration: underline; }"
+        "QPushButton:disabled { color: %s; }"
+        % (_themeColours()["accent"], _themeColours()["muted"]))
+    return button
+
+
+class _busy:
+    """Wait cursor for the duration of a block, restored even on an exception."""
+
+    def __enter__(self):
+        qt.QApplication.setOverrideCursor(qt.Qt.WaitCursor)
+        return self
+
+    def __exit__(self, *exc):
+        qt.QApplication.restoreOverrideCursor()
+        return False
+
+
+class InferenceEngineTest(ScriptedLoadableModuleWidget):
+    """Placeholder for Slicer's test machinery. The tests are
+    ``tests/test_inference_*.py`` (pytest) and ``tests/slicer_selftest_inference.py``
+    (inside Slicer)."""
+
+    def runTest(self):
+        slicer.util.infoDisplay(
+            "Inference Engine's tests run outside this panel:\n"
+            "    pytest tests/test_inference_*.py\n"
+            "    Slicer --python-script tests/slicer_selftest_inference.py")

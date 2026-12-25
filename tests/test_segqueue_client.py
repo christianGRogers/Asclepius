@@ -571,3 +571,18 @@ def test_a_case_with_no_such_asset_still_reads_as_absent(tmp_path):
     session = FakeSession({("GET", "asset/seed"): girderError(
         protocol.ERR_NO_ASSET, "This case has no seed mask.", status=404)})
     assert makeClient(session).downloadAsset("c1", "seed", str(tmp_path / "s")) is None
+
+
+def test_an_api_key_login_sends_the_key_in_the_body_not_the_url():
+    """The key is a long-lived credential; a URL lands in access logs (#452)."""
+    key = "k" * 40
+    session = FakeSession({
+        ("POST", "api_key/token"): FakeResponse(200, {"authToken": {"token": "t"}}),
+        ("GET", "user/me"): FakeResponse(200, {"login": "rev"}),
+    })
+    client = SegQueueClient("https://segqueue.example.edu", session=session)
+    assert client.loginWithApiKey(key) == {"login": "rev"}
+    minted = session.calls[0]
+    assert minted["method"] == "POST" and minted["data"] == {"key": key}
+    for call in session.calls:
+        assert key not in call["url"] and key not in repr(call.get("params"))

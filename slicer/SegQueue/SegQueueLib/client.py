@@ -151,7 +151,8 @@ class SegQueueClient:
 
     def loginWithApiKey(self, key):
         """Token from a Girder API key -- for reviewers running unattended."""
-        data = self._json('POST', 'api_key/token', params={'key': key})
+        # In the form body, not the URL, so no access log keeps the key (#452).
+        data = self._json('POST', 'api_key/token', data={'key': key})
         self.token = data['authToken']['token']
         self.user = self.whoami()
         return self.user

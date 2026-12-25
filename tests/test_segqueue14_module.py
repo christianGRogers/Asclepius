@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_26_0_and_protocol_22():
-    assert re.search(r'^__version__ = "0\.26\.0"$', _source(), re.M)
+def test_the_module_is_0_26_1_and_protocol_22():
+    assert re.search(r'^__version__ = "0\.26\.1"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 

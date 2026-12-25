@@ -266,10 +266,87 @@ def _parseFolds(text):
     return tuple(int(f) for f in text.split(",") if f.strip() != "")
 
 
+#: numpy dtype type codes whose dtype classes a checkpoint's numpy scalars rebuild.
+_DTYPE_CODES = "?bBhHiIlLqQefdgFDG"
+
+
+def weightsOnlyGlobals():
+    """What ``torch.load(weights_only=True)`` must also allow for an nnU-Net checkpoint:
+    the numpy scalar and dtype reconstructors and ``_codecs.encode`` (the same globals as
+    the shared pickle scan's allowlist, ``inference_bundle.pickle_scan``), and the numpy
+    dtype classes, which reach the pickle through BUILD rather than a global."""
+    import codecs
+
+    import numpy as np
+
+    found = [np.dtype, codecs.encode]
+    for path in ("numpy._core.multiarray", "numpy.core.multiarray"):
+        try:
+            module = __import__(path, fromlist=["scalar"])
+        except ImportError:
+            continue
+        found.append(module.scalar)
+        break
+    for code in _DTYPE_CODES:
+        try:
+            cls = type(np.dtype(code))
+        except TypeError:
+            continue
+        if cls is not np.dtype and cls not in found:
+            found.append(cls)
+    return found
+
+
+def _unpicklerReason(exc):
+    """The useful line of torch's long weights-only error."""
+    lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+    for line in lines:
+        if "WeightsUnpickler error" in line or "GLOBAL" in line or "Unsupported" in line:
+            return line.split("WeightsUnpickler error:", 1)[-1].strip()[:300]
+    return (lines[0] if lines else type(exc).__name__)[:300]
+
+
+class UnsafeCheckpoint(RuntimeError):
+    """A checkpoint that holds more than weights: never loaded."""
+
+
+def restrictTorchLoad(torch):
+    """Make every ``torch.load`` in this process ``weights_only=True`` (#444 PM decision 2).
+
+    nnU-Net 2.x loads ``checkpoint_final.pth`` with ``weights_only=False``, which can run
+    code from the pickle. With this, nnU-Net's own load of each fold is the restricted
+    one, so the bytes that are checked are the bytes that are used, and anything outside
+    torch's weights-only set plus ``weightsOnlyGlobals()`` refuses the model."""
+    serialization = getattr(torch, "serialization", None)
+    if serialization is None or not hasattr(serialization, "add_safe_globals"):
+        raise UnsafeCheckpoint(
+            "This PyTorch is too old to load a model safely (2.4 or newer is needed). "
+            "Install PyTorch again under Device.")
+    serialization.add_safe_globals(weightsOnlyGlobals())
+    original = getattr(torch.load, "_inferenceOriginal", torch.load)
+
+    def load(f, *args, **kwargs):
+        kwargs["weights_only"] = True
+        try:
+            return original(f, *args, **kwargs)
+        except Exception as exc:
+            if type(exc).__name__ == "UnpicklingError" or "eights only load failed" in str(exc):
+                raise UnsafeCheckpoint(
+                    "The model's checkpoint holds more than weights, so it was not "
+                    "loaded ({}).".format(_unpicklerReason(exc))) from None
+            raise
+
+    load._inferenceOriginal = original
+    torch.load = load
+    return load
+
+
 def runNnunet(args):
     message("Loading PyTorch")
     progress(0.02)
     import torch
+
+    restrictTorchLoad(torch)
 
     if args.device == "cuda":
         if not torch.cuda.is_available():

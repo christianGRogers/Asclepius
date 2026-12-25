@@ -65,8 +65,8 @@ def test_a_label_without_a_colour_gets_a_default(raw):
 
 @pytest.mark.parametrize("folds,expected", [
     ([0, 1, 2], [0, 1, 2]), ("all", "all"), (["all"], "all")])
-def test_folds(raw, folds, expected):
-    raw["folds"] = folds
+def test_folds(tmp_path, folds, expected):
+    raw = buildModelBundle(str(tmp_path), folds=folds).manifest
     m = mf.parseManifest(raw)
     assert m.folds == expected
     assert m.foldNames == (["fold_all"] if expected == "all" else
@@ -134,7 +134,7 @@ def test_parse_version_refuses(text):
 def test_an_unknown_decoder_is_refused(raw):
     raw["decode"] = "janus1f_hierarchical"
     m = mf.parseManifest(raw)
-    with pytest.raises(mf.ManifestError, match="decoder"):
+    with pytest.raises(mf.ManifestError, match="needs a newer Inference Engine"):
         mf.checkUsable(m, "0.1.0", ["argmax"])
     mf.checkUsable(m, "0.1.0", ["argmax", "janus1f_hierarchical"])
 
@@ -197,3 +197,32 @@ def test_format_size_and_label_summary(raw):
     raw["labels"] = {str(i): "L{}".format(i) for i in range(1, 10)}
     raw["colors"] = None
     assert mf.labelSummary(mf.parseManifest(raw)) == "L1, L2, L3, L4, L5, L6 and 3 more"
+
+
+def test_the_files_must_be_exactly_the_contracts_set(raw):
+    """#444 PM decision 1: model card, nnU-Net's three JSON files, one checkpoint per fold."""
+    m = mf.parseManifest(raw)
+    base = m.modelFolderRelPath
+    assert sorted(m.requiredFiles) == sorted([
+        "MODEL_CARD.md", base + "/plans.json", base + "/dataset.json",
+        base + "/dataset_fingerprint.json", base + "/fold_0/checkpoint_final.pth"])
+    extra = copy.deepcopy(raw)
+    extra["files"]["notes.txt"] = "0" * 64
+    with pytest.raises(mf.ManifestError, match="may not hold"):
+        mf.parseManifest(extra)
+    missing = copy.deepcopy(raw)
+    del missing["files"][base + "/dataset_fingerprint.json"]
+    with pytest.raises(mf.ManifestError, match="does not list"):
+        mf.parseManifest(missing)
+    card = copy.deepcopy(raw)
+    card["model_card"] = "README.md"
+    with pytest.raises(mf.ManifestError, match="model card"):
+        mf.parseManifest(card)
+
+
+@pytest.mark.parametrize("path", [
+    "MODEL_CARD.md:hidden", "nnunet_results/a:b/plans.json", "C:/x", "a/b./c", "a/b /c",
+    "a\\b", "/abs", "a/../b", "a//b", "a/./b"])
+def test_unsafe_paths_are_refused(path):
+    with pytest.raises(mf.ManifestError, match="unsafe"):
+        mf.safeRelPath(path)

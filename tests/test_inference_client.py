@@ -54,7 +54,9 @@ def test_server_url_is_normalised():
     assert ic.normalizeServerUrl("") == "https://janus.bradensbay.com/api/v1"
     assert ic.normalizeServerUrl(None) == ic.DEFAULT_SERVER_URL + "/api/v1"
     assert ic.normalizeServerUrl("janus.example.com/") == "https://janus.example.com/api/v1"
-    assert ic.normalizeServerUrl("http://x:8080/api/v1/") == "http://x:8080/api/v1"
+    assert ic.normalizeServerUrl("https://x:8080/api/v1/") == "https://x:8080/api/v1"
+    assert ic.normalizeServerUrl("http://localhost:8080/") == "http://localhost:8080/api/v1"
+    assert ic.normalizeServerUrl("http://127.0.0.1:9/api/v1") == "http://127.0.0.1:9/api/v1"
     assert InferenceClient().serverUrl == "https://janus.bradensbay.com/api/v1"
 
 
@@ -109,7 +111,7 @@ def test_any_403_from_project_means_no_access():
         def json(self):
             return {"message": "Access denied", "type": "access"}
 
-    error = InferenceClient("http://x")._error(Response(), "inference/project")
+    error = InferenceClient("https://x")._error(Response(), "inference/project")
     assert error.code == ic.NOT_AN_INFERENCE_USER
 
 
@@ -325,3 +327,42 @@ def test_the_api_key_never_goes_in_a_url(server):
     keyed = _client(server)
     keyed.loginWithApiKey(key)  # the fake refuses a key in the query string
     assert all(key not in r["path"] for r in server.requests)
+
+
+@pytest.mark.parametrize("url", [
+    "http://janus.bradensbay.com", "http://10.0.0.5:8080", "ftp://janus.bradensbay.com",
+    "http://", "https://"])
+def test_plain_http_is_refused_except_to_this_computer(url):
+    with pytest.raises(InferenceError) as info:
+        ic.normalizeServerUrl(url)
+    assert info.value.code == ic.INSECURE_URL
+    with pytest.raises(InferenceError):
+        InferenceClient(url)
+
+
+def test_a_redirect_is_refused_and_not_followed():
+    """A 3xx is never followed, so Girder-Token never goes to another host."""
+    import requests
+
+    sent = []
+
+    class Response:
+        status_code = 302
+        headers = {"Location": "https://elsewhere.example/steal"}
+
+        def close(self):
+            pass
+
+    class Session(requests.Session):
+        def request(self, method, url, **kwargs):
+            sent.append((url, kwargs))
+            return Response()
+
+    client = InferenceClient("https://janus.example.com", session=Session())
+    client.token = "secret-token"
+    with pytest.raises(InferenceError) as info:
+        client.models()
+    assert info.value.code == ic.REDIRECTED and info.value.status == 302
+    assert len(sent) == 1
+    url, kwargs = sent[0]
+    assert url.startswith("https://janus.example.com/") and kwargs["allow_redirects"] is False

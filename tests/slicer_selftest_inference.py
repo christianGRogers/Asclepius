@@ -12,8 +12,13 @@ does:
   non-member is refused with ``not_an_inference_user`` and sees no models;
 * the model list: a deprecated model is hidden unless "Show older models";
 * the cache: a download cut halfway resumes with a Range request; every file is
-  checked by sha256; a tampered bundle is refused and nothing of it is kept;
-  a manifest with an unknown decoder or a newer ``min_module_version`` is refused;
+  checked by sha256; a tampered bundle, and one whose checkpoint pickle would run
+  code, are refused and nothing of them is kept; a manifest with an unknown decoder
+  or a newer ``min_module_version`` is refused;
+* every run starts from a fresh check: ``startRun`` refuses a model ``verifyModel``
+  has not just checked, and (installed module) the panel's Run refuses a cached
+  model with one changed checkpoint byte without starting the worker, then runs
+  once the byte is back;
 * the device choice: macOS is CPU only, a missing GPU or too little VRAM falls
   back to the CPU with a note, and detection on this machine never raises;
 * a run on a tiny volume with the stub runner (``INFERENCE_ENGINE_STUB_RUNNER=1``):
@@ -126,8 +131,7 @@ def run_gating_and_list(module, fake, tmp):
         # download cut halfway leaves a partial file to resume from.
         current = server.addModel(fake.buildModelBundle(
             os.path.join(tmp, "b1"), name="tinymodel", version="1.1.0",
-            releasedAt="2026-12-20T00:00:00Z",
-            extraFiles={"padding.bin": os.urandom(3 * 1024 * 1024)}))
+            releasedAt="2026-12-20T00:00:00Z", checkpointPadding=3 * 1024 * 1024))
         server.addModel(fake.buildModelBundle(
             os.path.join(tmp, "b0"), name="tinymodel", version="1.0.0", status="deprecated",
             releasedAt="2026-11-01T00:00:00Z"))
@@ -172,8 +176,7 @@ def run_gating_and_list(module, fake, tmp):
               and downloads[-1]["start"] > 0 and downloads[-1]["status"] == 206, downloads)
         check("  the model is in the cache, checked", logic.cache.isReady("tinymodel", "1.1.0")
               and os.path.isdir(cached.modelFolder), cached)
-        logic.cache.verify("tinymodel", "1.1.0")
-        check("  and its files verify by sha256", True)
+        check("  and its files verify by sha256", _verifies(logic, "tinymodel", "1.1.0"))
         again = logic.ensureModel(entry)
         check("  a second ensure uses the copy on disk", len(server.downloads) == len(downloads)
               and again.path == cached.path)
@@ -191,6 +194,19 @@ def run_gating_and_list(module, fake, tmp):
         check("a tampered bundle is refused", refusedBad, why)
         check("  and nothing of it is kept", not logic.cache.isReady("tampered", "1.0.0")
               and not os.path.isdir(logic.cache.pathFor("tampered", "1.0.0")))
+
+        # Intact, correctly hashed, but its checkpoint pickle would call os.system.
+        unsafe = server.addModel(fake.buildModelBundle(
+            os.path.join(tmp, "unsafe"), name="unsafe", version="1.0.0",
+            unsafeCheckpoint=True, releasedAt="2026-12-19T00:00:00Z"))
+        try:
+            logic.ensureModel(manifestLib.parseListEntry(unsafe.listEntry()))
+            refusedUnsafe, why = False, "accepted"
+        except Exception as exc:
+            refusedUnsafe, why = "could run code" in str(exc), str(exc)
+        check("a checkpoint whose pickle would run code is refused (pickle scan)",
+              refusedUnsafe, why)
+        check("  and nothing of it is kept", not logic.cache.isReady("unsafe", "1.0.0"))
 
         # Manifests this module cannot honour are refused before anything runs.
         from InferenceEngineLib import decoders
@@ -214,6 +230,27 @@ def run_gating_and_list(module, fake, tmp):
     except Exception:
         server.stop()
         raise
+
+
+def _verifies(logic, name, version):
+    try:
+        return bool(logic.verifyModel(name, version).verified)
+    except Exception as exc:
+        say("  verify failed:", exc)
+        return False
+
+
+def _checkpointPath(cached):
+    rel = cached.manifest.checkpointRelPaths[0]
+    return os.path.join(cached.path, *rel.split("/"))
+
+
+def _flipByte(path):
+    with open(path, "r+b") as handle:
+        handle.seek(os.path.getsize(path) // 2)
+        byte = handle.read(1)
+        handle.seek(-1, os.SEEK_CUR)
+        handle.write(bytes([byte[0] ^ 0x01]))
 
 
 def run_device():
@@ -262,7 +299,18 @@ def run_inference(module, logic, cached, deviceName):
     volume.SetSpacing(0.8, 0.8, 1.5)
     volume.SetOrigin(-10.0, 5.0, 20.0)
 
+    # Only a model checked just before the run may start (#451 blocker 1).
+    unchecked = logic.cache.load(cached.name, cached.version)
+    try:
+        logic.startRun(volume, unchecked, deviceName)
+        refused, why = False, "started"
+    except RuntimeError as exc:
+        refused, why = True, str(exc)
+    check("startRun refuses a model that was not checked just before", refused
+          and logic.runner is None, why)
+    cached = logic.verifyModel(cached.name, cached.version)
     started = logic.startRun(volume, cached, deviceName)
+    check("  a checked model starts, and its check is used up", not cached.verified)
     run = started if hasattr(started, "poll") else getattr(logic, "runner", None)
     check("the run starts with the stub runner (a real subprocess)",
           isinstance(run, runnerLib.StubRunner), repr(run))
@@ -319,6 +367,65 @@ def run_inference(module, logic, cached, deviceName):
         voxels[name] = int((array > 0).sum()) if array is not None else 0
     check("  every label has voxels on the input's grid", all(v > 0 for v in voxels.values())
           and sum(voxels.values()) <= ct.size, voxels)
+    return volume
+
+
+def _waitForPanel(widget, logic, timeout):
+    """Let the panel's timer run until its check and its run are both over."""
+    import slicer
+
+    deadline = time.time() + timeout
+    while time.time() < deadline and (widget._job is not None or logic.runner is not None):
+        slicer.app.processEvents()
+        time.sleep(0.02)
+    return widget._job is None and logic.runner is None
+
+
+def run_panel(module, logic, cached, volume):
+    """The panel itself (installed module only): Input, then Run on a cached model
+    with one changed checkpoint byte, which must be refused before any worker starts."""
+    import slicer
+
+    widget = slicer.util.getModuleWidget("InferenceEngine")
+    selector = widget.volumeSelector
+    names = [selector.nodeFromIndex(i).GetName() for i in range(selector.nodeCount())]
+    check("the panel's Input lists the scalar volume", volume.GetName() in names, names)
+
+    check("logged out, the panel shows only Account", widget.workArea.isHidden()
+          and not widget.loginForm.isHidden())
+    widget.logic = logic
+    widget._loggedIn(saved=False)
+    check("  and, logged in as a member, the rest", not widget.workArea.isHidden()
+          and widget.loginForm.isHidden())
+    keys = [e.key for e in widget._shownEntries]
+    check("the panel lists the models", cached.key in keys, keys)
+    widget.modelTable.selectRow(keys.index(cached.key) if cached.key in keys else 0)
+    selector.setCurrentNode(volume)
+    # isHidden, not visible: with --no-main-window the panel itself is never shown.
+    check("  and Run is enabled for a member with a volume", widget.runButton.enabled
+          and not widget.runButton.isHidden() and widget.setupButton.isHidden())
+
+    path = _checkpointPath(cached)
+    _flipByte(path)
+    widget.onRun()
+    check("Run checks the cached model on the worker thread", widget._job is not None
+          and logic.runner is None)
+    _waitForPanel(widget, logic, 60)
+    details = widget.logView.toPlainText()
+    check("Run refuses a cached model with one changed checkpoint byte",
+          logic.runner is None and logic.run is None
+          and widget.runStatus.text == module.DAMAGED_CACHED_TEXT, widget.runStatus.text)
+    check("  without starting the worker, the checksum detail in Details",
+          "does not match its checksum" in details and logic.runner is None, details)
+
+    _flipByte(path)
+    before = len(slicer.util.getNodesByClass("vtkMRMLSegmentationNode"))
+    widget.onRun()
+    finished = _waitForPanel(widget, logic, RUN_TIMEOUT)
+    after = len(slicer.util.getNodesByClass("vtkMRMLSegmentationNode"))
+    check("with the byte back, the panel's Run checks, runs and adds the result",
+          finished and after == before + 1 and widget.runStatus.text.startswith("Done in"),
+          widget.runStatus.text)
 
 
 def run():
@@ -342,7 +449,9 @@ def run():
     logic, cached, server = run_gating_and_list(module, fake, tmp)
     try:
         deviceName = run_device()
-        run_inference(module, logic, cached, deviceName)
+        volume = run_inference(module, logic, cached, deviceName)
+        if os.environ.get("INFERENCE_SELFTEST_INSTALLED") and volume is not None:
+            run_panel(module, logic, cached, volume)
         logic.cache.delete(cached.name, cached.version)
         check("a downloaded model can be deleted",
               not logic.cache.isReady(cached.name, cached.version))

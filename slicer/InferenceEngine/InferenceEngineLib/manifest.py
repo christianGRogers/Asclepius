@@ -26,6 +26,11 @@ MODULE_PROTOCOL = 1
 #: The only framework the first module runs.
 FRAMEWORK_NNUNETV2 = "nnunetv2"
 
+#: The model card's path in every bundle (#444).
+MODEL_CARD_PATH = "MODEL_CARD.md"
+#: nnU-Net's files beside the folds, all required (#444 PM decision 1).
+NNUNET_JSON_FILES = ("plans.json", "dataset.json", "dataset_fingerprint.json")
+
 #: The status values the server sends.
 STATUS_CURRENT = "current"
 STATUS_DEPRECATED = "deprecated"
@@ -80,13 +85,18 @@ def _component(value: Any, key: str) -> str:
 
 
 def safeRelPath(path: Any) -> str:
-    """A bundle path as POSIX, refused if it could point outside the bundle."""
+    """A bundle path as POSIX, refused if it could point outside the bundle.
+
+    ``:`` is refused anywhere (#444 PM decision 3): on Windows ``name:stream`` writes
+    an alternate data stream, and ``C:`` a drive. So is a part ending in a space or a
+    dot, which Windows silently drops, so two listed names could be one file.
+    """
     text = str(path or "")
-    if (not text or "\\" in text or text.startswith("/") or ":" in text.split("/")[0]
+    if (not text or "\\" in text or text.startswith("/") or ":" in text
             or "\x00" in text):
         raise ManifestError("The bundle names an unsafe file path: {!r}.".format(path))
     parts = text.split("/")
-    if any(p in ("", ".", "..") for p in parts):
+    if any(p in ("", ".", "..") or p != p.rstrip(" .") for p in parts):
         raise ManifestError("The bundle names an unsafe file path: {!r}.".format(path))
     return text
 
@@ -242,6 +252,21 @@ class Manifest:
     def displayTitle(self) -> str:
         return self.title or self.name
 
+    @property
+    def checkpointRelPaths(self) -> List[str]:
+        """Each fold's checkpoint, as a bundle path."""
+        return ["{}/{}/{}".format(self.modelFolderRelPath, fold, self.checkpoint)
+                for fold in self.foldNames]
+
+    @property
+    def requiredFiles(self) -> List[str]:
+        """The exact ``files`` the contract allows (#444 PM decision 1): the model card,
+        nnU-Net's three JSON files, and one checkpoint per listed fold."""
+        base = self.modelFolderRelPath
+        return ([MODEL_CARD_PATH]
+                + ["{}/{}".format(base, n) for n in NNUNET_JSON_FILES]
+                + self.checkpointRelPaths)
+
 
 def parseManifest(d: Any) -> Manifest:
     """A ``Manifest`` from ``model.json``'s dictionary. Raises ``ManifestError``.
@@ -267,8 +292,11 @@ def parseManifest(d: Any) -> Manifest:
     checkpoint = _text(d.get("checkpoint")) or "checkpoint_final.pth"
     if "/" in checkpoint or "\\" in checkpoint or checkpoint in (".", ".."):
         raise ManifestError("The checkpoint {!r} must be a file name.".format(checkpoint))
-    modelCard = _text(d.get("model_card")) or "MODEL_CARD.md"
-    return Manifest(
+    modelCard = _text(d.get("model_card")) or MODEL_CARD_PATH
+    if modelCard != MODEL_CARD_PATH:
+        raise ManifestError("The model card must be {}, not {!r}.".format(
+            MODEL_CARD_PATH, modelCard))
+    manifest = Manifest(
         name=name,
         version=version,
         title=_text(d.get("title")) or name,
@@ -294,6 +322,23 @@ def parseManifest(d: Any) -> Manifest:
         files=_files(_require(d, "files")),
         raw=dict(d),
     )
+    _checkExactFiles(manifest)
+    return manifest
+
+
+def _checkExactFiles(m: Manifest) -> None:
+    """Refuse ``files`` that are not exactly ``requiredFiles`` (#444 PM decision 1)."""
+    required = set(m.requiredFiles)
+    listed = set(m.files)
+    missing = sorted(required - listed)
+    extra = sorted(listed - required)
+    if missing:
+        raise ManifestError("The model description does not list {}.".format(
+            ", ".join(missing[:3])))
+    if extra:
+        raise ManifestError(
+            "The model description lists {}, which a model bundle may not hold.".format(
+                ", ".join(extra[:3])))
 
 
 def checkUsable(m: Manifest, moduleVersion: str, knownDecoders: Iterable[str]) -> None:
@@ -301,8 +346,8 @@ def checkUsable(m: Manifest, moduleVersion: str, knownDecoders: Iterable[str]) -
     known = list(knownDecoders or [])
     if m.decode not in known:
         raise ManifestError(
-            "{} needs the {!r} decoder, which this version of Inference Engine does not "
-            "have. Update the module, or pick another model.".format(m.displayTitle, m.decode))
+            "{} needs a newer Inference Engine. Update the module, or pick another "
+            "model.".format(m.displayTitle))
     if parseVersion(m.min_module_version) > parseVersion(moduleVersion):
         raise ManifestError(
             "{} {} needs Inference Engine {} or newer; this is {}. Update the module "

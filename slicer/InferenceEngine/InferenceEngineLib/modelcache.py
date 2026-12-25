@@ -12,8 +12,15 @@ Layout under the cache root::
 A model is used only after **every** file in the manifest's ``files`` has matched
 its sha256, the zip itself has matched the list's ``sha256``, and the zip held
 nothing else: no unlisted file, no path that leaves the folder, no symlink and no
-executable or script. The checked folder is then moved into place in one rename,
-so a half-written model is never "ready".
+executable or script. Each checkpoint's pickle is then scanned with the shared
+allowlist (``inference_bundle.pickle_scan``, #444 PM decision 2), which loads
+nothing. The checked folder is then moved into place in one rename, so a
+half-written model is never "ready".
+
+Unpacking is not enough: the folder can change on disk afterwards. So ``verify``
+repeats the sha256 of every file and the pickle scan, and the module calls it
+before **every** run (in a worker thread), starting the run only from what it
+returns.
 """
 
 import hashlib
@@ -27,6 +34,8 @@ import time
 import zipfile
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
+
+from inference_bundle.pickle_scan import scan_checkpoint
 
 from .manifest import (
     Manifest,
@@ -80,6 +89,9 @@ class CachedModel:
     modelFolder: str
     sizeBytes: int
     sha256: str = ""
+    #: True only on what ``verify`` or ``installZip`` just checked. ``startRun`` needs
+    #: it and clears it, so every run starts from a fresh check (#451 blocker 1).
+    verified: bool = False
 
     @property
     def key(self) -> str:
@@ -181,6 +193,20 @@ def checkModelFolder(root: str, manifest: Manifest) -> str:
     return folder
 
 
+def scanCheckpoints(root: str, manifest: Manifest,
+                    cancelled: Optional[Callable[[], bool]] = None) -> None:
+    """Refuse a model whose checkpoint pickle imports anything off the shared allowlist
+    (#444 PM decision 2). Nothing is loaded. Raises ``CacheError``."""
+    for rel in manifest.checkpointRelPaths:
+        if cancelled is not None and cancelled():
+            raise CacheCancelled()
+        problems = scan_checkpoint(os.path.join(root, *rel.split("/")))
+        if problems:
+            raise CacheError(
+                "{} could run code when loaded ({}), so the model is refused.".format(
+                    rel, problems[0]))
+
+
 def readManifestFromZip(zf: zipfile.ZipFile) -> Manifest:
     try:
         with zf.open(MANIFEST_NAME) as handle:
@@ -279,9 +305,22 @@ class ModelCache:
 
     def verify(self, name: str, version: str,
                cancelled: Optional[Callable[[], bool]] = None) -> CachedModel:
-        """Re-hash every file of a ready model against its manifest. Returns the
-        model, or raises ``CacheError`` naming the first file that differs."""
+        """Check a ready model again, as it is on disk now: exactly the manifest's
+        files (plus ``model.json`` and the ready marker), no links, every sha256, and
+        the checkpoint pickle scan. Returns the model, or raises ``CacheError`` naming
+        the first problem. Run before every run (#451 blocker 1)."""
         cached = self.load(name, version)
+        allowed = set(cached.manifest.files) | {MANIFEST_NAME, READY_MARKER}
+        for dirpath, dirs, files in os.walk(cached.path):
+            for entry in dirs + files:
+                full = os.path.join(dirpath, entry)
+                rel = os.path.relpath(full, cached.path).replace(os.sep, "/")
+                if os.path.islink(full):
+                    raise CacheError("{} in the downloaded model is a link, which is "
+                                     "refused.".format(rel))
+                if entry in files and rel not in allowed:
+                    raise CacheError("The downloaded model holds {}, which its manifest "
+                                     "does not list.".format(rel))
         for rel, expected in sorted(cached.manifest.files.items()):
             path = os.path.join(cached.path, *rel.split("/"))
             if not os.path.isfile(path):
@@ -290,6 +329,8 @@ class ModelCache:
                 raise CacheError("{} does not match its checksum. Delete the model and "
                                  "download it again.".format(rel))
         checkModelFolder(cached.path, cached.manifest)
+        scanCheckpoints(cached.path, cached.manifest, cancelled)
+        cached.verified = True
         return cached
 
     # --------------------------------------------------------------- ensure
@@ -372,6 +413,7 @@ class ModelCache:
             try:
                 self._unpack(zf, entries, staging, manifest, cancelled)
                 folder = checkModelFolder(staging, manifest)
+                scanCheckpoints(staging, manifest, cancelled)
                 size = _folderSize(staging)
                 marker = {"name": manifest.name, "version": manifest.version,
                           "sha256": zipSha, "sizeBytes": size,
@@ -393,7 +435,7 @@ class ModelCache:
         rel = os.path.relpath(folder, staging)
         return CachedModel(name=manifest.name, version=manifest.version, path=final,
                            manifest=manifest, modelFolder=os.path.join(final, rel),
-                           sizeBytes=size, sha256=zipSha)
+                           sizeBytes=size, sha256=zipSha, verified=True)
 
     @staticmethod
     def _unpack(zf: zipfile.ZipFile, entries: List[zipfile.ZipInfo], dest: str,

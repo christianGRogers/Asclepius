@@ -224,6 +224,78 @@ def test_the_run_is_polled_and_never_blocks_the_panel():
     assert "qt.QTimer()" in _source()
 
 
+def _segment(cls, name):
+    return ast.get_source_segment(_source(), _methods(cls)[name])
+
+
+def test_every_run_starts_from_a_check_made_on_the_worker_thread():
+    """#451 blocker 1: Run verifies the cached model (sha256 of every file, the exact file
+    set and the pickle scan) in a _Job, and starts only from what that check returned."""
+    onRun = _segment("InferenceEngineWidget", "onRun")
+    assert "forRun=True" in onRun and "cache.load" not in onRun
+    assert "isReady" not in onRun  # no shortcut past the check for a cached model
+    download = _segment("InferenceEngineWidget", "_startDownload")
+    assert "logic.prepareModel if forRun" in download and "_Job(work)" in download
+    startRun = _segment("InferenceEngineWidget", "_startRun")
+    assert "cache.load" not in startRun and "cached=None" not in startRun
+    prepare = _segment("InferenceEngineLogic", "prepareModel")
+    assert "self.verifyModel(" in prepare and "if not cached.verified" in prepare
+    assert "self.cache.verify(" in _segment("InferenceEngineLogic", "verifyModel")
+    logicStart = _segment("InferenceEngineLogic", "startRun")
+    assert 'getattr(cached, "verified", False)' in logicStart
+    assert "cached.verified = False" in logicStart
+    assert logicStart.index("verified\", False)") < logicStart.index("job.start(")
+    assert "self.verifyModel(" in _segment("InferenceEngineLogic", "runToCompletion")
+
+
+def test_device_detection_never_runs_on_the_ui_thread():
+    """#451 review item 6: nothing in the panel calls detectDevice() but the _Job."""
+    for name, method in _methods("InferenceEngineWidget").items():
+        text = ast.get_source_segment(_source(), method)
+        if "detectDevice(" not in text:
+            continue
+        assert name == "_startDeviceDetection", name
+        assert "_Job(lambda job: self.logic.detectDevice(refresh=True))" in text
+    for name in ("onRun", "_startRun", "_updateDevice"):
+        text = _segment("InferenceEngineWidget", name)
+        if "chooseDevice(" in text:
+            assert "detect=False" in text, name
+    missing = _segment("InferenceEngineLogic", "missingForRun")
+    assert "detectDevice(" not in missing and "self.deviceInfo" in missing
+    assert "self._deviceReady()" in _segment("InferenceEngineWidget", "_updateEnabled")
+
+
+def test_a_logged_out_or_no_access_panel_shows_only_what_applies():
+    enabled = _segment("InferenceEngineWidget", "_updateEnabled")
+    assert "self.workArea.setVisible(access)" in enabled
+    for name in ("_buildModelSection", "_buildInputSection", "_buildDeviceSection",
+                 "_buildRunSection", "_buildDownloadedSection"):
+        assert "self.layout." not in _segment("InferenceEngineWidget", name), name
+
+
+def test_one_primary_action_while_pytorch_or_nnunet_is_missing():
+    source = _source()
+    assert 'qt.QPushButton("Install PyTorch")' not in source
+    assert '_primary(qt.QPushButton("Set up"))' in source
+    enabled = _segment("InferenceEngineWidget", "_updateEnabled")
+    assert "self.setupButton.setVisible(needsSetup)" in enabled
+    assert "self.runButton.setVisible(not needsSetup)" in enabled
+
+
+def test_the_login_form_has_no_placeholders_and_enter_moves_to_password():
+    account = _segment("InferenceEngineWidget", "_buildAccountSection")
+    assert "setPlaceholderText" not in account
+    assert "self.userEdit.returnPressed.connect(self.onUsernameReturn)" in account
+    assert "self.passwordEdit.setFocus()" in _segment("InferenceEngineWidget",
+                                                       "onUsernameReturn")
+
+
+def test_a_damaged_model_is_explained_plainly_with_the_detail_in_details():
+    poll = _segment("InferenceEngineWidget", "_pollDownload")
+    assert "modelcache.CacheError" in poll and "self.logView.appendPlainText(str(error))" in poll
+    assert "DAMAGED_TEXT" in poll and "DAMAGED_CACHED_TEXT" in poll
+
+
 def test_pip_installs_run_in_a_qprocess():
     source = _source()
     assert "qt.QProcess()" in source and "plan.commandLines(" in source

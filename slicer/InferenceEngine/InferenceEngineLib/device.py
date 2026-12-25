@@ -37,6 +37,8 @@ from typing import Callable, List, Optional, Sequence, Tuple
 TORCH_INDEX_BASE = "https://download.pytorch.org/whl/"
 
 MACOS_NOTE = "macOS runs on the CPU: PyTorch has no NVIDIA GPU support on macOS."
+#: The device line when there is no NVIDIA GPU (one line, #451 UX review).
+NO_GPU_NOTE = "CPU (no NVIDIA GPU found). A run can take many minutes."
 
 # CUDA wheel tags PyTorch publishes on download.pytorch.org (newest first), with
 # the minimum NVIDIA driver that supports that CUDA toolkit fully, per the CUDA
@@ -338,7 +340,9 @@ def chooseDevice(choice: str, info: DeviceInfo, minVramGb: Optional[float]) -> T
         elif info.nvidiaGpu:
             why = "The installed PyTorch cannot use the NVIDIA GPU (install the GPU build)."
         else:
-            why = "No NVIDIA GPU was found."
+            if choice == "auto":
+                return "cpu", NO_GPU_NOTE
+            return "cpu", "NVIDIA GPU requested, but none was found. " + NO_GPU_NOTE
         if choice == "auto":
             return "cpu", why + fallback
         return "cpu", "NVIDIA GPU requested, but " + why[0].lower() + why[1:] + fallback

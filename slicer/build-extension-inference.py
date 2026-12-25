@@ -12,6 +12,7 @@ Additional module paths" route on any Slicer)::
     InferenceEngine/
       lib/Slicer-5.8/qt-scripted-modules/InferenceEngine.py
       lib/Slicer-5.8/qt-scripted-modules/InferenceEngineLib/...   <- incl. updater.py
+      lib/Slicer-5.8/qt-scripted-modules/inference_bundle/...     <- vendored
       lib/Slicer-5.8/qt-scripted-modules/Resources/...
       lib/Slicer-5.8/qt-scripted-modules/README.md
       share/Slicer-5.8/InferenceEngine.s4ext
@@ -24,8 +25,12 @@ holds the same tree once per released revision of that Slicer minor version.
 The revisions are SegQueue's list (``MACOS_REVISIONS`` in build-extension14.py),
 read from there so there is one place to add a new Slicer patch release.
 
-The module is self-contained: no shared package is vendored (the updater
-carries its own release logic). Released under ``inference-v<version>`` tags by
+One shared package is vendored: ``src/inference_bundle``, whose checkpoint pickle
+scan (#444 PM decision 2) the module runs before every model run, with the same
+allowlist the server and the release tool use. In a checkout the module finds it
+at ``<repo>/src`` (``InferenceEngineLib/__init__.py``); inside an installed
+extension it sits beside ``InferenceEngineLib``. The updater carries its own
+release logic. Released under ``inference-v<version>`` tags by
 ``.github/workflows/inference-release.yml`` when ``__version__`` in
 ``slicer/InferenceEngine/InferenceEngine.py`` goes up on main.
 """
@@ -43,6 +48,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXTENSION_NAME = "InferenceEngine"
 MODULE_NAME = "InferenceEngine"
 MODULE_DIR = os.path.join(REPO, "slicer", MODULE_NAME)
+#: The shared package vendored beside the module (see the docstring).
+SHARED_PACKAGE = os.path.join(REPO, "src", "inference_bundle")
 DEFAULT_SLICER_VERSION = "5.8"
 HOMEPAGE = "https://github.com/christianGRogers/Asclepius"
 
@@ -116,6 +123,8 @@ def _stage(root, slicerVersion, revision):
     shutil.copy(os.path.join(MODULE_DIR, MODULE_NAME + ".py"), scripted)
     shutil.copytree(os.path.join(MODULE_DIR, MODULE_NAME + "Lib"),
                     os.path.join(scripted, MODULE_NAME + "Lib"), ignore=_ignore)
+    shutil.copytree(SHARED_PACKAGE, os.path.join(scripted, "inference_bundle"),
+                    ignore=_ignore)
     for extra in ("README.md", "Resources"):
         path = os.path.join(MODULE_DIR, extra)
         if os.path.isdir(path):
@@ -200,6 +209,7 @@ REQUIRED = (
     "InferenceEngineLib/runner.py",
     "InferenceEngineLib/predict_worker.py",
     "InferenceEngineLib/updater.py",
+    "inference_bundle/pickle_scan.py",
     "Resources/Icons/InferenceEngine.png",
     "Resources/Icons/wordmark-light.png",
     "Resources/Icons/wordmark-dark.png",

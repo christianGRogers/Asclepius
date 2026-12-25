@@ -31,6 +31,8 @@ on:
       - "slicer/build-extension14.py"
       - "tests/test_inference_*.py"
       - "tests/inference_fake.py"
+      - "tests/fixtures/inference_bundle/**"
+      - "src/inference_bundle/**"
       - ".github/workflows/inference-release.yml"
   pull_request:
     paths:
@@ -39,6 +41,8 @@ on:
       - "slicer/build-extension14.py"
       - "tests/test_inference_*.py"
       - "tests/inference_fake.py"
+      - "tests/fixtures/inference_bundle/**"
+      - "src/inference_bundle/**"
       - ".github/workflows/inference-release.yml"
   workflow_dispatch:
 

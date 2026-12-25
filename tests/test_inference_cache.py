@@ -117,7 +117,7 @@ def test_list_verify_and_delete(server, client, tmp_path):
 
 def test_an_interrupted_download_resumes(server, client, tmp_path):
     bundle = server.addModel(buildModelBundle(
-        str(tmp_path / "b"), extraFiles={"weights.bin": os.urandom(500 * 1024)}))
+        str(tmp_path / "b"), checkpointPadding=500 * 1024))
     cache = ModelCache(str(tmp_path / "cache"))
     server.cutNextDownloadAfter(300 * 1024)
     with pytest.raises(InferenceError):
@@ -163,9 +163,11 @@ def test_a_wrong_size_is_refused(server, client, tmp_path):
     ({"corruptFile": "MODEL_CARD.md"}, "does not match its checksum"),
     ({"omitFromZip": "MODEL_CARD.md"}, "missing"),
     ({"extraFiles": {"notes.txt": b"x"}, "listExtraFiles": False}, "does not list"),
-    ({"extraFiles": {"run.py": b"import os"}}, "program or script"),
-    ({"extraFiles": {"lib/evil.so": b"\x7fELF"}}, "program or script"),
-    ({"extraFiles": {"setup.sh": b"rm -rf /"}}, "program or script"),
+    ({"extraFiles": {"run.py": b"import os"}, "listExtraFiles": False}, "program or script"),
+    ({"extraFiles": {"lib/evil.so": b"\x7fELF"}, "listExtraFiles": False},
+     "program or script"),
+    ({"extraFiles": {"setup.sh": b"rm -rf /"}, "listExtraFiles": False}, "program or script"),
+    ({"unsafeCheckpoint": True}, "could run code when loaded"),
 ])
 def test_bad_bundles_are_refused(server, client, tmp_path, kwargs, match):
     bundle = server.addModel(buildModelBundle(str(tmp_path / "b"), **kwargs))
@@ -289,3 +291,27 @@ def test_a_zip_the_server_lists_no_sha256_for_is_refused(server, client, tmp_pat
     with pytest.raises(CacheError, match="did not list a checksum"):
         cache.ensure(client, mf.parseListEntry(row))
     assert not cache.isReady("tinymodel", "1.0.0")
+
+
+def test_verify_finds_one_changed_byte_in_a_cached_checkpoint(server, client, tmp_path):
+    """Blocker 1 on #451: the hashes are checked again on every run, not only at unpack."""
+    bundle = server.addModel(buildModelBundle(str(tmp_path / "b")))
+    cache = ModelCache(str(tmp_path / "cache"))
+    cached = cache.ensure(client, _entry(bundle))
+    assert cache.verify("tinymodel", "1.0.0").path == cached.path
+    rel = cached.manifest.checkpointRelPaths[0]
+    path = os.path.join(cached.path, *rel.split("/"))
+    data = bytearray(open(path, "rb").read())
+    data[len(data) // 2] ^= 0x01
+    open(path, "wb").write(bytes(data))
+    with pytest.raises(CacheError, match="does not match its checksum"):
+        cache.verify("tinymodel", "1.0.0")
+
+
+def test_verify_refuses_a_file_added_to_the_model_folder(server, client, tmp_path):
+    bundle = server.addModel(buildModelBundle(str(tmp_path / "b")))
+    cache = ModelCache(str(tmp_path / "cache"))
+    cached = cache.ensure(client, _entry(bundle))
+    open(os.path.join(cached.modelFolder, "fold_0", "extra.pth"), "wb").write(b"x")
+    with pytest.raises(CacheError, match="does not list"):
+        cache.verify("tinymodel", "1.0.0")

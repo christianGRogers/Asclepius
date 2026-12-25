@@ -237,3 +237,72 @@ def test_simpleitk_roundtrip_keeps_geometry(tmp_path):
     assert out.GetSize() == img.GetSize()
     assert np.allclose(out.GetSpacing(), img.GetSpacing())
     assert np.allclose(out.GetOrigin(), img.GetOrigin())
+
+
+def _fakeTorch(failWith=None):
+    """A stand-in for torch with ``load`` and ``serialization.add_safe_globals``."""
+    import pickle
+    import types
+
+    calls, allowed = [], []
+
+    def load(f, *args, **kwargs):
+        calls.append(kwargs)
+        if failWith == "unsafe":
+            raise pickle.UnpicklingError(
+                "Weights only load failed. Long text.\n\nTrying to load unsupported GLOBAL "
+                "posix.system whose module posix is blocked.\n\nCheck the documentation")
+        if failWith == "missing":
+            raise FileNotFoundError(f)
+        return {"network_weights": {}}
+
+    torch = types.SimpleNamespace(load=load, serialization=types.SimpleNamespace(
+        add_safe_globals=allowed.extend))
+    return torch, calls, allowed
+
+
+def test_the_worker_forces_weights_only_on_every_torch_load():
+    """#444 PM decision 2: nnU-Net's own weights_only=False load becomes weights_only=True."""
+    pytest.importorskip("numpy")
+    from InferenceEngineLib import predict_worker as pw
+
+    torch, calls, allowed = _fakeTorch()
+    pw.restrictTorchLoad(torch)
+    assert torch.load("ckpt.pth", map_location="cpu", weights_only=False) == {
+        "network_weights": {}}
+    assert calls == [{"map_location": "cpu", "weights_only": True}]
+    names = {getattr(g, "__module__", "") + "." + getattr(g, "__name__", "") for g in allowed}
+    assert "_codecs.encode" in names
+    assert any(n.endswith(".scalar") for n in names)
+    pw.restrictTorchLoad(torch)  # twice: still one wrapper around the real load
+    torch.load("ckpt.pth")
+    assert len(calls) == 2
+
+
+def test_the_worker_refuses_a_checkpoint_that_is_not_only_weights():
+    pytest.importorskip("numpy")
+    from InferenceEngineLib import predict_worker as pw
+
+    torch, _calls, _allowed = _fakeTorch("unsafe")
+    pw.restrictTorchLoad(torch)
+    with pytest.raises(pw.UnsafeCheckpoint, match="posix.system"):
+        torch.load("ckpt.pth")
+    torch, _calls, _allowed = _fakeTorch("missing")
+    pw.restrictTorchLoad(torch)
+    with pytest.raises(FileNotFoundError):
+        torch.load("ckpt.pth")
+
+
+def test_the_worker_refuses_a_torch_without_safe_globals():
+    import types
+
+    from InferenceEngineLib import predict_worker as pw
+
+    with pytest.raises(pw.UnsafeCheckpoint, match="too old"):
+        pw.restrictTorchLoad(types.SimpleNamespace(load=lambda *a, **k: None,
+                                                   serialization=types.SimpleNamespace()))
+
+
+def test_the_worker_restricts_torch_load_before_nnunet_loads_anything():
+    body = Path(predict_worker.__file__).read_text().split("def runNnunet(args):", 1)[1]
+    assert body.index("restrictTorchLoad(torch)") < body.index("from nnunetv2")

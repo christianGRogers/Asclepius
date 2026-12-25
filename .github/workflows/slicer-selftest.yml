@@ -69,6 +69,7 @@ on:
       - "slicer/build-extension-inference.py"
       - "tests/slicer_selftest_inference.py"
       - "tests/inference_fake.py"
+      - "src/inference_bundle/**"
   workflow_dispatch:
     inputs:
       slicer_stability:
@@ -123,7 +124,7 @@ jobs:
               case "$file" in
                 .github/workflows/slicer-selftest.yml|tools/fetch_slicer.py)
                   segqueue=true; inference=true ;;
-                slicer/InferenceEngine/*|slicer/build-extension-inference.py|tests/slicer_selftest_inference.py|tests/inference_fake.py)
+                slicer/InferenceEngine/*|slicer/build-extension-inference.py|tests/slicer_selftest_inference.py|tests/inference_fake.py|src/inference_bundle/*)
                   inference=true ;;
                 slicer/SegQueue14/*|slicer/build-extension14.py|src/segqueue/*|src/segqueue14/*|tests/slicer_install_zip.py|tests/slicer_install_anywhere.py|tests/slicer_selftest14.py)
                   segqueue=true ;;

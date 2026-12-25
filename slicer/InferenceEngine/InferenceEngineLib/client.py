@@ -22,7 +22,7 @@ Anyone who is not in ``inference-users`` is refused with 403 ``not_an_inference_
 import json
 import os
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 
@@ -42,6 +42,10 @@ NOT_AN_INFERENCE_USER = "not_an_inference_user"
 NO_SUCH_MODEL = "no_such_model"
 #: The client's own code for a download the user cancelled (the ``.part`` is kept).
 CANCELLED = "cancelled"
+#: The client's own code for a server address that is not https (or local http).
+INSECURE_URL = "insecure_url"
+#: The client's own code for a redirect, which is never followed.
+REDIRECTED = "redirected"
 
 #: What a logged-in user outside ``inference-users`` is told.
 NO_ACCESS_MESSAGE = ("You don't have access to models. Ask the project lead to add "
@@ -83,12 +87,28 @@ class InferenceError(RuntimeError):
         return self.code == NOT_AN_INFERENCE_USER
 
 
+#: Hosts that may be reached over plain http: this computer only (the self-test's
+#: fake server). Anything else would send the password and tokens in clear.
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
 def normalizeServerUrl(serverUrl: Optional[str]) -> str:
-    """``"janus.example.com/"`` -> ``"https://janus.example.com/api/v1"``."""
+    """``"janus.example.com/"`` -> ``"https://janus.example.com/api/v1"``.
+
+    Raises ``InferenceError`` for anything but https, except http to this computer.
+    """
     url = (serverUrl or "").strip() or DEFAULT_SERVER_URL
     if "://" not in url:
         url = "https://" + url
     url = url.rstrip("/")
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if not host or scheme not in ("https", "http") or (
+            scheme == "http" and host not in LOCAL_HOSTS):
+        raise InferenceError(
+            "The server address must start with https://. Plain http would send your "
+            "password unprotected, so it is not used.", code=INSECURE_URL)
     if not url.endswith("/api/v1"):
         url += "/api/v1"
     return url
@@ -162,6 +182,10 @@ class InferenceClient:
         extraHeaders = kwargs.pop("headers", None)
         headers = self._headers()
         headers.update(extraHeaders or {})
+        # Never follow a redirect: requests strips only Authorization when the host
+        # changes, so Girder-Token would go to wherever a 3xx points. Girder's API
+        # does not redirect, so a 3xx is refused below.
+        kwargs["allow_redirects"] = False
         try:
             response = self.session.request(method, url, headers=headers,
                                             stream=stream, **kwargs)
@@ -184,6 +208,13 @@ class InferenceClient:
             error = self._error(response, path)
             response.close()
             raise error
+        if 300 <= response.status_code < 400:
+            status = response.status_code
+            response.close()
+            raise InferenceError(
+                "The server at {} answered with a redirect (HTTP {}), which is not "
+                "followed. Check the server address.".format(self.baseUrl, status),
+                code=REDIRECTED, status=status)
         return response
 
     def _error(self, response: requests.Response, path: str = "") -> InferenceError:

@@ -24,10 +24,12 @@ Usage::
 """
 
 import base64
+import collections
 import hashlib
 import io
 import json
 import os
+import pickle
 import re
 import threading
 import uuid
@@ -83,6 +85,31 @@ class FakeBundle:
         return row
 
 
+class _UnsafeGlobal:
+    """Pickles as a call to ``os.system``. It is only ever pickled here, never loaded."""
+
+    def __reduce__(self):  # type: ignore[no-untyped-def]
+        return (os.system, ("echo this checkpoint ran code",))
+
+
+def fakeCheckpoint(fold: str, unsafe: bool = False, padding: int = 0) -> bytes:
+    """A tiny file laid out like a PyTorch zip checkpoint (``<dir>/data.pkl`` plus
+    ``version``), whose pickle uses only allowlisted globals, or ``os.system`` when
+    ``unsafe``. ``padding`` random bytes go in as tensor data (``data/0``), to make
+    the file large. Built with the standard library: the self-test runs without torch."""
+    state = collections.OrderedDict([("fold", fold), ("weights", [0.0] * 8)])
+    payload = {"network_weights": state, "trainer_name": "nnUNetTrainer"}
+    if unsafe:
+        payload["init_args"] = _UnsafeGlobal()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("checkpoint_final/data.pkl", pickle.dumps(payload, protocol=2))
+        zf.writestr("checkpoint_final/version", b"3\n")
+        if padding:
+            zf.writestr("checkpoint_final/data/0", os.urandom(padding))
+    return out.getvalue()
+
+
 def buildModelBundle(destDir: str, name: str = "tinymodel", version: str = "1.0.0",
                      labels: Optional[Dict[str, str]] = None,
                      colors: Optional[Dict[str, Any]] = None,
@@ -94,12 +121,17 @@ def buildModelBundle(destDir: str, name: str = "tinymodel", version: str = "1.0.
                      listExtraFiles: bool = True,
                      corruptFile: Optional[str] = None,
                      omitFromZip: Optional[str] = None,
+                     unsafeCheckpoint: bool = False,
+                     checkpointPadding: int = 0,
                      manifestOverrides: Optional[Dict[str, Any]] = None) -> FakeBundle:
     """A tiny nnU-Net v2 bundle zip in ``destDir`` with correct sha256s.
 
     ``extraFiles`` are added to the zip (and to ``files`` unless
     ``listExtraFiles=False``). ``corruptFile`` names a file whose bytes in the zip
     differ from its listed sha256. ``omitFromZip`` names a listed file left out.
+    ``unsafeCheckpoint`` makes each checkpoint's pickle import ``os.system``, with a
+    correct sha256 (a bundle that is intact but would run code). ``checkpointPadding``
+    makes each checkpoint that many bytes larger.
     """
     labels = labels or {"1": "vessel", "2": "heart"}
     if colors is None:
@@ -124,8 +156,8 @@ def buildModelBundle(destDir: str, name: str = "tinymodel", version: str = "1.0.
         folder + "/dataset_fingerprint.json": b"{}",
     }
     for fold in foldNames:
-        contents["{}/{}/checkpoint_final.pth".format(folder, fold)] = (
-            b"not a real checkpoint " + fold.encode("ascii") + b"\n" * 64)
+        contents["{}/{}/checkpoint_final.pth".format(folder, fold)] = fakeCheckpoint(
+            fold, unsafe=unsafeCheckpoint, padding=checkpointPadding)
     files = {path: sha256Bytes(data) for path, data in contents.items()}
     for path, data in (extraFiles or {}).items():
         contents[path] = data

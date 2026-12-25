@@ -21,7 +21,9 @@ When a newer release is out, a banner at the top of the panel offers
 
 ## Log in
 
-- The server is `https://janus.bradensbay.com` unless you change it.
+- The server is `https://janus.bradensbay.com`. **Change server** under the form
+  sets another one. It must start with `https://`: plain `http://` would send
+  your password unprotected, so it is refused (except to this computer).
 - Log in with your Girder username and password.
 - Only members of the `inference-users` group can use models. Anyone else sees
   "You don't have access to models". Ask the project lead to add your account.
@@ -36,17 +38,17 @@ When a newer release is out, a banner at the top of the panel offers
   model shows its labels, the GPU memory it needs, its licence and any notes.
 - Older (deprecated) releases are hidden unless **Show older models** is ticked.
 - A model this module cannot run is marked **Not usable**, with the reason:
-  - it needs a decoder this version does not have; or
-  - it needs a newer Inference Engine.
-
-  Update the module to use it.
+  it needs a newer Inference Engine. Update the module to use it.
 
 ## Run
 
 1. Pick the input volume. It starts as the volume shown in the views.
-2. Press **Run**.
-   - The first time, the model is downloaded and every file is checked against
-     its sha256 before use.
+2. Press **Run**. (On the first run, **Set up** is in its place: see below.)
+   - The first time, the model is downloaded.
+   - **Before every run** the model's files are checked again, as they are on
+     disk then: exactly the files the model lists, each one's sha256, and a scan of
+     each checkpoint (below). Only what that check returns is run. A few seconds
+     per GB, in the background.
    - An interrupted download continues where it stopped.
 3. nnU-Net runs in a separate process, so Slicer stays responsive. Progress is
    shown under the button, and **Cancel** stops the run.
@@ -58,24 +60,33 @@ their size and folder. Use it to download a model without running it, or to
 delete one. Models are kept in Slicer's cache folder under
 `InferenceEngine/models`.
 
+## Why the checkpoint is scanned
+
+nnU-Net's `checkpoint_final.pth` is a Python pickle, and loading a pickle can run
+code. So, besides the sha256 checks, the module:
+
+- scans each checkpoint's pickle before every run, without loading it, and
+  refuses one that names anything outside a short list (tensors, numpy numbers,
+  `OrderedDict`, `torch.device`). The list is shared with the server and the
+  release tool (`src/inference_bundle/pickle_scan.py`, #444);
+- loads every checkpoint in the nnU-Net process with PyTorch's
+  `weights_only=True`, so nothing but weights can come out of it.
+
 ## CPU or GPU
 
 - **Device** offers Auto, NVIDIA GPU and CPU.
-- Under the menu, the panel shows what it found:
-  - the GPU and its memory, next to the model's `min_vram_gb`;
-  - the PyTorch version;
-  - the nnU-Net version.
+- Under the menu, one line says where the model will run: the GPU and its memory
+  next to the model's `min_vram_gb`, or the CPU and why. Hover it for the PyTorch
+  and nnU-Net versions found.
 - **Auto** uses the NVIDIA GPU when PyTorch can use it and it has enough memory.
   Otherwise it uses the CPU and says why.
-- **Install PyTorch** is offered on Windows and Linux when PyTorch is missing,
-  or cannot use your GPU.
-  - It uses Slicer's PyTorch extension if you have it installed.
-  - Otherwise it uses pip with the CUDA or CPU wheel that matches your NVIDIA
-    driver.
-- **Install nnU-Net** installs the exact nnU-Net v2 version the model names.
-  Install PyTorch first.
-- Installs download packages from the internet and can take several minutes.
-  Their output is under **Details**.
+- **Set up** replaces **Run** while PyTorch or the model's nnU-Net is missing.
+  It installs both, in order, after one confirmation:
+  - PyTorch through Slicer's PyTorch extension if you have it, otherwise pip
+    with the CUDA or CPU wheel that matches your NVIDIA driver;
+  - the exact nnU-Net v2 version the model names.
+- Setting up downloads about 2 GB and can take several minutes. Its output is
+  under **Details**.
 - **macOS runs on the CPU**: PyTorch has no NVIDIA GPU support there.
 
 ## Troubleshooting
@@ -86,11 +97,12 @@ delete one. Models are kept in Slicer's cache folder under
 | Login failed | Check your username and password, and the server address. |
 | Could not reach the server | Check your internet connection. A saved login is kept and works once you are online. |
 | Saved login expired | The key was deleted or revoked. Log in with your password. |
-| Not usable: needs the ... decoder, or a newer Inference Engine | Update the module (banner or **Check for updates**). |
+| Not usable: needs a newer Inference Engine | Update the module (banner or **Check for updates**). |
+| The server address must start with https:// | Type the address with `https://`. |
 | The server needs Inference Engine X or newer | Update the module. Run stays off until you do. |
 | Download failed or paused | Press **Run** again: the download continues where it stopped. |
-| ... does not match its checksum | The download was damaged or changed. It was deleted. Press **Run** to download it again. |
-| Install PyTorch and nnU-Net first | Use the install buttons under **Device**, then press **Run**. |
+| This model's files are damaged or incomplete | A file failed its check (which one is under **Details**). For a new download, press **Run** to try again. For a downloaded model, delete it under **Downloaded models** first. If it happens again, tell the project lead. |
+| The model's checkpoint holds more than weights | The checkpoint failed the safety check and was not loaded. Tell the project lead. |
 | NVIDIA GPU requested, but ... running on the CPU | PyTorch cannot use the GPU, or it has too little memory for this model. Install the GPU build of PyTorch, or run on the CPU. |
 | The run failed | Open **Details** for the last lines of nnU-Net's output. A run on the CPU can take many minutes, and a large CT needs plenty of memory. |
 

@@ -431,7 +431,21 @@ except Exception as exc:  # report, never fail status
     print('[sq14] serveOrder check skipped:', exc)
 print('[sq14] groups:', ', '.join(sorted(g['name'] for g in db['group'].find({'name': {'$regex': '^(segqueue|inference)'}}))) or 'none')
 print('[sq14] inference: models', db['inference_model'].count_documents({}),
-      '| downloads', db['inference_download'].count_documents({}))
+      '| download requests (resumes included)', db['inference_download'].count_documents({}))
+# #450: the plugin trusts inference-users and Models only if a site admin made them and no
+# one else can manage them (the group) or reach them (the collection); else it fails closed.
+admins = {u['_id'] for u in db['user'].find({'admin': True}, {'_id': 1})}
+for kind, doc, level in (('group inference-users', db['group'].find_one({'name': 'inference-users'}), 1),
+                         ('collection Models', db['collection'].find_one({'name': 'Models'}), 0)):
+    if doc is None:
+        print(f'[sq14] inference trust: {kind} not created yet')
+        continue
+    acc = doc.get('access') or {}
+    bad = (doc.get('creatorId') not in admins
+           or any(e.get('level', 0) >= level and e.get('id') not in admins for e in acc.get('users') or [])
+           or any(e.get('level', 0) >= level for e in acc.get('groups') or [])
+           or (level == 0 and doc.get('public')))
+    print(f'[sq14] inference trust: {kind}', 'NOT TRUSTED: the plugin ignores it (DEPLOY.md, "Before the first install")' if bad else 'ok (admin-made, admin-managed)')
 for coll in sorted(db['collection'].find({}), key=lambda x: x['name']):
     top = sorted(f['name'] for f in db['folder'].find({'parentId': coll['_id'], 'parentCollection': 'collection'}))
     items = db['item'].count_documents({'baseParentType': 'collection', 'baseParentId': coll['_id']})

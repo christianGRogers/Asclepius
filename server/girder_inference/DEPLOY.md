@@ -27,6 +27,33 @@ environment re-raises it instead (for debugging only, never on janus).
 
 ---
 
+## Before the first install (pre-check)
+
+Any logged-in Girder user can create a group, and becomes its admin. If a non-admin
+created `inference-users` (or `Models`) before this plugin is first installed, they
+would control who gets the models. So the plugin **trusts these two only if a site admin
+created them**:
+* the group: no one but site admins may manage it (moderator or group admin);
+* the collection: it is private, and no non-admin user and no group has any access.
+
+Otherwise it logs an error and **fails closed**:
+* only site admins are model users;
+* `POST inference/users` answers 503 `inference_group_untrusted`;
+* register and download answer 503 `models_collection_untrusted`.
+
+Before the first `install` on a server, with an admin's token (or in `mongosh`):
+
+```sh
+curl -s -H "Girder-Token: $TOKEN" "$G/group?text=inference-users"     # must be []
+curl -s -H "Girder-Token: $TOKEN" "$G/collection?text=Models"         # must be []
+# or: mongosh .../girder --eval 'db.group.findOne({name: "inference-users"}); db.collection.findOne({name: "Models"})'   # both null
+```
+
+Both must be empty (`[]`, or `null` in `mongosh`); the plugin then creates both on load,
+owned by a site admin. If either already exists and a non-admin created it, a site
+admin deletes or renames it in the Girder web UI before the install. After the install,
+`status` prints `inference trust: ... ok` for both, or `NOT TRUSTED`.
+
 ## Install
 
 **With the deploy script (the usual way).** The `install` step (Actions -> *SegQueue14
@@ -72,6 +99,9 @@ Each time Girder loads it, idempotently (nothing is changed if it already exists
 * the collection `Models`: private, admins only; registered bundles live in
   `Models/<name>/<version>/`.
 
+An existing group or collection with either name is used only if it passes the trust
+check above; it is never adopted otherwise.
+
 On first use, in Mongo: `inference_model` (one document per registered model version)
 and `inference_download` (one document per download, append-only: never updated or
 deleted by the plugin).
@@ -94,8 +124,10 @@ curl -s -X POST -H "Girder-Token: $TOKEN" -H "Content-Type: application/json" \
 ```
 
 The same call is in Girder's API page (`/api/v1`, section *inference*). Adding the user
-to `inference-users` on Girder's group page does the same thing. Being a SegQueue14
-annotator does not give anyone access.
+to `inference-users` on Girder's group page does the same thing, as a plain member.
+Never make a non-admin a moderator or admin of the group: the plugin then stops trusting
+it, and only site admins keep access until that is undone. Being a SegQueue14 annotator
+does not give anyone access.
 
 ## Module version settings
 
@@ -137,7 +169,16 @@ Read them back with `GET $G/system/setting?key=inference.module_min_version`.
    version in `inference_model`. A `name` and `version` pair is registered once.
 
 A refused bundle answers 400 `invalid_bundle` with every problem in `detail.errors`; a
-repeated `name@version` answers 409 `duplicate_release`.
+repeated `name@version` answers 409 `duplicate_release`. The check
+(`inference_bundle.check_bundle`) refuses, among other things:
+* any file beyond exactly the contract's set;
+* a `:` in any path;
+* a checkpoint whose pickle names anything outside the allowlist in
+  `inference_bundle/pickle_scan.py`. That list is what nnU-Net 2.8.1 writes; nothing is
+  loaded to check it.
+
+Registering takes the file with any `file_id`, whoever uploaded it, and moves its item
+out of its folder into `Models`: that is an admin's power, so check the id.
 
 To deprecate a version or change its notes, `PUT $G/inference/models/<name>/<version>`
 with a JSON body `{"status": "deprecated", "notes": "..."}` (either key alone is fine).
@@ -145,8 +186,14 @@ Deprecation is one-way, and nothing else about a release changes. Nothing is del
 
 ## What is logged on download
 
-Each download adds one document to `inference_download`: the user, the model, its
-version and the time. No IP address is stored, and no password, token or key.
+Every download request adds one document to `inference_download`, resumed requests
+included: the user, the model, its version, the time, and the byte range served
+(`offset`, the first byte, and `end`, one past the last). A whole download has
+`offset: 0` and `end` equal to the bundle's size. To count downloads rather than
+requests, count the rows with `offset: 0`, or fold each resume into the row it
+continues (same user, model and version, shortly before). No IP address is stored, and
+no password, token or key. The route takes `Girder-Token` only, not the browser cookie,
+so another web page cannot make a download in a user's name.
 
 ## Rollback
 

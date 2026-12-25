@@ -287,22 +287,38 @@ def test_register_list_download_and_deprecate(world):
     row = rows[0]
     assert (row["user"], row["model"], row["version"]) == (mona["_id"], "janus0", "1.0.0")
     assert row["at"] is not None
-    assert set(row) == {"_id", "user", "model", "version", "at"}  # #444: nothing else
+    assert (row["offset"], row["end"]) == (0, len(data))
+    # #444 (PM decision 4): exactly these, nothing else (no login, no IP).
+    assert set(row) == {"_id", "user", "model", "version", "at", "offset", "end"}
     assert _code(_refusal(api.download, name="janus0", version="7.0.0")) == "no_such_model"
 
-    # A resumed download (Range: bytes=N-) gets the rest, a 206 range, and no second row.
+    # A resumed download (Range: bytes=N-) gets the rest, a 206 range, and a second row
+    # with its offset: every request is logged (#450 blocking item 2).
     import cherrypy
 
-    cherrypy.request.headers["Range"] = "bytes=100-"
-    try:
-        tail = b"".join(api.download(name="janus0", version="1.0.0")())
-        assert cherrypy.response.headers["Content-Range"] == (
-            f"bytes 100-{len(data) - 1}/{len(data)}")
-    finally:
-        del cherrypy.request.headers["Range"]
-        cherrypy.response.headers.pop("Content-Range", None)
+    def ranged(header):
+        cherrypy.request.headers["Range"] = header
+        try:
+            body = b"".join(api.download(name="janus0", version="1.0.0")())
+            return body, cherrypy.response.headers.get("Content-Range")
+        finally:
+            del cherrypy.request.headers["Range"]
+            cherrypy.response.headers.pop("Content-Range", None)
+
+    tail, content_range = ranged("bytes=100-")
+    assert content_range == f"bytes 100-{len(data) - 1}/{len(data)}"
     assert tail == data[100:]
-    assert InferenceDownload().collection.count_documents({}) == 1
+    assert InferenceDownload().collection.count_documents({}) == 2
+    last = InferenceDownload().findOne({}, sort=[("_id", -1)])
+    assert (last["offset"], last["end"]) == (100, len(data))
+
+    # bytes=1- (everything but the zip's first byte) is logged too, as is a closed range.
+    assert ranged("bytes=1-")[0] == data[1:]
+    assert ranged("bytes=10-19")[0] == data[10:20]
+    rows = list(InferenceDownload().find({}, sort=[("_id", 1)]))
+    assert [(r["offset"], r["end"]) for r in rows] == [
+        (0, len(data)), (100, len(data)), (1, len(data)), (10, 20)]
+    assert all(r["user"] == mona["_id"] for r in rows)
 
     # Deprecate: notes allowed, status one way, nothing else changes.
     _as(world.admin)
@@ -325,7 +341,16 @@ def test_register_list_download_and_deprecate(world):
     assert statuses == {"1.1.0": "current", "1.0.0": "deprecated"}
     # A deprecated release can still be downloaded (reproducing an old result).
     assert b"".join(api.download(name="janus0", version="1.0.0")()) == data
-    assert InferenceDownload().collection.count_documents({}) == 2
+    assert InferenceDownload().collection.count_documents({}) == 5
+
+
+def test_download_takes_no_browser_cookie():
+    """#444 PM decision 4: a third-party page cannot make a logged download in a user's
+    name with their Girder cookie."""
+    from girder_inference.rest import InferenceResource
+
+    assert InferenceResource.download.accessLevel == "user"
+    assert not getattr(InferenceResource.download, "cookieAuth", False)
 
 
 def test_removed_user_loses_access(world):
@@ -336,6 +361,109 @@ def test_removed_user_loses_access(world):
     assert got["member"] is False
     _as(_reload(world.people["mona"]))
     assert _code(_refusal(api.listModels)) == "not_an_inference_user"
+
+
+def _squat_group(world, creator):
+    """Replace inference-users with one ``creator`` made, as an annotator could before
+    the first install."""
+    from girder.models.group import Group
+
+    old = Group().findOne({"name": "inference-users"})
+    if old is not None:
+        Group().remove(old)
+    return Group().createGroup("inference-users", creator=creator, public=False)
+
+
+def test_a_group_a_non_admin_made_first_is_never_trusted(world):
+    """#450 blocking item 1: otto (not an admin) creates inference-users before the
+    plugin is installed and adds mona. Neither is a model user; the plugin does not
+    adopt the group or make another, and refuses to manage its members. Site admins keep
+    access. Then the admin's group is made again and works."""
+    from girder.models.group import Group
+    from girder_inference import utils
+
+    api = _api()
+    otto, mona = world.people["otto"], world.people["mona"]
+    squatted = _squat_group(world, otto)
+    Group().addUser(squatted, mona)
+    otto, mona = _reload(otto), _reload(mona)
+    assert squatted["_id"] in mona["groups"] and squatted["_id"] in otto["groups"]
+    try:
+        for who in (otto, mona):
+            _as(who)
+            for fn, kwargs in ((api.getProject, {}), (api.listModels, {}),
+                               (api.download, {"name": "janus0", "version": "1.0.0"})):
+                exc = _refusal(fn, **kwargs)
+                assert exc.code == 403 and _code(exc) == "not_an_inference_user", fn
+        assert utils.groupProblem(squatted) == "it was not created by a Girder site admin"
+        assert utils.trustedUserGroup() is None
+        assert utils.ensureGroups(world.admin) == []      # not adopted, none made
+        assert Group().collection.count_documents({"name": "inference-users"}) == 1
+        _as(world.admin)
+        assert api.getProject()["protocol"] == 1           # admins still work
+        exc = _refusal(api.setUser, body=_body({"login": "otto", "member": True}))
+        assert exc.code == 503 and _code(exc) == "inference_group_untrusted"
+    finally:
+        Group().remove(Group().load(squatted["_id"], force=True))
+    assert utils.ensureGroups(world.admin) == ["inference-users"]
+    _as(world.admin)
+    api.setUser(body=_body({"login": "mona", "member": True}))
+    _as(_reload(world.people["mona"]))
+    assert api.getProject()["protocol"] == 1
+
+
+def test_a_non_admin_moderator_makes_the_group_untrusted(world):
+    """An admin-made group that a non-admin can manage (moderator or group admin) fails
+    closed too, until a site admin demotes them."""
+    from girder.constants import AccessType
+    from girder.models.group import Group
+    from girder_inference import utils
+
+    api = _api()
+    group = utils.trustedUserGroup()
+    assert group is not None
+    otto = world.people["otto"]
+    for level in (AccessType.WRITE, AccessType.ADMIN):
+        Group().addUser(group, otto, level=level)
+        group = Group().load(group["_id"], force=True)
+        assert "is not a site admin" in utils.groupProblem(group)
+        _as(_reload(world.people["mona"]))
+        assert _code(_refusal(api.listModels)) == "not_an_inference_user"
+        Group().removeUser(group, _reload(otto))
+        group = Group().load(group["_id"], force=True)
+        assert utils.groupProblem(group) is None
+    _as(_reload(world.people["mona"]))
+    assert api.listModels()
+
+
+def test_an_untrusted_models_collection_is_not_used(world):
+    """``Models`` shared with a non-admin, or made by one, is refused for registering
+    and downloading; it fails closed with 503 models_collection_untrusted."""
+    from girder.constants import AccessType
+    from girder.models.collection import Collection
+    from girder_inference import utils
+
+    api = _api()
+    root = Collection().load(world.root["_id"], force=True)
+    assert utils.collectionProblem(root) is None
+    assert utils.collectionProblem(dict(root, creatorId=world.people["otto"]["_id"])) == (
+        "it was not created by a Girder site admin")
+    assert utils.collectionProblem(dict(root, public=True)) == "it is public"
+    Collection().setUserAccess(root, world.people["otto"], AccessType.READ, save=True)
+    try:
+        assert utils.rootCollection(world.admin) is None
+        _as(_reload(world.people["mona"]))
+        exc = _refusal(api.download, name="janus0", version="1.1.0")
+        assert exc.code == 503 and _code(exc) == "models_collection_untrusted"
+        _as(world.admin)
+        f = _upload(world, synth.bundle(synth.manifest(version="2.0.0")), "j2.zip")
+        exc = _refusal(api.register, body=_body({"name": "janus0", "version": "2.0.0",
+                                                  "file_id": str(f["_id"])}))
+        assert _code(exc) == "models_collection_untrusted"
+    finally:
+        root = Collection().load(world.root["_id"], force=True)
+        Collection().setUserAccess(root, world.people["otto"], None, save=True)
+    assert utils.rootCollection(world.admin)["_id"] == world.root["_id"]
 
 
 def test_plugin_mounts_beside_segqueue14_names(world):

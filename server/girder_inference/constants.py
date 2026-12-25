@@ -31,3 +31,6 @@ ERR_NO_USER = "no_such_user"
 ERR_IMMUTABLE = "release_immutable"
 ERR_BAD_REQUEST = "bad_request"
 ERR_MISSING = "bundle_missing"
+#: inference-users or Models exists but a non-admin made it or can manage it (#450).
+ERR_UNTRUSTED_GROUP = "inference_group_untrusted"
+ERR_UNTRUSTED_STORAGE = "models_collection_untrusted"

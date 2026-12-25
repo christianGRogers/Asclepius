@@ -7,8 +7,11 @@ never deleted and its bundle and manifest are never changed: only ``status`` (cu
 to deprecated, once) and ``notes`` move. ``(name, version)`` is unique in Mongo, so two
 registrations of one release cannot both land.
 
-A **download** is one row per bundle served: ``{user, model, version, at}``. No IP.
-Nothing updates or deletes these.
+A **download** is one row per download request, resumed ones included:
+``{user, model, version, at, offset, end}``. ``offset`` is the first byte served and
+``end`` one past the last, so a whole download is ``offset == 0, end == size_bytes`` and a
+resume can be folded into the download it continues when counting (#444 PM decision 4).
+No IP. Nothing updates or deletes these.
 """
 
 import datetime
@@ -116,9 +119,11 @@ class InferenceDownload(Model):
     def validate(self, doc):
         return doc
 
-    def log(self, user, name, version):
-        # Exactly the #444 contract's {user, model, version, at}; the login is the user's.
-        doc = {'user': user['_id'], 'model': name, 'version': version, 'at': _now()}
+    def log(self, user, name, version, offset, end):
+        # Exactly {user, model, version, at, offset, end} (#444, PM decision 4); no login
+        # (the user id names the user) and no IP.
+        doc = {'user': user['_id'], 'model': name, 'version': version, 'at': _now(),
+               'offset': int(offset), 'end': int(end)}
         self.collection.insert_one(doc)
         return doc
 

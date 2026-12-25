@@ -31,6 +31,8 @@ from .constants import (
     ERR_NO_FILE,
     ERR_NO_MODEL,
     ERR_NO_USER,
+    ERR_UNTRUSTED_GROUP,
+    ERR_UNTRUSTED_STORAGE,
     STATUS_CURRENT,
     STATUS_DEPRECATED,
     USER_GROUP,
@@ -43,6 +45,7 @@ from .utils import (
     releaseFolder,
     requireAdmin,
     requireInferenceUser,
+    rootCollection,
     userGroup,
 )
 
@@ -50,6 +53,15 @@ logger = logging.getLogger(__name__)
 
 #: Notes longer than this are refused.
 MAX_NOTES = 4000
+
+
+def _requireTrustedStorage(creator=None):
+    root = rootCollection(creator)
+    if root is None:
+        refuse(ERR_UNTRUSTED_STORAGE, 'The Models collection is missing, or was not made by '
+               'a site admin or is shared with others, so the Inference Engine will not use '
+               'it. A site admin must fix it (DEPLOY.md).', status=503)
+    return root
 
 
 def _release(name, version):
@@ -91,12 +103,13 @@ class InferenceResource(Resource):
         requireInferenceUser(self.getCurrentUser())
         return [releaseInfo(d) for d in InferenceModel().listed()]
 
-    @access.user(cookie=True)
+    @access.user
     @autoDescribeRoute(
-        Description('Download one release\'s bundle zip. Each download is logged.')
+        Description('Download one release\'s bundle zip. Every request is logged.')
         .notes('Honours one `Range: bytes=N-` or `bytes=N-M` with a 206, so a client can '
-               'resume. Only a request from byte 0 is logged, so a resumed download counts '
-               'once.')
+               'resume. Every request is logged with the byte range served (`offset`, '
+               '`end`), so a resume can be counted with the download it continues. No '
+               'browser-cookie auth: send `Girder-Token`.')
         .param('name', 'The model name.', paramType='path')
         .param('version', 'The model version.', paramType='path')
         .errorResponse('Not an Inference Engine model user.', 403)
@@ -109,13 +122,16 @@ class InferenceResource(Resource):
         if file is None:
             refuse(ERR_MISSING, f'The bundle for {name}@{version} is missing from storage.',
                    status=500)
+        _requireTrustedStorage()
+        size = int(file.get('size') or 0)
         offset, endByte = 0, None
-        ranges = cherrypy.lib.httputil.get_ranges(
-            cherrypy.request.headers.get('Range'), int(file.get('size') or 0))
+        ranges = cherrypy.lib.httputil.get_ranges(cherrypy.request.headers.get('Range'), size)
         if ranges:
             offset, endByte = ranges[0]
-        if offset == 0:
-            InferenceDownload().log(user, name, version)
+        # Every request, from any byte (#450 blocking item 2): a client cannot skip the
+        # log by asking for bytes=1-.
+        InferenceDownload().log(user, name, version, offset,
+                                size if endByte is None else endByte)
         stream = File().download(file, offset, endByte=endByte)
         setResponseHeader('X-Inference-Sha256', doc['sha256'])
         return stream
@@ -152,6 +168,7 @@ class InferenceResource(Resource):
         if InferenceModel().findOne({'fileId': file['_id']}) is not None:
             refuse(ERR_DUPLICATE, 'That file is already the bundle of another release.',
                    status=409)
+        _requireTrustedStorage(admin)
 
         with File().open(file) as handle:
             manifest, errors = check_bundle(handle)
@@ -242,6 +259,11 @@ class InferenceResource(Resource):
         if user is None:
             refuse(ERR_NO_USER, 'No such user.', status=404)
         group = userGroup(admin)
+        if group is None:
+            refuse(ERR_UNTRUSTED_GROUP, f'The {USER_GROUP} group exists but was not made by a '
+                   'site admin, or a non-admin can manage it, so the Inference Engine will '
+                   'not use it. A site admin must remove or rename it (DEPLOY.md).',
+                   status=503)
         if member:
             Group().addUser(group, user)
         else:

@@ -1,0 +1,129 @@
+# model-release: package, upload, register and tag a trained model (#447, D66)
+
+This tool releases a trained nnU-Net model to the **Inference Engine** (#444). It runs in three steps, and each one refuses rather than guesses.
+
+| Step | Who runs it | Where | Writes |
+|---|---|---|---|
+| `model-release package <name>` | agents (via `trillium-run`) or the lead | where the weights are: Trillium | the bundle zip, its `.sha256`, `model.json`, a package log |
+| `model-release upload <bundle.zip>` | **the lead**, or on the lead's word | Trillium if its login nodes reach janus over HTTPS, else the lead's computer | `Models/<name>/<version>/<name>-<version>.zip` on janus, registered with `POST inference/models` |
+| `model-release tag <name> <version>` | **the lead** dispatches the *Model release* workflow | GitHub Actions | the `model-<name>-v<version>` tag and a GitHub release with `model.json` and the sha256, **never weights** |
+
+**Every release is on the lead's word** (#444). Writing a `models/<name>.toml` releases nothing.
+
+Run it from a checkout with `tools/model-release/model-release …`, which needs no install, or with `model-release …` after `pip install -e .`. The tool uses only the standard library, plus numpy for the repository's case-name helpers. It needs Python 3.9 or later, and Python 3.9 or 3.10 also need `tomli`.
+
+## `models/<name>.toml`
+
+One file per model holds every decision about a release:
+- name and version (semver);
+- title and description;
+- labels and colours (`[r, g, b]`, integers 0 to 255, #445's validator);
+- `decode`, which must be a decoder built into the module (today only `argmax`);
+- the license, `min_module_version` and `min_vram_gb`;
+- the `[model]` fields: nnU-Net version, dataset, trainer, plans, configuration and folds;
+- the `[ledger]` training splits;
+- the model card text, under `[card]`.
+
+Unknown keys are refused. See `models/janus0.toml`.
+
+**A new release means bumping `version` in a PR.** A version that already has its tag, or a bundle already in `--out`, is refused.
+
+## `package`
+
+```sh
+export nnUNet_results=$SCRATCH/janus0/nnunet_results          # the results root
+export nnUNet_preprocessed=$SCRATCH/icx4/nnUNet_preprocessed  # where [ledger] splits lives
+tools/model-release/model-release package janus0 --out $SCRATCH/model-release
+```
+
+It reads `nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/`. It refuses if any of these is missing:
+- `plans.json`, `dataset.json` or `dataset_fingerprint.json`;
+- any `fold_N/checkpoint_final.pth` listed in `folds`.
+
+Next it checks the **training ledger** (below), then writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
+
+The bundle (the #444 contract):
+
+```
+model.json                       the manifest, with files: {path: sha256} for every other entry
+MODEL_CARD.md                    from src/modelrelease/MODEL_CARD.md.tmpl and [card]
+nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/
+    plans.json  dataset.json  dataset_fingerprint.json  fold_N/checkpoint_final.pth
+```
+
+It holds no code: a path that looks executable (`.py`, `.so`, `.pkl`, ...) fails the schema.
+
+### The release guard (`src/modelrelease/guard.py`)
+
+**Never package a model trained on sealed or quality-0 labels, or on TotalSegmentator twins** (#444). The guard reads every train and val identifier in the model's nnU-Net `splits_final.json` (`[ledger] splits`, relative to `$nnUNet_preprocessed`, or `--splits`). It checks each one against the lists the repository already pins, through `janusm.guard` and `segtrain`.
+
+It refuses:
+- the A14 sealed 100;
+- quality-0 cases;
+- the D27 coronary pool seal, its A34 reserve and the D35 draws;
+- the JA6 Janus-M seal and decision sets;
+- held-out TotalSegmentator patients and their twins;
+- PLOS-Peng2016 and the annotator benchmark;
+- any name that maps to no case.
+
+It doesn't refuse the ImageCAS-X val 80 or the open test cases. A missing or empty ledger is a refusal, and every refusal names the case and the reason. The pins it checked go into `<name>-<version>.package.json`. Open questions are on #447: JA6 and Janus 0, and the full quality-0 list.
+
+### On Trillium, through `trillium-run`
+
+Agents package with `trillium-run model-release package <name>` (`tools/trillium-run/README.md`). It runs the command above in `$SCRATCH/asclepius/repo`, with the `[model_release]` env from the lead's trillium-run config:
+- `nnUNet_results`;
+- `nnUNet_preprocessed`;
+- `MODEL_RELEASE_OUT`;
+- `MODEL_RELEASE_PYTHON`, a Python with numpy, e.g. the icx14 venv's.
+
+Agents then post the printed sha256 on the issue. `upload` and `tag` are refused there: they are the lead's.
+
+Where the weights are:
+- Janus 0: `$SCRATCH/janus0`;
+- 1-L: `$SCRATCH/j1l`;
+- 1-F: `$SCRATCH/janus1f`.
+
+## `upload`
+
+```sh
+tools/model-release/model-release upload $SCRATCH/model-release/janus0-0.1.0.zip \
+    --api-key-file ~/.config/model-release/janus-admin.key
+```
+
+1. It re-verifies the bundle against its `.sha256` and `model.json`, before any network call.
+2. It creates `Models/<name>/<version>/` on janus, with the core Girder API and an **admin** API key.
+3. It uploads `<name>-<version>.zip` in 768 KiB chunks. A chunk is halved on HTTP 413, down to 64 KiB, because nginx on janus caps a request at 1 MiB.
+4. It registers the file with `POST inference/models` and prints the registered record.
+
+**The key** comes from `--api-key-file` or `$MODEL_RELEASE_GIRDER_KEY`, exactly one of the two. It is never printed, logged or written down, and never goes in the repository. Create it in Girder as an admin, and keep the file at mode 600.
+
+**Resumable.** The upload id is kept in `<bundle>.upload.json` beside the bundle; it holds no key. Run the same command again after a dropped connection and it continues from Girder's offset. A multi-GB bundle at 768 KiB is a few thousand chunks.
+
+**Girder's chunk minimum.** If janus still has Girder's default `core.upload_minimum_chunk_size` of 5 MiB, every chunk is refused. The tool then says so and stops. The fix is the lead's one-time `deploy/segqueue14-deploy.sh upload-chunks --apply` (`server/girder_segqueue14/DEPLOY.md`).
+
+**Re-running after a timeout** is safe:
+- a 409 `duplicate_release` whose sha256 equals the bundle's counts as already registered;
+- any other duplicate is refused.
+
+A release is never edited or deleted.
+
+**Where to upload from.** Try Trillium first. If a login node can't reach `https://janus.bradensbay.com` (outbound HTTPS from login nodes is the cluster's policy, not ours), copy the bundle, its `.sha256` and `model.json` to the lead's computer and upload from there. On the lead's computer, check `sha256sum -c <bundle>.sha256` first.
+
+## `tag` and the *Model release* workflow
+
+The tag is a public record that the model was registered on janus. The lead dispatches **Actions → Model release** with `name` and `version`, from `dev` or `main`. The workflow (`.github/workflows/model-release.yml`):
+1. reads `GET inference/models` with the `INFERENCE_CHECK_API_KEY` repository secret, an API key of an `inference-users` member that the lead creates;
+2. checks that `<name>@<version>` is registered and current;
+3. rebuilds `model.json` from the registered record;
+4. creates the annotated tag `model-<name>-v<version>` and a GitHub release holding only `model.json` and `<name>-<version>.zip.sha256`.
+
+Locally, `model-release tag <name> <version>` is a dry run. It prints what the workflow would do, and with `--records-json` it reads a saved listing instead of janus. `--execute` is refused outside GitHub Actions.
+
+## Tests
+
+`pytest tests/test_model_release_package.py tests/test_model_release_upload.py tests/test_model_release_tag.py tests/test_trillium_run.py` covers:
+- packaging a tiny fake model;
+- the sha256 checks and every refusal;
+- the upload against a fake Girder, including resume, 413 halving and the chunk-minimum message;
+- registering;
+- the tag dry run.

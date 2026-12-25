@@ -145,6 +145,86 @@ def test_config_rejects_unknown_env_and_bad_values(env, tmp_path):
         tr.load_config(bad)
 
 
+# ---- model-release package (#447) ----
+
+def test_model_release_package_builds_the_remote_command(env):
+    remote = tr.build(["model-release", "package", "mymodel"], env["conf"])
+    assert remote == ("cd {}/asclepius/repo && python3 tools/model-release/model-release "
+                      "package mymodel".format(env["scratch"]))
+
+
+def test_model_release_package_accepts_janus0_for_this_mode_only(env):
+    assert tr.build(["model-release", "package", "janus0"], env["conf"]).endswith(
+        "tools/model-release/model-release package janus0")
+    with pytest.raises(tr.Refused, match="data folder"):
+        tr.build(["log", "j1l/janus0"], env["conf"])
+    with pytest.raises(tr.Refused, match="data folder"):
+        tr.build(["janus1l", "janus0"], env["conf"])
+
+
+@pytest.mark.parametrize("argv", [
+    ["model-release"], ["model-release", "package"], ["model-release", "package", "Janus0"],
+    ["model-release", "package", "0janus"], ["model-release", "package", "a" * 65],
+    ["model-release", "package", "janus0;id"], ["model-release", "package", "../x"],
+    ["model-release", "package", "janus0", "--out", "/tmp"],
+    ["model-release", "package", "janus0", "x"], ["model-release", "check", "janus0"],
+    ["model-release", "package", "janus0", "sealed"], ["model-release", "sealed", "janus0"],
+])
+def test_model_release_refused(env, argv):
+    with pytest.raises(tr.Refused):
+        tr.build(argv, env["conf"])
+
+
+def test_model_release_other_data_words_still_refused(env):
+    with pytest.raises(tr.Refused, match="data folder"):
+        tr.build(["model-release", "package", "janus0", "icx4"], env["conf"])
+
+
+@pytest.mark.parametrize("argv", [
+    ["model-release", "upload", "janus0", "0.1.0"], ["model-release", "tag", "janus0", "0.1.0"],
+    ["model-release", "upload"], ["model-release", "tag"],
+])
+def test_model_release_upload_and_tag_are_the_leads(env, argv):
+    with pytest.raises(tr.Refused, match="the lead's"):
+        tr.build(argv, env["conf"])
+
+
+def test_model_release_env_table_is_filtered(env):
+    conf = dict(env["conf"], model_release={
+        "MODEL_RELEASE_PYTHON": "/opt/venv/bin/python", "MODEL_RELEASE_OUT": "/s/out dir",
+        "nnUNet_results": "/s/res", "nnUNet_preprocessed": "/s/pre"})
+    remote = tr.build(["model-release", "package", "janus0"], conf)
+    assert remote.endswith("&& nnUNet_results=/s/res nnUNet_preprocessed=/s/pre "
+                           "MODEL_RELEASE_OUT='/s/out dir' /opt/venv/bin/python "
+                           "tools/model-release/model-release package janus0")
+    bad = dict(env["conf"], model_release={"LD_PRELOAD": "/x.so"})
+    with pytest.raises(SystemExit, match="unknown names"):
+        tr.build(["model-release", "package", "janus0"], bad)
+
+
+@pytest.mark.parametrize("py", ["python3.11", "venv/bin/python", "/opt/../bin/python"])
+def test_model_release_python_must_be_absolute(env, tmp_path, py):
+    conf = dict(env["conf"], model_release={"MODEL_RELEASE_PYTHON": py})
+    with pytest.raises(SystemExit, match="MODEL_RELEASE_PYTHON"):
+        tr.build(["model-release", "package", "janus0"], conf)
+    f = tmp_path / "c.toml"
+    f.write_text('host = "t"\ncontrol_path = "c"\nscratch = "/s"\n\n[model_release]\n'
+                 'MODEL_RELEASE_PYTHON = "{}"\n'.format(py))
+    with pytest.raises(SystemExit, match="MODEL_RELEASE_PYTHON"):
+        tr.load_config(f)
+
+
+def test_model_release_package_runs_in_the_foreground(env):
+    repo = env["scratch"] / "asclepius/repo/tools/model-release"
+    repo.mkdir(parents=True)
+    script = repo / "model-release"
+    script.write_text("import sys\nprint('packaged', sys.argv[1:])\n")
+    r = run(env, "model-release", "package", "janus0")
+    assert r.returncode == 0, r.stderr
+    assert "packaged ['package', 'janus0']" in r.stdout
+    assert log_lines(env)[-1]["argv"] == ["model-release", "package", "janus0"]
+
+
 # ---- end to end through the fake ssh ----
 
 def test_no_connection_exits_3_and_never_runs(env):

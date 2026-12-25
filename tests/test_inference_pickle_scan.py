@@ -1,5 +1,6 @@
 """The shared checkpoint pickle scan (``src/inference_bundle/pickle_scan.py``, #444 PM
-decision 2). Nothing here unpickles anything."""
+decision 2), as the module uses it. The file is byte-identical to #450's, which has its
+own tests; these add the real nnU-Net 2.8.1 pickle. Nothing here unpickles anything."""
 
 import collections
 import io
@@ -51,12 +52,11 @@ def test_the_real_pickle_needs_every_globally_named_entry_it_uses():
     used = set()
     for op, arg, _ in pickletools.genops(REAL.read_bytes()):
         if op.name == "GLOBAL":
-            used.add(tuple(arg.split(" ", 1)))
-    assert used == {("_codecs", "encode"), ("collections", "OrderedDict"),
-                    ("numpy", "dtype"), ("numpy._core.multiarray", "scalar"),
-                    ("torch", "FloatStorage"), ("torch", "device"),
-                    ("torch._utils", "_rebuild_tensor_v2")}
-    assert used <= ps.ALLOWED_GLOBALS
+            used.add(arg)
+    assert used == {"_codecs encode", "collections OrderedDict", "numpy dtype",
+                    "numpy._core.multiarray scalar", "torch FloatStorage", "torch device",
+                    "torch._utils _rebuild_tensor_v2"}
+    assert used <= ps.PICKLE_ALLOWED_GLOBALS
 
 
 @pytest.mark.parametrize("protocol", range(0, pickle.HIGHEST_PROTOCOL + 1))
@@ -89,12 +89,12 @@ def test_a_stack_global_through_the_memo_is_resolved():
     # names fetched back from the memo before STACK_GLOBAL.
     data = (b"\x80\x04\x8c\x02os\x94\x8c\x06system\x94"
             b"h\x00h\x01\x93.")
-    assert any("os.system" in p for p in ps.scan_pickle(data))
+    assert any("'os system'" in p for p in ps.scan_pickle(data))
 
 
 def test_the_extension_registry_is_refused():
     data = b"\x80\x02\x82\x01."  # EXT1 1
-    assert any("extension" in p for p in ps.scan_pickle(data))
+    assert any("EXT1" in p for p in ps.scan_pickle(data))
 
 
 def test_unreadable_and_non_checkpoint_files_are_refused():
@@ -104,16 +104,16 @@ def test_unreadable_and_non_checkpoint_files_are_refused():
     empty = io.BytesIO()
     with zipfile.ZipFile(empty, "w") as zf:
         zf.writestr("archive/version", b"3\n")
-    assert "no data.pkl" in ps.scan_checkpoint(io.BytesIO(empty.getvalue()))[0]
+    assert "exactly one" in ps.scan_checkpoint(io.BytesIO(empty.getvalue()))[0]
 
 
 def test_a_checkpoint_problem_names_its_pickle():
     bad = _torchZip(pickle.dumps(_Calls(os.system, "x"), protocol=2))
-    assert ps.scan_checkpoint(bad)[0].startswith("archive/data.pkl: ")
+    assert ps.scan_checkpoint(bad)[0].startswith("archive/data.pkl ")
 
 
 def test_it_is_stdlib_only():
     source = (REPO / "src" / "inference_bundle" / "pickle_scan.py").read_text()
     imports = {line.split()[1] for line in source.splitlines()
                if line.startswith(("import ", "from "))}
-    assert imports <= {"pickletools", "zipfile"}
+    assert imports <= {"io", "pickletools", "zipfile"}

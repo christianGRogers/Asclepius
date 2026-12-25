@@ -7,11 +7,12 @@
     trillium-login --status  up or down, and since when
     trillium-login --stop    closes it. Agents can then run nothing.
     trillium-login --push    an agent opens it: one Duo Push to the lead's phone, no other prompt
-                             answered, at most one per 10 minutes, after a trillium-run exit 3.
+                             answered, only after a trillium-run exit 3, one push at a time.
 
 --push exits 0 connected, 1 refused (Duo denied, or ssh asked for anything but Duo's prompt),
-4 timed out (no approval within 90 s), 2 not allowed now. It never retries.
-The PM first sends the lead a Claude notification saying the push is coming and why; only
+4 timed out (no approval within 90 s), 2 not allowed now or another push in progress.
+It never retries.
+The agent first sends the lead a Claude notification saying the push is coming and why; only
 then does it run --push (tools/trillium-run/README.md, "An agent starts the login").
 
 trillium-run itself never opens a connection.
@@ -47,9 +48,10 @@ LAUNCHERS = {"ssh": [], "systemd-run": ["systemd-run", "--user", "--scope", "--q
 MASTER_LOG_MAX = 1 << 20  # master.log moves to master.log.1 at the next open past 1 MB
 WATCH_EVERY = 10          # seconds between the watcher's looks at the master
 PUSH_WAIT = 90          # seconds to wait for the lead's approval
-PUSH_EVERY = 600        # at most one push per 10 minutes
 EXIT3_WITHIN = 300      # --push only within 5 minutes of a trillium-run exit 3
 CONNECTED, REFUSED, NOT_ALLOWED, TIMED_OUT = 0, 1, 2, 4
+# --push outcomes that use up the exit 3 that allowed them ("connected" includes already open).
+PUSH_TRIED = {"connected", "refused", "timed out"}
 
 
 def _trillium_run():
@@ -197,7 +199,9 @@ def open_args(conf, log_path):
 
 
 def recent_exit3(tr):
-    """Whether the latest trillium-run call in the log returned 3 (no connection), within 5 min."""
+    """Whether the latest trillium-run call in the log returned 3 (no connection), within 5 min,
+    and no push has been tried since: each exit 3 allows one push (there is no wait between pushes).
+    """
     try:
         lines = tr.LOG.expanduser().read_text().splitlines()[-500:]
     except OSError:
@@ -207,7 +211,9 @@ def recent_exit3(tr):
             rec = json.loads(line)
         except ValueError:
             continue
-        if "login" in rec:      # trillium-login's own records
+        if rec.get("login") == "push" and rec.get("outcome") in PUSH_TRIED:
+            return False        # this exit 3 has had its push
+        if "login" in rec:      # trillium-login's other records
             continue
         try:
             t = datetime.datetime.fromisoformat(rec["time"]).timestamp()
@@ -218,29 +224,21 @@ def recent_exit3(tr):
 
 
 @contextlib.contextmanager
-def push_slot(tr):
-    """Hold the push lock; yield the seconds left until a push is allowed (0 if it is now)."""
+def push_lock(tr):
+    """Hold the push lock for a whole push; yield False, holding nothing, if another push has it.
+
+    No wait between pushes (D65 amended 2026-12-25): the lock only stops two pushes running at once.
+    It is not passed to ssh (Popen closes other fds), so the master does not keep it after --push.
+    """
     state = tr.STATE.expanduser()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(state / "last-push", "a+") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        f.seek(0)
+    with open(state / "push.lock", "a") as f:
         try:
-            last = float(f.read().strip() or "nan")
-        except ValueError:
-            last = float("nan")
-        now = time.time()
-        # A time in the future (a clock change) also blocks, until 10 minutes after it.
-        # Deleting the file resets it.
-        left = 0 if last != last else max(0, last + PUSH_EVERY - now)
-
-        def stamp():
-            f.seek(0)
-            f.truncate()
-            f.write(f"{now:.0f}\n")
-            f.flush()
-            os.fsync(f.fileno())
-        yield left, stamp
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
 
 
 def push(tr, conf):
@@ -258,11 +256,15 @@ def push(tr, conf):
     wait = PUSH_WAIT
     if os.environ.get("TRILLIUM_LOGIN_PUSH_WAIT"):  # tests only; it can only shorten the wait
         wait = min(PUSH_WAIT, float(os.environ["TRILLIUM_LOGIN_PUSH_WAIT"]))
-    with push_slot(tr) as (left, stamp):
-        if left:
-            return done(NOT_ALLOWED, "rate-limited",
-                        f"one push per 10 minutes; the next is allowed in {int(left) + 1} s")
-        stamp()  # before ssh starts, so a crash still counts as the push
+    with push_lock(tr) as mine:
+        if not mine:
+            return done(NOT_ALLOWED, "busy", "another push is in progress; no push sent")
+        if tr.connected(conf):  # the push that held the lock may just have opened it
+            return done(CONNECTED, "connected", "already open; no push sent")
+        return _push(tr, conf, wait, done)
+
+
+def _push(tr, conf, wait, done):
     err_path = tr.STATE.expanduser() / "push-ssh.err"
     offset = log_offset(tr)
     caller = os.environ.get("TRILLIUM_RUN_CALLER", "unlabelled")[:64]

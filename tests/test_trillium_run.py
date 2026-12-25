@@ -678,28 +678,59 @@ def test_push_when_already_connected_sends_nothing(login):
     login["master"].write_text("4242")
     r = tl(login, "--push")
     assert r.returncode == 0 and "already open" in r.stdout and not pushes(login)
-    assert not (login["state"] / "last-push").exists()
+    assert not (login["state"] / "push.lock").exists()
 
 
-def test_push_at_most_once_per_10_minutes(login):
+def test_push_has_no_wait_between_pushes(login):
+    # D65 amended 2026-12-25: no 10-minute limit; each push still needs its own exit 3.
     exit3(login)
     assert tl(login, "--push").returncode == 0
     tl(login, "--stop")
-    exit3(login)
     r = tl(login, "--push")
-    assert r.returncode == 2 and "rate-limited" in r.stderr and len(pushes(login)) == 1
-    assert log_lines(login)[-1]["outcome"] == "rate-limited"
-    stamp = login["state"] / "last-push"
-    stamp.write_text("{:.0f}\n".format(float(stamp.read_text()) - 601))   # 10 minutes later
+    assert r.returncode == 2 and "not allowed" in r.stderr and len(pushes(login)) == 1
+    exit3(login)
+    assert tl(login, "--push").returncode == 0 and len(pushes(login)) == 2
+    assert not (login["state"] / "last-push").exists()
+
+
+def test_push_again_right_after_a_refused_one(login):
+    exit3(login)
+    assert tl(login, "--push", FAKE_PUSH="deny").returncode == 1
     exit3(login)
     assert tl(login, "--push").returncode == 0 and len(pushes(login)) == 2
 
 
-def test_push_counts_even_when_refused(login):
+def test_push_refused_while_another_push_holds_the_lock(login):
+    import fcntl
     exit3(login)
-    assert tl(login, "--push", FAKE_PUSH="deny").returncode == 1
+    login["state"].mkdir(parents=True, exist_ok=True)
+    with open(login["state"] / "push.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)           # a push in progress
+        r = tl(login, "--push")
+    assert r.returncode == 2 and "busy" in r.stderr and not pushes(login)
+    assert log_lines(login)[-1]["outcome"] == "busy"
+    assert tl(login, "--push").returncode == 0 and len(pushes(login)) == 1   # lock released
+
+
+def test_each_exit_3_allows_one_push(login):
     exit3(login)
-    assert tl(login, "--push").returncode == 2 and len(pushes(login)) == 1
+    assert tl(login, "--push", FAKE_PUSH="hang", TRILLIUM_LOGIN_PUSH_WAIT="1").returncode == 4
+    r = tl(login, "--push")                     # same exit 3: used up by the timed-out push
+    assert r.returncode == 2 and "not allowed" in r.stderr and len(pushes(login)) == 1
+
+
+def test_push_lock_is_held_for_the_whole_push(login):
+    import time
+    exit3(login)
+    first = subprocess.Popen([sys.executable, str(LOGIN), "--push"],
+                             env=dict(login["env"], FAKE_PUSH="hang", TRILLIUM_LOGIN_PUSH_WAIT="3"),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + 10
+    while not pushes(login) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    r = tl(login, "--push")
+    assert r.returncode == 2 and "busy" in r.stderr, r.stdout + r.stderr
+    assert first.wait(timeout=20) == 4 and len(pushes(login)) == 1
 
 
 def test_push_refused_when_ssh_asks_anything_but_duo(login):
@@ -726,7 +757,7 @@ def test_push_times_out_and_stops_ssh(login):
 
 def test_push_wait_is_never_longer_than_90_s():
     src = LOGIN.read_text()
-    assert "PUSH_WAIT = 90 " in src and "min(PUSH_WAIT," in src and "PUSH_EVERY = 600 " in src
+    assert "PUSH_WAIT = 90 " in src and "min(PUSH_WAIT," in src and "PUSH_EVERY" not in src
 
 
 def test_status_up_since_and_down(login):

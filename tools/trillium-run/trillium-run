@@ -17,10 +17,15 @@ Agents call this; they never call ssh. It uses only a master connection the lead
     trillium-run log j1l/<file> | log janus1f/<file>      last 200 lines of a job log
     trillium-run result <name>                            one small result file (see RESULTS)
     trillium-run git-pull                                 the repository on Trillium, dev, --ff-only
+    trillium-run model-release package <name>             package a model as a #444 bundle (#447)
 
 `check` starts on Trillium detached (setsid nohup), writes check.txt and check.exit there, and
 returns at once: a dropped connection no longer kills it. `check-status` exits with the check's own
 code once it finished, 75 while it runs, 1 if none was started or it ended without an exit code.
+
+`model-release package` runs in the foreground (a few minutes of hashing), with the env of the
+config's [model_release] table. `model-release upload` and `tag` are always refused: releasing a
+model is the lead's.
 
 `collect` (D65 amended, 2026-12-25, #455) runs only when TRILLIUM_RUN_CALLER starts with "pm "; the
 launchers' own guards (ledger, one look, pins, the pred_fir list) still decide. 1-L's collect
@@ -73,6 +78,11 @@ ENV_NAMES = {
     "janus1f": ("J1F_CLUSTER", "JANUS0_COMPILE", "J1F_SCORER_SHA256", "J1F_GATES_SHA256",
                 "J1F_FIR_LOOKS", "J1F_ICX", "J1F_LAYOUT", "J1F_CASES", "JANUS0", "J1F_WORK"),
 }
+# model-release (#447): only `package`. The name is a model name (janus0 is one), not a data folder.
+MODEL_RELEASE_ENV = ("nnUNet_results", "nnUNet_preprocessed", "MODEL_RELEASE_OUT",
+                     "MODEL_RELEASE_PYTHON")
+MODEL_RELEASE_LEAD = {"upload", "tag"}
+MODEL_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 LOG_DIRS = {"j1l": "j1l/logs", "janus1f": "janus1f/logs"}
 CHECK_DIRS = {"janus1l": "j1l", "janus1f": "janus1f"}  # where each launcher's detached check writes
 # "janus1f/..." paths below are under the config's J1F_WORK when it sets one (janus1f's $W), else
@@ -131,7 +141,17 @@ def load_config(path):
     work = conf.get("janus1f", {}).get("J1F_WORK")
     if work is not None and (not work.startswith("/") or ".." in work.split("/")):
         raise SystemExit(f"trillium-run: {path}: J1F_WORK must be an absolute path, without '..'")
+    _model_release_python(conf, path)
     return conf
+
+
+def _model_release_python(conf, where="config"):
+    """[model_release] MODEL_RELEASE_PYTHON, if set: an absolute path, without '..'."""
+    py = conf.get("model_release", {}).get("MODEL_RELEASE_PYTHON")
+    if py is not None and (not py.startswith("/") or ".." in py.split("/")):
+        raise SystemExit(f"trillium-run: {where}: MODEL_RELEASE_PYTHON must be an absolute path, "
+                         "without '..'")
+    return py
 
 
 def remote_path(conf, rel):
@@ -256,8 +276,36 @@ def _contained(rel, base_rel, conf, action):
             '*) echo "trillium-run: REFUSE: resolves outside $d" >&2; exit 2 ;; esac')
 
 
+def _model_release(args, conf):
+    """`model-release package <name>` in the repository on Trillium; upload and tag never."""
+    if args and args[0] in MODEL_RELEASE_LEAD:
+        raise Refused(f"'model-release {args[0]}' is the lead's: a model is released only on the "
+                      "lead's word, and the lead runs upload and tag")
+    # Every word but the model name is still checked for data folders.
+    for i, word in enumerate(args):
+        if not (i == 1 and args[0] == "package"):
+            _no_data(word)
+    if len(args) != 2 or args[0] != "package":
+        raise Refused("model-release takes only: package <name>")
+    name = args[1]
+    if not MODEL_NAME_RE.fullmatch(name):
+        raise Refused(f"'{name}' is not a model name ([a-z][a-z0-9_-], at most 64)")
+    env = conf.get("model_release", {})
+    unknown = sorted(set(env) - set(MODEL_RELEASE_ENV))
+    if unknown:
+        raise SystemExit("trillium-run: config [model_release] has unknown names: "
+                         + ", ".join(unknown))
+    py = _model_release_python(conf) or "python3"
+    parts = [f"{k}={shlex.quote(env[k])}" for k in MODEL_RELEASE_ENV[:3] if k in env]
+    parts += [shlex.quote(py), "tools/model-release/model-release", "package", name]
+    repo = shlex.quote(f"{conf['scratch']}/asclepius/repo")
+    return f"cd {repo} && " + " ".join(parts)
+
+
 def build(argv, conf):
     """argv (no shell string) -> the remote command. Raises Refused for anything not listed."""
+    if argv and argv[0] == "model-release":
+        return _model_release(argv[1:], conf)
     for word in argv:
         _no_data(word)
     if not argv:

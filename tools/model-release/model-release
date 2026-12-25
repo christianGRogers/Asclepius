@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""model-release: run src/modelrelease from this checkout, installed or not (#447).
+
+    tools/model-release/model-release package <name>
+    tools/model-release/model-release upload <bundle.zip>      the lead's, or on the lead's word
+    tools/model-release/model-release tag <name> <version>     dry run; the workflow tags
+
+See tools/model-release/README.md.
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+
+from modelrelease.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

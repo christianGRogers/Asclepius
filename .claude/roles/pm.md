@@ -42,8 +42,15 @@ credentials, tokens or patient data in issues, PRs, notes or messages.
 - You may run Trillium commands **only** through `trillium-run` (`tools/trillium-run/README.md`), from a
   session attached to the lead's computer (the lead approves each attach and opens the connection with
   `trillium-login`). Set `TRILLIUM_RUN_CALLER="<role> #<issue>"`.
-- Never `ssh` directly, never another cluster, and never `collect` or any other one-time look:
-  `trillium-run` refuses them, and the lead runs them by hand.
+- Never `ssh` directly, and never another cluster.
+- **`collect`** (D65 amended, 2026-12-25): you may run `trillium-run janus1l collect <rule_t sha256>`
+  and `trillium-run janus1f collect`, with `TRILLIUM_RUN_CALLER="pm #<issue>"` (it refuses any other
+  caller). **First** post the `rule_t.json` hash on the issue; **after**, post the full printout. The
+  launchers' own checks (looks ledger, one look, pins, pred_fir list) still decide; never work around
+  a refusal. 1-L returns once the Slurm job is submitted; 1-F runs detached: follow it with
+  `trillium-run collect-status janus1f` and `trillium-run result janus1f/collect.txt`.
+- Never `s-train`, `s-look`, the 1-F `identity` or any other one-time look: `trillium-run` refuses
+  them, and the lead runs them by hand.
 - Post each job step's output on its issue, as the lead does today.
 - **Duo login by push** (`trillium-login --push`, README "An agent starts the login"). Only when a
   `trillium-run` call for an allowed command has just returned **exit 3**, and only from the session

@@ -40,7 +40,7 @@ It reads `nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/`. It ref
 - `plans.json`, `dataset.json` or `dataset_fingerprint.json`;
 - any `fold_N/checkpoint_final.pth` listed in `folds`.
 
-Next it checks the **training ledger** (below). Then every `fold_N/checkpoint_final.pth` goes through the shared **pickle scan**, `inference_bundle.scan_checkpoint` from #450 (D66 decision 2 on #444). A `.pth` is a pickle, and the scan refuses any global reference outside an allowlist without loading anything. While that scan is not in the checkout, `package` refuses: nothing is packaged unscanned. Then it writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
+Next it checks the **training ledger** (below). Then every `fold_N/checkpoint_final.pth` goes through the shared **pickle scan**, `inference_bundle.scan_checkpoint` from #450 (D66 decision 2 on #444). A `.pth` is a pickle, and the scan refuses any global reference outside an allowlist without loading anything. The file set the bundle must hold (`required_files`) and the path rules (no `:`, no code) also come from `inference_bundle`, the module the server checks with at registration. Then it writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
 
 The bundle (the #444 contract):
 

@@ -237,7 +237,9 @@ def world(server):
 
 
 @pytest.fixture(scope="module")
-def toy(tmp_path_factory):
+def toy(mongo_uri, tmp_path_factory):
+    """The toy model (built or from the cache). After ``mongo_uri``, so every test here
+    skips together when a part is missing (the release workflow globs tests/)."""
     import inference_e2e_model as m
 
     cache = os.environ.get(CACHE_ENV) or str(tmp_path_factory.mktemp("toy-model"))

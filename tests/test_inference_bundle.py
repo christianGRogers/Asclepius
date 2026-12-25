@@ -483,8 +483,22 @@ def test_every_required_file_must_be_listed(required):
         "files does not list {}, which every bundle has".format(required)]
 
 
-def test_extra_listed_files_are_allowed_by_the_manifest_check():
-    assert files_errors(**{RUN + "/fold_0/progress.png": SHA}) == []
+@pytest.mark.parametrize("extra", [
+    RUN + "/fold_0/progress.png", RUN + "/fold_0/checkpoint_best.pth", "notes.txt",
+    RUN + "/extra.pkl", "x.pickle", "dep.whl", "dep.egg", "inner.zip", RUN + "/x.npy",
+])
+def test_files_must_be_exactly_the_contract_set(extra):
+    """#444 PM decision 1: anything listed beyond the required set is refused."""
+    assert files_errors(**{extra: SHA}) == [
+        "files lists {}, which is not one of the contract's files; a bundle holds "
+        "exactly those".format(extra)]
+
+
+def test_a_listed_extra_is_refused_by_check_bundle_too():
+    m = valid_manifest()
+    m["files"]["notes.txt"] = hashlib.sha256(b"x").hexdigest()
+    _, errors = check(bundle(m, extra={"notes.txt": b"x"}))
+    assert any_contains(errors, "files lists notes.txt")
 
 
 # --------------------------------------------------------------------------
@@ -723,6 +737,35 @@ def test_edge_released_at_forms_outside_the_shared_subset_are_refused(text):
 @pytest.mark.parametrize("path", ["evil.py ", "evil.py.", "dir./x.json"])
 def test_edge_windows_trailing_space_or_dot_is_refused(path):
     assert mf.path_problem(path)
+
+
+@pytest.mark.parametrize("path", [
+    "MODEL_CARD.md:x", RUN + "/fold_0/checkpoint_final.pth:stream", "a/b:c/d.json", "a:",
+])
+def test_a_colon_anywhere_is_refused(path):
+    """#444 PM decision 3: Windows alternate data streams, not only drive letters."""
+    assert "':'" in mf.path_problem(path)
+
+
+@pytest.mark.parametrize("path", ["CON", "nul.txt", "a/COM1/x.json", "lpt9.md", "Aux"])
+def test_windows_reserved_names_are_refused(path):
+    assert "reserves" in mf.path_problem(path)
+
+
+@pytest.mark.parametrize("path", ["console.md", "a/nullable.json", "com10.txt", "lpt.md"])
+def test_names_that_only_start_like_reserved_ones_are_fine(path):
+    assert mf.path_problem(path) is None
+
+
+def test_entries_that_differ_only_in_case_are_refused():
+    _, errors = check(with_entries(bundle(), ("model_card.md", b"x")))
+    assert any_contains(errors, "differ only in case")
+
+
+def test_a_bundle_that_unpacks_too_large_is_refused_unread(monkeypatch):
+    monkeypatch.setattr(mf, "MAX_BUNDLE_UNCOMPRESSED", 100)
+    m, errors = check(bundle())
+    assert m is None and any_contains(errors, "unpacks to more than")
 
 
 def test_edge_missing_required_file_is_reported_with_other_errors():

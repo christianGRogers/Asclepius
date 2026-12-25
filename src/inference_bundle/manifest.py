@@ -9,8 +9,10 @@ A bundle holds no executable code:
         fold_<N>/<checkpoint>            (one per fold; fold_all for ["all"])
 
 ``validate_manifest`` checks a parsed ``model.json``; ``check_bundle`` checks a whole zip:
-the manifest, every listed sha256, nothing unlisted, no path that leaves the zip and no
-file that could run. Both return a list of plain-English errors; empty means valid.
+the manifest, ``files`` equal to exactly the contract's set (#444 PM decision 1), every
+listed sha256, nothing unlisted, no path that leaves the zip, no file that could run, and
+each checkpoint's pickle against an allowlist (``pickle_scan``, decision 2). Both return
+a list of plain-English errors; empty means valid.
 """
 
 import datetime
@@ -21,6 +23,8 @@ import re
 import stat
 import zipfile
 import zlib
+
+from .pickle_scan import scan_checkpoint
 
 #: Reported by ``GET inference/project``.
 PROTOCOL_VERSION = 1
@@ -63,6 +67,15 @@ EXECUTABLE_SUFFIXES = (
 
 #: ``model.json`` larger than this is refused before parsing.
 MAX_MANIFEST_BYTES = 1024 * 1024
+
+#: A bundle whose entries add up to more than this, uncompressed, is refused before any
+#: is read (the module's unpack cap, #451).
+MAX_BUNDLE_UNCOMPRESSED = 64 * 1024 ** 3
+
+#: Names Windows reserves in any directory, with or without an extension.
+WINDOWS_RESERVED = frozenset(
+    ["con", "prn", "aux", "nul"] + [f"com{i}" for i in range(1, 10)]
+    + [f"lpt{i}" for i in range(1, 10)])
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 SEMVER_RE = re.compile(
@@ -120,13 +133,18 @@ def path_problem(path):
     """Why ``path`` may not be in a bundle, or None."""
     if not isinstance(path, str) or not path:
         return "an empty path"
-    if "\\" in path or path.startswith("/") or ":" in path.split("/")[0]:
+    if "\\" in path or path.startswith("/"):
         return f"{path!r} is not a relative path inside the bundle"
+    if ":" in path:
+        # A drive letter, or a Windows alternate data stream (name:stream) anywhere.
+        return f"{path!r} has a ':', which no bundle path may have"
     parts = path.split("/")
     if any(p in ("", ".", "..") for p in parts):
         return f"{path!r} has an empty, '.' or '..' part"
     if any(p != p.rstrip(" .") for p in parts):
         return f"{path!r} has a part ending in a space or '.'"
+    if any(p.split(".")[0].lower() in WINDOWS_RESERVED for p in parts):
+        return f"{path!r} has a part Windows reserves (CON, NUL, COM1...)"
     if path.lower().endswith(EXECUTABLE_SUFFIXES):
         return f"{path!r} is an executable or script file; a bundle holds no code"
     return None
@@ -151,9 +169,14 @@ def required_files(manifest):
     base = run_dir(manifest)
     out = [MODEL_CARD_PATH] + [base + "/" + n for n in
                                ("plans.json", "dataset.json", "dataset_fingerprint.json")]
-    for fold in manifest["folds"]:
-        out.append("{}/fold_{}/{}".format(base, fold, manifest["checkpoint"]))
-    return out
+    return out + checkpoint_files(manifest)
+
+
+def checkpoint_files(manifest):
+    """The ``fold_N/<checkpoint>`` paths of a valid manifest."""
+    base = run_dir(manifest)
+    return ["{}/fold_{}/{}".format(base, fold, manifest["checkpoint"])
+            for fold in manifest["folds"]]
 
 
 def validate_manifest(manifest):
@@ -269,9 +292,14 @@ def validate_manifest(manifest):
             folds_ok = folds == ["all"] or (isinstance(folds, list) and bool(folds)
                                             and all(_is_int(f) for f in folds))
             if fields_ok and folds_ok:
-                for path in required_files(manifest):
+                required = required_files(manifest)
+                for path in required:
                     if path not in files:
                         errors.append(f"files does not list {path}, which every bundle has")
+                for path in sorted(set(files) - set(required)):
+                    if path != BUNDLE_MODEL_JSON:
+                        errors.append(f"files lists {path}, which is not one of the "
+                                      "contract's files; a bundle holds exactly those")
     return errors
 
 
@@ -306,7 +334,10 @@ def check_bundle(source):
 def _check_zip(zf):
     errors = []
     entries = {}
+    folded = {}
+    total = 0
     for info in zf.infolist():
+        total += max(info.file_size, 0)
         name = info.filename
         if name.endswith("/"):
             if path_problem(name.rstrip("/")):
@@ -322,7 +353,15 @@ def _check_zip(zf):
         if name in entries:
             errors.append(f"entry {name!r} appears twice")
             continue
+        if name.lower() in folded:
+            # One overwrites the other on a case-insensitive disk after it was hashed.
+            errors.append(f"entries {folded[name.lower()]!r} and {name!r} differ only in case")
+            continue
+        folded[name.lower()] = name
         entries[name] = info
+    if total > MAX_BUNDLE_UNCOMPRESSED:
+        gib = MAX_BUNDLE_UNCOMPRESSED // 1024 ** 3
+        return None, errors + [f"the bundle unpacks to more than {gib} GiB"]
     if BUNDLE_MODEL_JSON not in entries:
         return None, errors + ["the bundle has no model.json at its top level"]
     if entries[BUNDLE_MODEL_JSON].file_size > MAX_MANIFEST_BYTES:
@@ -340,6 +379,7 @@ def _check_zip(zf):
     if problems or errors:
         return manifest, errors
     listed = manifest["files"]
+    unverified = set()
     for name in sorted(set(entries) - set(listed) - {BUNDLE_MODEL_JSON}):
         errors.append(f"{name} is in the zip but not listed in files")
     for path in sorted(listed):
@@ -351,7 +391,20 @@ def _check_zip(zf):
                 got = sha256_stream(handle)
         except ENTRY_ERRORS as exc:
             errors.append(f"{path} cannot be read from the zip: {exc}")
+            unverified.add(path)
             continue
         if got != listed[path]:
             errors.append(f"{path}: sha256 is {got}, model.json says {listed[path]}")
+            unverified.add(path)
+    # Each checkpoint's pickle, without loading it. Only checkpoints whose bytes matched
+    # their sha256 are scanned; a mismatch is already an error.
+    for path in checkpoint_files(manifest):
+        if path not in entries or path in unverified:
+            continue
+        try:
+            with zf.open(entries[path]) as handle:
+                problems = scan_checkpoint(handle)
+        except ENTRY_ERRORS as exc:
+            problems = [f"cannot be read from the zip: {exc}"]
+        errors.extend(f"{path}: {p}" for p in problems)
     return manifest, errors

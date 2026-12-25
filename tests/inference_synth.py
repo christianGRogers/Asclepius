@@ -1,9 +1,27 @@
-"""A small fake Inference Engine bundle (D66) for the tests: real layout, fake weights."""
+"""A small fake Inference Engine bundle (D66) for the tests: real layout, fake weights
+(a torch-style zip whose pickle passes the allowlist scan)."""
 
+import collections
 import hashlib
 import io
 import json
+import pickle
 import zipfile
+
+
+def checkpoint(fold=0, payload=None):
+    """A stand-in ``checkpoint_final.pth``: a torch-style zip whose ``data.pkl`` names
+    only an allowed global (``collections.OrderedDict``). ``payload``: any object to
+    pickle instead, to make a refused checkpoint."""
+    obj = payload if payload is not None else {
+        "network_weights": collections.OrderedDict([("w", fold)]), "current_epoch": 1,
+        "trainer_name": "nnUNetTrainer", "inference_allowed_mirroring_axes": (0, 1, 2)}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("archive/data.pkl", pickle.dumps(obj, protocol=2))
+        zf.writestr("archive/byteorder", b"little")
+        zf.writestr("archive/version", b"3\n")
+    return buf.getvalue()
 
 
 def manifest(name="janus0", version="1.0.0", **overrides):
@@ -30,7 +48,7 @@ def contents(m):
            base + "/dataset.json": b'{"labels": {}}',
            base + "/dataset_fingerprint.json": b"{}"}
     for fold in m["folds"]:
-        out[f"{base}/fold_{fold}/{m['checkpoint']}"] = b"not really weights " + str(fold).encode()
+        out[f"{base}/fold_{fold}/{m['checkpoint']}"] = checkpoint(fold)
     return out
 
 

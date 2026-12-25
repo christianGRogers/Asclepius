@@ -3,7 +3,8 @@
 Stdlib only and Python 3.9-clean, like ``segqueue``: the Girder plugin
 (``server/girder_inference``) checks a bundle with it at registration, the model release
 pipeline can check one before upload, and the Slicer module can check one before running
-it, so all three agree on one schema.
+it, so all three agree on one schema. ``scan_checkpoint`` checks a checkpoint's pickle
+against an allowlist without loading it, and ``check_bundle`` runs it on every fold.
 """
 
 from .manifest import (
@@ -16,14 +17,18 @@ from .manifest import (
     parse_semver,
     validate_manifest,
 )
+from .pickle_scan import PICKLE_ALLOWED_GLOBALS, scan_checkpoint, scan_pickle
 
 __all__ = [
     "BUNDLE_MODEL_JSON",
     "EXECUTABLE_SUFFIXES",
     "KNOWN_DECODERS",
     "MANIFEST_KEYS",
+    "PICKLE_ALLOWED_GLOBALS",
     "PROTOCOL_VERSION",
     "check_bundle",
     "parse_semver",
+    "scan_checkpoint",
+    "scan_pickle",
     "validate_manifest",
 ]

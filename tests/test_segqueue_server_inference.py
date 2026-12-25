@@ -287,7 +287,7 @@ def test_register_list_download_and_deprecate(world):
     row = rows[0]
     assert (row["user"], row["model"], row["version"]) == (mona["_id"], "janus0", "1.0.0")
     assert row["at"] is not None
-    assert not {"ip", "remote", "address"} & set(row)
+    assert set(row) == {"_id", "user", "model", "version", "at"}  # #444: nothing else
     assert _code(_refusal(api.download, name="janus0", version="7.0.0")) == "no_such_model"
 
     # A resumed download (Range: bytes=N-) gets the rest, a 206 range, and no second row.

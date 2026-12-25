@@ -117,8 +117,8 @@ class InferenceDownload(Model):
         return doc
 
     def log(self, user, name, version):
-        doc = {'user': user['_id'], 'login': user.get('login', ''), 'model': name,
-               'version': version, 'at': _now()}
+        # Exactly the #444 contract's {user, model, version, at}; the login is the user's.
+        doc = {'user': user['_id'], 'model': name, 'version': version, 'at': _now()}
         self.collection.insert_one(doc)
         return doc
 

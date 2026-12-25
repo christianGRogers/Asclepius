@@ -59,6 +59,10 @@ FORBIDDEN_SUFFIXES = (
 
 #: Refuse a bundle that would unpack to more than this (a zip bomb guard).
 MAX_UNPACKED_BYTES = 64 * 1024 ** 3
+#: ...or to more than this many times its zip's size (checkpoints barely compress;
+#: #451 security review), with a floor for a tiny bundle of small JSON files.
+MAX_UNPACK_RATIO = 4
+MIN_UNPACK_ALLOWANCE = 64 * 1024 ** 2
 
 HASH_CHUNK = 1024 * 1024
 
@@ -139,9 +143,18 @@ def _checkNames(name: str, version: str) -> None:
         raise CacheError("{!r} {!r} is not a model name and version.".format(name, version))
 
 
-def checkZipEntries(zf: zipfile.ZipFile, manifest: Manifest) -> List[zipfile.ZipInfo]:
+def unpackLimit(zipBytes: Optional[int]) -> int:
+    """The most a zip of ``zipBytes`` may unpack to."""
+    if not zipBytes or zipBytes <= 0:
+        return MAX_UNPACKED_BYTES
+    return min(MAX_UNPACKED_BYTES, max(MIN_UNPACK_ALLOWANCE, MAX_UNPACK_RATIO * zipBytes))
+
+
+def checkZipEntries(zf: zipfile.ZipFile, manifest: Manifest,
+                    zipBytes: Optional[int] = None) -> List[zipfile.ZipInfo]:
     """The zip's file entries, refused unless they are exactly ``model.json`` and
-    the manifest's ``files``. Raises ``CacheError``."""
+    the manifest's ``files``, and unless they unpack to at most ``unpackLimit``
+    of the zip's size. Raises ``CacheError``."""
     entries = []
     seen = set()
     total = 0
@@ -172,7 +185,7 @@ def checkZipEntries(zf: zipfile.ZipFile, manifest: Manifest) -> List[zipfile.Zip
             raise CacheError(
                 "The bundle holds {}, which its manifest does not list.".format(rel))
         entries.append(info)
-    if total > MAX_UNPACKED_BYTES:
+    if total > unpackLimit(zipBytes):
         raise CacheError("The bundle is too large to unpack.")
     missing = sorted(set(manifest.files) - seen)
     if missing:
@@ -407,7 +420,7 @@ class ModelCache:
                                                                            entry.version):
                 raise CacheError("The bundle holds {} but {} was asked for.".format(
                     manifest.key, entry.key))
-            entries = checkZipEntries(zf, manifest)
+            entries = checkZipEntries(zf, manifest, os.path.getsize(zipPath))
             os.makedirs(self.root, exist_ok=True)
             staging = tempfile.mkdtemp(prefix=".staging-", dir=self.root)
             try:

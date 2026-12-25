@@ -575,6 +575,9 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self._job = None
         self._afterJob = None
         self._deviceJob = None
+        #: Network calls off the UI thread (login, refresh, forget, the update
+        #: check): ``(job, then, busy)``, finished by the poll timer.
+        self._bgJobs = []
         self._runStartedAt = None
         self._cachedModels = []
         #: A pip install in progress (``qt.QProcess``) and the commands after it.
@@ -678,29 +681,39 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
             cached = updater.readCache(slicer.util.settingsValue(_SETTING_UPDATE, ""))
             if updater.cacheIsFresh(cached, UPDATE_CHECK_HOURS * 3600):
                 return
-            release = updater.checkForUpdate(__version__, self._updateSlicerVersion())
+            slicerVersion = self._updateSlicerVersion()
         except Exception:
             return
-        self._recordCheck(release)
-        if release is not None:
-            self._showUpdate(release)
+
+        def then(job):
+            if job.error is not None:
+                return
+            self._recordCheck(job.result)
+            if job.result is not None:
+                self._showUpdate(job.result)
+
+        self._startBackground(
+            lambda job: updater.checkForUpdate(__version__, slicerVersion), then, busy=False)
 
     def onCheckForUpdates(self):
         if updater is None:
             slicer.util.errorDisplay("The updater did not load: {}".format(_UPDATER_ERROR))
             return
-        with _busy():
-            try:
-                release = updater.checkForUpdate(__version__, self._updateSlicerVersion())
-            except Exception as exc:
-                slicer.util.errorDisplay(str(exc))
+        slicerVersion = self._updateSlicerVersion()
+
+        def then(job):
+            if job.error is not None:
+                slicer.util.errorDisplay(str(job.error))
                 return
-        self._recordCheck(release)
-        if release is None:
-            slicer.util.infoDisplay(
-                "Inference Engine {} is the newest published version.".format(__version__))
-            return
-        self._showUpdate(release)
+            self._recordCheck(job.result)
+            if job.result is None:
+                slicer.util.infoDisplay(
+                    "Inference Engine {} is the newest published version.".format(__version__))
+                return
+            self._showUpdate(job.result)
+
+        self._startBackground(
+            lambda job: updater.checkForUpdate(__version__, slicerVersion), then, busy=False)
 
     def _recordCheck(self, release):
         tag = str((release or {}).get("tag_name") or "")
@@ -972,26 +985,41 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         if not username:
             self._loginMessage("Enter your username.")
             return
+        if self._busyWithWork():
+            return
         password = self.passwordEdit.text
         self.passwordEdit.setText("")
-        with _busy():
-            try:
-                self.logic.connect(server, username, password)
-            except InferenceError as exc:
-                if exc.noAccess and self.logic.loggedIn:
+        stay = bool(self.stayLoggedInCheck.checked)
+        # The settings are written back on the UI thread, after the worker.
+        recorded = savedlogin.RecordedSettings()
+        logic = self.logic
+
+        def work(job):
+            logic.connect(server, username, password)
+            if stay:
+                return savedlogin.trySaveLogin(recorded, logic.client, server,
+                                               socket.gethostname())
+            return None
+
+        def then(job):
+            exc = job.error
+            if exc is not None:
+                if isinstance(exc, InferenceError) and exc.noAccess and logic.loggedIn:
                     self._settings().setValue(_SETTING_SERVER, server)
                     self._loggedIn(saved=False)
                     return
-                self.logic.disconnect()
-                self._loginMessage(str(exc))
+                logic.disconnect()
+                self._loginMessage(str(exc) if isinstance(exc, InferenceError)
+                                   else "Login failed: {}".format(exc))
                 return
-        self._settings().setValue(_SETTING_SERVER, server)
-        if self.stayLoggedInCheck.checked:
-            error = savedlogin.trySaveLogin(self._settings(), self.logic.client, server,
-                                            socket.gethostname())
-            if error:
-                slicer.util.warningDisplay(error)
-        self._loggedIn(saved=False)
+            self._settings().setValue(_SETTING_SERVER, server)
+            recorded.applyTo(self._settings())
+            self._loggedIn(saved=False)
+            if job.result:
+                slicer.util.warningDisplay(job.result)
+
+        self._loginMessage("Logging in...")
+        self._startBackground(work, then)
 
     def _loginMessage(self, text):
         self.loginStatus.setText(text)
@@ -1008,19 +1036,28 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self._setServerShown(saved["serverUrl"].strip().rstrip("/") != DEFAULT_SERVER_URL)
         self.userEdit.setText(saved["login"])
         self._loginMessage("Logging in as {}...".format(saved["login"] or "you"))
-        with _busy():
-            outcome, _user, message = savedlogin.autoLogin(settings,
-                                                           self.logic.connectWithApiKey)
-        if outcome == savedlogin.AUTO_OK or (
-                outcome == savedlogin.AUTO_NO_ACCESS and self.logic.loggedIn):
-            self._loggedIn(saved=True)
-            return
-        self.logic.disconnect()
-        self._loginMessage({
-            savedlogin.AUTO_EXPIRED: savedlogin.EXPIRED_MESSAGE,
-            savedlogin.AUTO_UNREACHABLE: savedlogin.UNREACHABLE_MESSAGE,
-        }.get(outcome, message or "Saved login failed, please log in."))
-        self._updateEnabled()
+        recorded = savedlogin.RecordedSettings.copyOf(settings, savedlogin.SAVED_LOGIN_KEYS)
+        logic = self.logic
+
+        def then(job):
+            recorded.applyTo(settings)
+            if job.error is not None:
+                outcome, message = savedlogin.AUTO_FAILED, str(job.error)
+            else:
+                outcome, _user, message = job.result
+            if outcome == savedlogin.AUTO_OK or (
+                    outcome == savedlogin.AUTO_NO_ACCESS and logic.loggedIn):
+                self._loggedIn(saved=True)
+                return
+            logic.disconnect()
+            self._loginMessage({
+                savedlogin.AUTO_EXPIRED: savedlogin.EXPIRED_MESSAGE,
+                savedlogin.AUTO_UNREACHABLE: savedlogin.UNREACHABLE_MESSAGE,
+            }.get(outcome, message or "Saved login failed, please log in."))
+            self._updateEnabled()
+
+        self._startBackground(
+            lambda job: savedlogin.autoLogin(recorded, logic.connectWithApiKey), then)
 
     def _loggedIn(self, saved):
         self._loginMessage("")
@@ -1052,9 +1089,20 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         if self._busyWithWork():
             slicer.util.errorDisplay("Wait for the current download or run to finish.")
             return
-        with _busy():
-            savedlogin.forget(self._settings(), self.logic.client, self.logic.makeClient)
-        self._logOut()
+        settings = self._settings()
+        recorded = savedlogin.RecordedSettings.copyOf(settings, savedlogin.SAVED_LOGIN_KEYS)
+        logic = self.logic
+
+        def then(job):
+            recorded.applyTo(settings)
+            if job.error is not None:
+                # The server key may survive; the saved login on this computer does not.
+                savedlogin.clearSavedLogin(settings)
+            self._logOut()
+
+        self._loginMessage("Logging out...")
+        self._startBackground(
+            lambda job: savedlogin.forget(recorded, logic.client, logic.makeClient), then)
 
     def _logOut(self):
         self.logic.disconnect()
@@ -1114,22 +1162,26 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
             self._fillModelTable()
 
     def onRefreshModels(self):
-        if not (self.logic.loggedIn and self.logic.hasAccess):
+        if not (self.logic.loggedIn and self.logic.hasAccess) or self._busyWithWork():
             return
-        with _busy():
-            try:
-                self._shownEntries = self.logic.refreshModels(bool(self.showOlderCheck.checked))
-            except InferenceError as exc:
-                if exc.noAccess:
-                    self.logic.hasAccess = False
-                    self.noAccessLabel.setVisible(True)
-                    self._shownEntries = []
-                else:
-                    self.modelDetails.setText(_escape(str(exc)))
-                self._fillModelTable()
-                self._updateEnabled()
-                return
-        self._fillModelTable()
+        showOlder = bool(self.showOlderCheck.checked)
+        logic = self.logic
+
+        def then(job):
+            exc = job.error
+            if exc is None:
+                self._shownEntries = job.result
+            elif isinstance(exc, InferenceError) and exc.noAccess:
+                logic.hasAccess = False
+                self.noAccessLabel.setVisible(True)
+                self._shownEntries = []
+            else:
+                self.modelDetails.setText(_escape(str(exc)))
+            self._fillModelTable()
+            self._updateEnabled()
+
+        self.modelDetails.setText("Loading the models...")
+        self._startBackground(lambda job: logic.refreshModels(showOlder), then)
 
     def _statusText(self, entry):
         if self.logic.usableReason(entry):
@@ -1494,8 +1546,31 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.detailsButton.setText("Hide details" if on else "Details")
 
     def _busyWithWork(self):
-        return self._job is not None or self._installProcess is not None or (
-            self.logic is not None and self.logic.runner is not None)
+        return (self._job is not None or self._installProcess is not None
+                or any(busy for _job, _then, busy in self._bgJobs)
+                or (self.logic is not None and self.logic.runner is not None))
+
+    def _startBackground(self, fn, then, busy=True):
+        """Run ``fn(job)`` (a network call) on a worker thread, then ``then(job)`` on
+        the UI thread from the poll timer, so a slow or unreachable server never
+        freezes Slicer (#451 UX review). ``busy`` disables the panel's actions
+        meanwhile."""
+        job = _Job(fn).start()
+        self._bgJobs.append((job, then, busy))
+        self.pollTimer.start()
+        self._updateEnabled()
+        return job
+
+    def _pollBackground(self):
+        """Finish the background jobs that are done. Returns whether any remain."""
+        for entry in [e for e in self._bgJobs if e[0].done]:
+            self._bgJobs.remove(entry)
+            job, then, _busy = entry
+            try:
+                then(job)
+            finally:
+                self._updateEnabled()
+        return bool(self._bgJobs)
 
     def onRun(self):
         entry = self._selectedEntry()
@@ -1615,6 +1690,8 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
                 self._updateEnabled()
             else:
                 active = True
+        if self._bgJobs:
+            active = self._pollBackground() or active
         if self._job is not None:
             active = self._pollDownload() or active
         if self.logic.runner is not None:

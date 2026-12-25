@@ -192,6 +192,25 @@ def test_zip_slip_is_refused(tmp_path):
     assert not (tmp_path / "escape.txt").exists()
 
 
+def test_the_unpack_limit_follows_the_zips_size():
+    """#451 security review: a bomb is capped at a few times its zip's size, not 64 GiB."""
+    limit = modelcache.unpackLimit
+    assert limit(None) == modelcache.MAX_UNPACKED_BYTES
+    assert limit(1000) == modelcache.MIN_UNPACK_ALLOWANCE
+    assert limit(1024 ** 3) == 4 * 1024 ** 3
+    assert limit(100 * 1024 ** 3) == modelcache.MAX_UNPACKED_BYTES
+
+
+def test_a_bundle_that_unpacks_far_past_its_zip_size_is_refused(tmp_path, monkeypatch):
+    bundle = buildModelBundle(str(tmp_path / "b"))
+    monkeypatch.setattr(modelcache, "MIN_UNPACK_ALLOWANCE", 1)
+    monkeypatch.setattr(modelcache, "MAX_UNPACK_RATIO", 0.5)
+    with pytest.raises(CacheError, match="too large"):
+        ModelCache(str(tmp_path / "cache")).installZip(bundle.zipPath)
+    monkeypatch.undo()
+    assert ModelCache(str(tmp_path / "cache2")).installZip(bundle.zipPath).verified
+
+
 def test_a_symlink_entry_is_refused(tmp_path):
     bundle = buildModelBundle(str(tmp_path / "b"))
     with zipfile.ZipFile(bundle.zipPath, "a") as zf:

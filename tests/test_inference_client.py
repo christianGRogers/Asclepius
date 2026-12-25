@@ -295,6 +295,37 @@ def test_auto_login_outcomes(server):
     assert savedlogin.autoLogin(settings, connect)[0] == savedlogin.AUTO_NONE
 
 
+def test_recorded_settings_replay_a_worker_threads_writes_on_the_ui_thread(server):
+    """#451 UX review: login, auto-login and forget run on a worker thread, which
+    writes only to a RecordedSettings; the panel replays it into QSettings after."""
+    real = DictSettings()
+    client = _client(server)
+    client.login("alice", "alice-pw")
+    recorded = savedlogin.RecordedSettings()
+    assert savedlogin.trySaveLogin(recorded, client, server.url, "pc") is None
+    assert not real.data  # nothing touched the real settings yet
+    recorded.applyTo(real)
+    assert savedlogin.savedLogin(real)["login"] == "alice"
+    assert "alice-pw" not in repr(real.data)
+
+    # A refused key: autoLogin on a copy removes it, and so does the replay.
+    real.setValue(savedlogin.KEY_SAVED_API_KEY, "not-a-key")
+    copy = savedlogin.RecordedSettings.copyOf(real, savedlogin.SAVED_LOGIN_KEYS)
+
+    def connect(url, key):
+        c = _client(server)
+        c.loginWithApiKey(key)
+        return c.user
+
+    assert savedlogin.autoLogin(copy, connect)[0] == savedlogin.AUTO_EXPIRED
+    assert savedlogin.hasSavedLogin(real)
+    copy.applyTo(real)
+    assert not savedlogin.hasSavedLogin(real)
+    real.setValue(savedlogin.KEY_SAVED_API_KEY, "kept")
+    copy.applyTo(real)  # the changes are replayed once only
+    assert real.data[savedlogin.KEY_SAVED_API_KEY] == "kept"
+
+
 def test_a_revoked_key_is_dropped(server):
     settings = DictSettings()
     settings.setValue(savedlogin.KEY_SAVED_API_KEY, "not-a-key")

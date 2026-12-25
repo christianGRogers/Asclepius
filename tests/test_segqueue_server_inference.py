@@ -344,7 +344,23 @@ def test_register_list_download_and_deprecate(world):
     assert InferenceDownload().collection.count_documents({}) == 5
 
 
-def test_download_takes_no_browser_cookie():
+def test_no_route_takes_a_browser_cookie_source():
+    """#444 PM decision 4, without Girder: no route in the plugin opts in to cookie auth
+    (``cookie=True`` on an access decorator, or ``cookieAuth`` set by hand)."""
+    import ast
+
+    for path in sorted((REPO / "server" / "girder_inference").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.keyword) and node.arg == "cookie":
+                pytest.fail(f"{path.name}:{node.value.lineno}: cookie= on a route")
+            if isinstance(node, (ast.Name, ast.Attribute, ast.Constant)):
+                name = getattr(node, "id", None) or getattr(node, "attr", None) or (
+                    node.value if isinstance(getattr(node, "value", None), str) else None)
+                assert name != "cookieAuth", f"{path.name}:{node.lineno}: cookieAuth"
+
+
+def test_download_takes_no_browser_cookie(girder_db):
     """#444 PM decision 4: a third-party page cannot make a logged download in a user's
     name with their Girder cookie."""
     from girder_inference.rest import InferenceResource

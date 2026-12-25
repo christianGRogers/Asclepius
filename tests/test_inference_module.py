@@ -265,6 +265,22 @@ def test_device_detection_never_runs_on_the_ui_thread():
     assert "self._deviceReady()" in _segment("InferenceEngineWidget", "_updateEnabled")
 
 
+def test_login_refresh_forget_and_the_update_check_never_block_the_ui_thread():
+    """#451 UX review item 1: every network call of the panel but the model download
+    (already a _Job) and the update install runs through _startBackground."""
+    for name in ("onLogin", "_autoLogin", "onRefreshModels", "onForgetMe",
+                 "_checkForUpdateQuietly", "onCheckForUpdates"):
+        text = _segment("InferenceEngineWidget", name)
+        assert "_busy()" not in text, name
+        assert "self._startBackground(" in text, name
+    login = _segment("InferenceEngineWidget", "onLogin")
+    assert "RecordedSettings()" in login and "recorded.applyTo(self._settings())" in login
+    background = _segment("InferenceEngineWidget", "_startBackground")
+    assert "_Job(fn).start()" in background and "self.pollTimer.start()" in background
+    assert "self._pollBackground()" in _segment("InferenceEngineWidget", "_onPoll")
+    assert "self._bgJobs" in _segment("InferenceEngineWidget", "_busyWithWork")
+
+
 def test_a_logged_out_or_no_access_panel_shows_only_what_applies():
     enabled = _segment("InferenceEngineWidget", "_updateEnabled")
     assert "self.workArea.setVisible(access)" in enabled

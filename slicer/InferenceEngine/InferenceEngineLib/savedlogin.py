@@ -140,3 +140,39 @@ def forget(settings, client=None, makeClient: Optional[Callable[[str], Any]] = N
             pass
     clearSavedLogin(settings)
     return deleted
+
+
+class RecordedSettings:
+    """A settings object for a worker thread (#451 UX review: no network on the UI
+    thread). Reads come from a copy taken on the UI thread; writes and removals are
+    recorded and replayed into the real settings with ``applyTo`` once the worker is
+    done, so ``qt.QSettings`` is only ever touched on the UI thread."""
+
+    def __init__(self, values: Optional[Dict[str, Any]] = None):
+        self._values = dict(values or {})
+        self._changes = []  # [(key, value)]; value None means removed
+
+    @classmethod
+    def copyOf(cls, settings, keys) -> "RecordedSettings":
+        return cls({key: settings.value(key, "") for key in keys})
+
+    def value(self, key: str, default: Any = None) -> Any:
+        value = self._values.get(key)
+        return default if value is None else value
+
+    def setValue(self, key: str, value: Any) -> None:
+        self._values[key] = value
+        self._changes.append((key, value))
+
+    def remove(self, key: str) -> None:
+        self._values.pop(key, None)
+        self._changes.append((key, None))
+
+    def applyTo(self, settings) -> None:
+        """Replay the recorded writes and removals, in order, then forget them."""
+        changes, self._changes = self._changes, []
+        for key, value in changes:
+            if value is None:
+                settings.remove(key)
+            else:
+                settings.setValue(key, value)

@@ -375,13 +375,16 @@ def _waitForPanel(widget, logic, timeout):
     import slicer
 
     deadline = time.time() + timeout
-    while time.time() < deadline and (widget._job is not None or logic.runner is not None):
+    def busy():
+        return widget._job is not None or logic.runner is not None or bool(widget._bgJobs)
+
+    while time.time() < deadline and busy():
         slicer.app.processEvents()
         time.sleep(0.02)
-    return widget._job is None and logic.runner is None
+    return not busy()
 
 
-def run_panel(module, logic, cached, volume):
+def run_panel(module, logic, cached, volume, server):
     """The panel itself (installed module only): Input, then Run on a cached model
     with one changed checkpoint byte, which must be refused before any worker starts."""
     import slicer
@@ -393,10 +396,25 @@ def run_panel(module, logic, cached, volume):
 
     check("logged out, the panel shows only Account", widget.workArea.isHidden()
           and not widget.loginForm.isHidden())
+    # Log in through the panel: the HTTP calls run on a worker thread (#451 UX
+    # review), so onLogin returns before the server has answered.
     widget.logic = logic
-    widget._loggedIn(saved=False)
-    check("  and, logged in as a member, the rest", not widget.workArea.isHidden()
-          and widget.loginForm.isHidden())
+    logic.disconnect()
+    widget.serverEdit.setText(server.url)
+    widget.userEdit.setText("alice")
+    widget.passwordEdit.setText("alice-pw")
+    widget.stayLoggedInCheck.setChecked(False)
+    widget.onLogin()
+    check("the panel's login runs off the UI thread", bool(widget._bgJobs)
+          and not widget.loginButton.enabled, widget._bgJobs)
+    _waitForPanel(widget, logic, 60)
+    check("  and, logged in as a member, the panel shows the rest", logic.loggedIn
+          and not widget.workArea.isHidden() and widget.loginForm.isHidden(),
+          widget.loginStatus.text)
+    _waitForPanel(widget, logic, 60)
+    widget.onRefreshModels()
+    check("Refresh runs off the UI thread too", bool(widget._bgJobs))
+    _waitForPanel(widget, logic, 60)
     keys = [e.key for e in widget._shownEntries]
     check("the panel lists the models", cached.key in keys, keys)
     widget.modelTable.selectRow(keys.index(cached.key) if cached.key in keys else 0)
@@ -451,7 +469,7 @@ def run():
         deviceName = run_device()
         volume = run_inference(module, logic, cached, deviceName)
         if os.environ.get("INFERENCE_SELFTEST_INSTALLED") and volume is not None:
-            run_panel(module, logic, cached, volume)
+            run_panel(module, logic, cached, volume, server)
         logic.cache.delete(cached.name, cached.version)
         check("a downloaded model can be deleted",
               not logic.cache.isReady(cached.name, cached.version))

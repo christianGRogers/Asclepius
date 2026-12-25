@@ -811,6 +811,19 @@ protocol-21 module (0.25.x) never calls the new routes; a protocol-22 module
 To remove the data: `db.segqueue14_activity.drop(); db.segqueue14_session.drop();
 db.segqueue14_draft.drop()` and delete `SegQueue/drafts/` in the Girder web UI.
 
+## The Inference Engine plugin (D66)
+
+The Inference Engine (issue #445) is a separate Girder plugin, `girder-inference`
+(`server/girder_inference/`, REST prefix `/api/v1/inference`), in the same Girder.
+The `install` step installs it after the repository root and `girder-segqueue14`, and
+checks it only once SegQueue14 answers: if it does not load, the step stops saying
+SegQueue14 is fine. Its load failures are logged, never raised, so it cannot take
+SegQueue14 down. **The janus deploy waits for the lead's word (D66)**, so do not run
+`install` on janus once it is on `main` until then. Rollback: `INFERENCE_DISABLE=1`
+in Girder's environment, or the `inference-off` step (uninstalls it, restarts Girder,
+keeps its data). Users, model registration, the version settings and what is logged:
+[server/girder_inference/DEPLOY.md](../girder_inference/DEPLOY.md).
+
 ## Rollback
 
 Nothing below touches the live SegQueue: SegQueue14 never wrote to `segqueue_*`, the

@@ -110,13 +110,100 @@ def test_refused(env, argv):
         tr.build(argv, env["conf"])
 
 
+@pytest.mark.parametrize("caller", ["pytest", "pm #455"])
 @pytest.mark.parametrize("argv", [
-    ["janus1l", "collect"], ["janus1l", "s-train"], ["janus1l", "s-look"], ["janus1f", "collect"],
-    ["janus1f", "identity"], ["janus1l", "collect", "--a1-only"],
+    ["janus1l", "s-train"], ["janus1l", "s-look"], ["janus1f", "identity"],
 ])
-def test_looks_refused(env, argv):
+def test_looks_refused(env, argv, caller, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", caller)
     with pytest.raises(tr.Refused, match="one-time look"):
         tr.build(argv, env["conf"])
+
+
+# ---- collect, the PM only (D65 amended, #455) ----
+
+SHA = "0123456789abcdef" * 4
+
+
+def test_janus1l_collect_allowed_for_pm_with_sha(env, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #455")
+    remote = tr.build(["janus1l", "collect", SHA], env["conf"])
+    assert remote.endswith("JANUS0_COMPILE=f JANUS1L_ICX={}/icx4/icx JANUS1L_RULE_T_SHA256={} "
+                           "./janus1l collect".format(env["scratch"], SHA))
+    assert "setsid" not in remote                           # a Slurm submit: foreground
+
+
+def test_janus1f_collect_allowed_for_pm_and_detached(env, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #455")
+    remote = tr.build(["janus1f", "collect"], env["conf"])
+    assert "J1F_CLUSTER=trillium ./janus1f collect" in remote
+    assert "setsid nohup" in remote and "collect.exit" in remote and "check.exit" not in remote
+
+
+@pytest.mark.parametrize("argv", [
+    ["janus1l", "collect"], ["janus1l", "collect", SHA[:-1]], ["janus1l", "collect", SHA + "0"],
+    ["janus1l", "collect", SHA.upper()], ["janus1l", "collect", "g" * 64],
+    ["janus1l", "collect", SHA, "x"], ["janus1l", "collect", "--a1-only"],
+    ["janus1l", "collect", SHA + ";id"], ["janus1f", "collect", "a1"], ["janus1f", "collect", SHA],
+])
+def test_collect_bad_arguments_refused(env, argv, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #455")
+    with pytest.raises(tr.Refused):
+        tr.build(argv, env["conf"])
+
+
+@pytest.mark.parametrize("caller", [None, "", "pytest", "swe #455", "researcher #1", "pm",
+                                    "PM #455", " pm #455", "lead"])
+@pytest.mark.parametrize("argv", [["janus1l", "collect", SHA], ["janus1f", "collect"]])
+def test_collect_refused_for_non_pm(env, argv, caller, monkeypatch):
+    if caller is None:
+        monkeypatch.delenv("TRILLIUM_RUN_CALLER", raising=False)
+    else:
+        monkeypatch.setenv("TRILLIUM_RUN_CALLER", caller)
+    with pytest.raises(tr.Refused, match="only for the PM"):
+        tr.build(argv, env["conf"])
+
+
+def test_janus1l_collect_end_to_end_for_pm(env):
+    _launcher_script(env, "janus1l", 'echo "collect rts=$JANUS1L_RULE_T_SHA256 args=$*"\n')
+    r = run(env, "janus1l", "collect", SHA, TRILLIUM_RUN_CALLER="pm #455")
+    assert r.returncode == 0 and r.stdout == "collect rts={} args=collect\n".format(SHA), r.stderr
+    assert log_lines(env)[-1]["caller"] == "pm #455"
+
+
+def test_janus1f_collect_detached_and_followed_with_collect_status(env):
+    _launcher_script(env, "janus1f", 'echo "collect on $J1F_CLUSTER: $*"; sleep 0.5; exit 4\n')
+    r = run(env, "janus1f", "collect", TRILLIUM_RUN_CALLER="pm #455")
+    assert r.returncode == 0 and "collect started detached" in r.stdout, r.stdout + r.stderr
+    assert "collect-status janus1f" in r.stdout
+    again = run(env, "janus1f", "collect", TRILLIUM_RUN_CALLER="pm #455")
+    assert again.returncode == 2 and "a collect is already running" in again.stdout
+    import time
+    end = time.monotonic() + 20
+    while True:
+        s = run(env, "collect-status", "janus1f")
+        if s.returncode != tr.STILL_RUNNING or time.monotonic() > end:
+            break
+        time.sleep(0.2)
+    assert s.returncode == 4 and "finished, exit 4" in s.stdout
+    assert "collect on trillium: collect" in s.stdout
+    assert run(env, "result", "janus1f/collect.txt").stdout == "collect on trillium: collect\n"
+    assert run(env, "result", "janus1f/collect.exit").stdout == "4\n"
+    assert run(env, "check-status", "janus1f").returncode == 1   # the check is separate
+
+
+@pytest.mark.parametrize("argv", [["collect-status"], ["collect-status", "janus1l"],
+                                  ["collect-status", "janus1f", "x"],
+                                  ["result", "janus1f/collect.pid"]])
+def test_collect_status_refusals(env, argv):
+    with pytest.raises(tr.Refused):
+        tr.build(argv, env["conf"])
+
+
+def test_collect_refusal_for_non_pm_never_calls_ssh(env):
+    r = run(env, "janus1f", "collect", TRILLIUM_RUN_CALLER="swe #455")
+    assert r.returncode == 2 and "only for the PM" in r.stderr
+    assert not env["ssh_log"].exists()
 
 
 @pytest.mark.parametrize("word", ["icx4", "janus0", "sealed_test.json", "labelsTr", "imagesTr",
@@ -237,11 +324,11 @@ def test_no_connection_exits_3_and_never_runs(env):
 
 
 def test_refusal_exits_2_without_ssh_and_is_logged(env):
-    r = run(env, "janus1l", "collect")
+    r = run(env, "janus1l", "s-look")
     assert r.returncode == 2 and "REFUSE" in r.stderr
     assert not env["ssh_log"].exists()
     rec = log_lines(env)[-1]
-    assert rec["argv"] == ["janus1l", "collect"] and rec["exit"] == 2 and rec["caller"] == "pytest"
+    assert rec["argv"] == ["janus1l", "s-look"] and rec["exit"] == 2 and rec["caller"] == "pytest"
 
 
 def test_log_tails_200_lines_and_records_output(env):

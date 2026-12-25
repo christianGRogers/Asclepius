@@ -324,7 +324,11 @@ class SegQueue14Client:
         return self.user
 
     def _tokenFromApiKey(self, key: str) -> None:
-        data = self._json('POST', API_KEY_TOKEN_PATH, params={'key': key})
+        # The key goes in the form body, never the query string (#452): a URL
+        # lands in the server's and any proxy's access log, and the key is a
+        # long-lived, full-scope credential. Girder reads POST form fields as
+        # it reads query parameters.
+        data = self._json('POST', API_KEY_TOKEN_PATH, data={'key': key})
         self.token = data['authToken']['token']
 
     def createApiKey(self, name: str) -> Dict[str, Any]:

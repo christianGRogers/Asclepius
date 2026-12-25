@@ -11,7 +11,7 @@ writes, in ``--out``:
   the guard's pins).
 
 Refuses: a toml that breaks the contract or has no license; a missing fold, checkpoint or trainer
-file; a checkpoint the shared pickle scan refuses, or no shared scan in this checkout; a training
+file; a checkpoint the shared pickle scan refuses; a training
 ledger that is missing, names a refused case, or is not this model's (its dataset folder, and
 its case count against ``dataset.json``'s ``numTraining``); a version that already exists (its
 git tag, or a bundle already in ``--out``). Each file is read once, hashed as it is written.
@@ -127,14 +127,10 @@ def source_files(conf: Dict[str, Any], results: Path) -> Dict[str, Path]:
 def scan_checkpoints(sources: Dict[str, Path], log=print) -> None:
     """D66 decision 2 (#444): every ``fold_N/checkpoint_final.pth`` passes the shared pickle
     allowlist scan (``inference_bundle.scan_checkpoint``) before it goes in a bundle."""
-    scan = spec.pickle_scanner()
-    if scan is None:
-        raise PackageError("the shared pickle scan (inference_bundle.scan_checkpoint, #450) is "
-                           "not in this checkout; nothing is packaged unscanned (D66 decision 2)")
     for arc in sorted(sources):
         if not arc.endswith("/" + spec.CHECKPOINT):
             continue
-        errors = [str(e) for e in scan(str(sources[arc])) or []]
+        errors = [str(e) for e in spec.scan_checkpoint(str(sources[arc])) or []]
         if errors:
             raise PackageError(f"{sources[arc]}: the pickle scan refuses it (it could run code "
                                "when loaded): " + "; ".join(errors))
@@ -204,9 +200,9 @@ def verify_bundle(path) -> Dict[str, Any]:
         if path.name not in (spec.bundle_name(man["name"], man["version"]),
                              spec.bundle_name(man["name"], man["version"]) + ".partial"):
             raise SpecError(f"{path.name} is not {spec.bundle_name(man['name'], man['version'])}")
-        colon = sorted(n for n in names if ":" in n)
-        if colon:
-            raise SpecError(f"{path}: zip entries hold ':' {colon} (D66 decision 3)")
+        bad = spec.zip_name_problems(names)
+        if bad:
+            raise SpecError(f"{path}: zip entries refused (D66 decision 3): " + "; ".join(bad))
         listed = set(man["files"])
         present = set(names) - {spec.MANIFEST_NAME}
         if present != listed:

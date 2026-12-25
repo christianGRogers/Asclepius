@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import pickle
 import zipfile
 from pathlib import Path
@@ -63,26 +64,18 @@ def fake_checkpoint(n, payload=None):
     return buf.getvalue()
 
 
-def _stand_in_scan(path):
-    """Used only while #450's ``inference_bundle.scan_checkpoint`` is not in the checkout: a
-    test double that refuses what the tests feed it, not a copy of the scan."""
-    with zipfile.ZipFile(path) as zf:
-        pkl = next((n for n in zf.namelist() if n.endswith("/data.pkl")), None)
-        data = zf.read(pkl) if pkl else b""
-    return ["no data.pkl"] if pkl is None else (["os.system"] if b"system" in data else [])
-
-
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def scanner(monkeypatch):
-    """The real shared scan when it is in the checkout, else the stand-in; records the calls."""
-    real = spec.pickle_scanner()
+    """Spies on the real shared scan (#450's ``inference_bundle.scan_checkpoint``) without
+    replacing it: records which checkpoints ``package`` scanned."""
+    real = spec.scan_checkpoint
     seen = []
 
-    def scan(path):
-        seen.append(Path(path).parent.name)
-        return (real or _stand_in_scan)(path)
+    def scan(source):
+        seen.append(Path(source).parent.name)
+        return real(source)
 
-    monkeypatch.setattr(spec, "pickle_scanner", lambda: scan)
+    monkeypatch.setattr(spec, "scan_checkpoint", scan)
     return seen
 
 
@@ -274,6 +267,11 @@ def test_verify_refuses_tampering(model, tmp_path):
     _rezip(bundle, bad, lambda n, d: d)
     with zipfile.ZipFile(bad, "a") as zf:
         zf.writestr("run.py", "print('hi')")
+    with pytest.raises(spec.SpecError, match="no code"):  # the shared path rules
+        pk.verify_bundle(bad)
+    _rezip(bundle, bad, lambda n, d: d)
+    with zipfile.ZipFile(bad, "a") as zf:
+        zf.writestr("extra.txt", "hi")
     with pytest.raises(spec.SpecError, match="unlisted"):
         pk.verify_bundle(bad)
 
@@ -314,19 +312,23 @@ def test_every_checkpoint_is_pickle_scanned(model, scanner):
     assert sorted(scanner) == ["fold_0", "fold_1"]
 
 
-def test_pickle_scan_refusal_refuses(model, monkeypatch):
-    monkeypatch.setattr(spec, "pickle_scanner",
-                        lambda: lambda path: ["GLOBAL os.system is not allowed"])
-    with pytest.raises(pk.PackageError, match="pickle scan refuses.*os.system"):
+def test_pickle_scan_refusal_refuses(model):
+    """The real shared scan refuses a checkpoint whose pickle names os.system."""
+    evil = pickle.dumps(os.system, protocol=2)  # a GLOBAL 'posix system' / 'nt system'
+    (model["td"] / "fold_1" / "checkpoint_final.pth").write_bytes(fake_checkpoint(1, evil))
+    with pytest.raises(pk.PackageError, match="pickle scan refuses.*system"):
         run(model)
     assert not (model["out"] / "tiny-0.1.0.zip").exists()
 
 
-def test_no_shared_pickle_scan_refuses(model, monkeypatch):
-    monkeypatch.setattr(spec, "pickle_scanner", lambda: None)
-    with pytest.raises(pk.PackageError, match="scan_checkpoint"):
-        run(model)
-    assert not (model["out"] / "tiny-0.1.0.zip").exists()
+def test_spec_uses_the_shared_module():
+    import inference_bundle
+    from inference_bundle import manifest as ib_manifest
+
+    assert spec.scan_checkpoint is inference_bundle.scan_checkpoint
+    assert spec.check_bundle is inference_bundle.check_bundle
+    assert spec.path_problem is ib_manifest.path_problem
+    assert spec.required_files is ib_manifest.required_files
 
 
 def test_ledger_count_must_equal_num_training(model):

@@ -167,10 +167,10 @@ def verify_bundle(path) -> Bundle:
             except (ValueError, spec.SpecError) as e:
                 raise _refuse(str(e)) from None
             files: Dict[str, str] = man["files"]
-            colon = sorted(n for n in names if ":" in n)
-            if colon:
-                raise _refuse(f"{path.name}: zip entries hold ':' {colon}; no bundle path may "
-                              "(D66 decision 3)")
+            bad = spec.zip_name_problems(names)
+            if bad:
+                raise _refuse(f"{path.name}: zip entries refused (D66 decision 3): "
+                              + "; ".join(bad))
             if len(names) != len(set(names)):
                 raise _refuse(f"{path.name}: the zip holds a member twice")
             extra = sorted(set(names) - set(files) - {spec.MANIFEST_NAME})

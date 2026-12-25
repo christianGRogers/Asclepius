@@ -80,15 +80,20 @@ inside **WSL**, and two small shims let agents call them from Windows.
 | `trillium-run janus1l status\|check\|prepare\|transfer\|predict\|train a1\|train a2` | `./janus1l <mode>` in `$SCRATCH/asclepius/repo/trillium/janus1l`, with the config's `[janus1l]` env. `check` runs **detached** (below), writing `$SCRATCH/j1l/check.txt` |
 | `trillium-run janus1f status\|layout\|check\|prep\|train a1\|train a2\|predict a1\|predict a2` | `J1F_RUN=<run> ./janus1f <mode>` in `trillium/janus1f` (#438), with the config's `[janus1f]` env. `layout` (#303) writes 1-F's `layout.json` (the 620 + locked 100 CT paths, from `$SCRATCH/asclepius/cases` or `J1F_CASES`) in janus1f's work folder; it tests that 720 files exist and opens none. `check` runs **detached** (below), writing `check.txt` in the config's `J1F_WORK` when it sets one, else `$SCRATCH/janus1f`, where janus1f itself works |
 | `trillium-run check-status janus1l` or `check-status janus1f` | whether that detached check runs, finished (and its exit code) or was lost, then the last 20 lines of its `check.txt` |
+| `trillium-run janus1l collect <rule_t sha256>` | **The PM only** (D65 amended, 2026-12-25, #455): `JANUS1L_RULE_T_SHA256=<sha256> ./janus1l collect`, with the config's `[janus1l]` env. The argument must be 64 lowercase hex digits. Foreground: the launcher checks two hashes and the ledger, then submits the Slurm job and returns |
+| `trillium-run janus1f collect` | **The PM only** (as above): `./janus1f collect` with the config's `[janus1f]` env. Runs **detached** like `check`, since it runs `sha256sum` over Janus 0 and the 100 Fir predictions on the login node before it submits; it writes `collect.txt`, `collect.exit` and `collect.pid` next to `check.txt` |
+| `trillium-run collect-status janus1f` | the detached 1-F collect, as `check-status` does for the check: running, done (exit code) or lost, then the last 20 lines of `collect.txt` |
 | `trillium-run log j1l/<file>` or `log janus1f/<file>` | the last 200 lines of a file in `$SCRATCH/j1l/logs/` or janus1f's `logs/` (under `J1F_WORK` when set, as every `janus1f/...` path here) |
-| `trillium-run result <name>` | one small result file from the list in `RESULTS` (`j1l/rule_t.sha256`, `janus1f/check.txt`, `janus1f/check.exit`, `janus1f/fitcheck-a1.json`, ...) |
+| `trillium-run result <name>` | one small result file from the list in `RESULTS` (`j1l/rule_t.sha256`, `janus1f/check.txt`, `janus1f/check.exit`, `janus1f/collect.txt`, `janus1f/collect.exit`, `janus1f/fitcheck-a1.json`, ...) |
 | `trillium-run git-pull` | `git pull --ff-only` of `$SCRATCH/asclepius/repo`, only on `dev`; prints the new HEAD |
 | `trillium-run model-release package <name>` | `python3 tools/model-release/model-release package <name>` in `$SCRATCH/asclepius/repo` (#447), with the config's `[model_release]` env, in the foreground (below) |
 
 **Always refused** (exit 2): anything else; any argument naming a data folder (`icx4`, `janus0`, the sealed lists,
 `labels`, `imagesTr`, `nnUNet_raw`, `nnUNet_preprocessed`, `pred_fir`), except the model name of
-`model-release package` (below); `model-release upload` and `model-release tag` (the lead's); `collect`, `s-train`, `s-look`, the 1-F
-identity check and every other one-time look (the lead runs those by hand); a log or result that is a symlink,
+`model-release package` (below); `model-release upload` and `model-release tag` (the lead's); `s-train`,
+`s-look`, the 1-F identity check and every other one-time look (the lead runs those by hand); `collect` unless
+`TRILLIUM_RUN_CALLER` starts with `pm ` (D65 amended), and a 1-L `collect` without a well-formed sha256 or
+a 1-F `collect` with any argument; a log or result that is a symlink,
 or resolves outside its folder. Arguments are never a shell string: no pipes, globs, `;`, `&&` or redirection.
 
 ### `check` runs detached

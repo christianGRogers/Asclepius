@@ -4,13 +4,20 @@
 # GitHub workflow does that). Each step checks itself and stops on a problem;
 # re-running is safe.
 #
-#   bash segqueue14-deploy.sh install     # backup, install the plugin, restart Girder, check both load
+#   bash segqueue14-deploy.sh install     # backup, install the plugins, restart Girder, check they load
 #   bash segqueue14-deploy.sh populate    # dry run of the 675-volume pool (changes nothing)
 #   bash segqueue14-deploy.sh populate --apply   # create the pool cases that have a seed
 #   bash segqueue14-deploy.sh worker      # start the SegQueue14 scoring worker
 #   bash segqueue14-deploy.sh status
 #   bash segqueue14-deploy.sh diagnose    # why /segqueue14 is not answering
 #   bash segqueue14-deploy.sh off         # rollback switch: /segqueue14 off, live untouched
+#
+# Issue #445 (D66), the Inference Engine plugin (server/girder_inference, Girder plugin
+# `inference`, REST /api/v1/inference). `install` installs it after the repository root
+# and girder-segqueue14 and checks /inference/project answers 401; SegQueue14 is checked
+# first, so an inference failure never hides a SegQueue14 one. See its DEPLOY.md:
+#   bash segqueue14-deploy.sh inference-off   # rollback switch: pip uninstall girder-inference,
+#                                             # restart Girder; its data is kept, SegQueue14 untouched
 #
 # D36 (issue #124): one queue, one group pair, one collection. In this order; the
 # destructive steps are dry runs without --apply and refuse on their preconditions:
@@ -78,7 +85,7 @@
 # (server/; only restore-live does, from that checkout), or write to the old
 # SegQueue's data outside the D36 steps. `main` is cloned separately into
 # ~/Asclepius-sq14, and only the shared package (repository root, --no-deps) and the
-# girder-segqueue14 plugin are installed into the live venv.
+# girder-segqueue14 and girder-inference plugins are installed into the live venv.
 #
 # Girder runs either under systemd (segqueue-girder.service) or from the launcher
 # ~/segqueue-data/segqueue.sh; the script asks which and restarts it the same way.
@@ -197,12 +204,25 @@ wait_for_girder() {
 # The old 4-class plugin's distribution (server/), retired by D36.
 old_installed() { as_user "$PY" -m pip show -q girder-segqueue >/dev/null 2>&1; }
 
+# The Inference Engine plugin's distribution (server/girder_inference, D66).
+inference_installed() { as_user "$PY" -m pip show -q girder-inference >/dev/null 2>&1; }
+
+# Whether a running Girder was started with INFERENCE_DISABLE set (the plugin is then
+# installed but deliberately not mounted, so /inference answers 404).
+inference_disabled() {
+    local p
+    for p in $(pgrep -f 'girder serve' || true); do
+        grep -q '^INFERENCE_DISABLE=' < <(tr '\0' '\n' < /proc/"$p"/environ 2>/dev/null) && return 0
+    done
+    return 1
+}
+
 # The D36 tool, run from the main checkout (newer than the installed plugin).
 d36() { as_user env PYTHONPATH="$SRC/server" "$PY" -m girder_segqueue14.consolidate "$@"; }
 
 plugins_loaded() {
     # Never fails: an empty or unreadable log must not abort the script (set -e).
-    { girder_log | grep -oE 'Loaded plugin "?[a-z0-9_]*"?|SegQueue14 [a-z][^.]*' | sort | uniq -c | tail -8; } || true
+    { girder_log | grep -oE 'Loaded plugin "?[a-z0-9_]*"?|SegQueue14 [a-z][^.]*|[Ii]nference [a-z][^.]*' | sort | uniq -c | tail -10; } || true
 }
 
 why_not_loaded() {
@@ -210,10 +230,10 @@ why_not_loaded() {
     { pgrep -af 'girder serve|segqueue-score|segqueue14-score' | cut -c1-160; } || true
     say "segqueue-girder service: $(systemctl is-active segqueue-girder 2>/dev/null || true) (MainPID $(systemd_pid)); segqueue-mongod service: $(systemctl is-active segqueue-mongod 2>/dev/null || true); launcher: $([ -f "$LAUNCHER" ] && echo "$LAUNCHER" || echo none); launcher's girder: $(launcher_girder || echo none)"
     for p in $(pgrep -f 'girder serve' || true); do
-        say "girder pid $p started $(ps -o lstart= -p "$p" 2>/dev/null | xargs) by $(ps -o user= -p "$p" | xargs); SEGQUEUE14_DISABLE set: $(tr '\0' '\n' < /proc/"$p"/environ 2>/dev/null | grep -c '^SEGQUEUE14_DISABLE=' || true)"
+        say "girder pid $p started $(ps -o lstart= -p "$p" 2>/dev/null | xargs) by $(ps -o user= -p "$p" | xargs); SEGQUEUE14_DISABLE set: $(tr '\0' '\n' < /proc/"$p"/environ 2>/dev/null | grep -c '^SEGQUEUE14_DISABLE=' || true); INFERENCE_DISABLE set: $(tr '\0' '\n' < /proc/"$p"/environ 2>/dev/null | grep -c '^INFERENCE_DISABLE=' || true)"
     done
-    say "Girder's log about plugins / SegQueue14 / tracebacks:"
-    { girder_log | grep -iE -B2 -A25 'segqueue14|Traceback|Loaded plugin' | tail -80; } || true
+    say "Girder's log about plugins / SegQueue14 / inference / tracebacks:"
+    { girder_log | grep -iE -B2 -A25 'segqueue14|inference|Traceback|Loaded plugin' | tail -80; } || true
     say "the plugin loaded by hand, with errors raised:"
     as_user env SEGQUEUE14_STRICT=1 "$PY" -c "
 import girder_segqueue14 as p
@@ -221,6 +241,20 @@ class Root: pass
 p.mount({'apiRoot': Root()})
 print('[sq14] mount() by hand: OK -- so the running Girder did not load it (not restarted, or another venv?)')
 " 2>&1 | tail -30 || true
+    say "the Inference Engine plugin (girder-inference, D66): $(inference_installed && echo installed || echo 'not installed')"
+    if inference_installed; then
+        as_user env INFERENCE_STRICT=1 "$PY" -c "
+import girder_inference as p, inference_bundle
+print('[sq14] import girder_inference', getattr(p, '__version__', '?'), 'and inference_bundle: OK')
+mount = getattr(p, 'mount', None)
+if mount is None:
+    print('[sq14] girder_inference has no mount(); load not tried by hand (see the log above)')
+else:
+    class Root: pass
+    mount({'apiRoot': Root()})
+    print('[sq14] inference mount() by hand: OK -- so the running Girder did not load it (not restarted, INFERENCE_DISABLE, or another venv?)')
+" 2>&1 | tail -30 || true
+    fi
     as_user "$PY" -c "
 from importlib.metadata import entry_points, version
 print('[sq14] girder', version('girder'), '| girder.plugin entry points:', sorted(e.name for e in entry_points(group='girder.plugin')))"
@@ -272,10 +306,13 @@ PYEOF
 install() {
     backup
     fetch_branch
-    say "installing the shared package (repository root, --no-deps) and girder-segqueue14"
+    say "installing the shared package (repository root, --no-deps), girder-segqueue14 and girder-inference"
     as_user "$PY" -m pip install -q --no-deps "$SRC"
     as_user "$PY" -m pip install -q "$SRC/server/girder_segqueue14[scoring]"
+    # D66: the Inference Engine plugin needs the root's inference_bundle, installed above.
+    as_user "$PY" -m pip install -q "$SRC/server/girder_inference"
     as_user "$PY" -c "import girder_segqueue14, segqueue14, segqueue; print('[sq14] import ok: segqueue14 protocol', segqueue14.PROTOCOL_VERSION)"
+    as_user "$PY" -c "import girder_inference, inference_bundle; print('[sq14] import ok: girder_inference', girder_inference.__version__)"
     restart_girder
     wait_for_girder || true
     local live new
@@ -296,6 +333,18 @@ install() {
     if pgrep -f segqueue14-score >/dev/null; then
         say "restarting the SegQueue14 worker so it runs the new code"
         worker
+    fi
+    # D66: checked only once SegQueue14 is known to be fine, so its failure stays first.
+    local inf
+    inf=$(code_of inference/project)
+    say "/inference/project -> $inf (want 401)"
+    if [ "$inf" != "401" ]; then
+        if [ "$inf" = "404" ] && inference_disabled; then
+            say "the Inference Engine plugin is installed but switched off (INFERENCE_DISABLE is set in Girder's environment)"
+        else
+            why_not_loaded
+            die "the Inference Engine plugin did not load (/inference/project -> $inf). SegQueue14 is fine (/segqueue14/project -> 401). See the lines above. To turn inference off: bash $0 inference-off (pip uninstall girder-inference, restart Girder; data kept), or set INFERENCE_DISABLE=1 in Girder's environment and restart."
+        fi
     fi
     say "installed. Next: bash $0 populate"
 }
@@ -351,6 +400,7 @@ worker() {
 status() {
     say "girder: $(pgrep -f 'girder serve' >/dev/null && echo up || echo down); /segqueue14/project -> $(code_of segqueue14/project); /segqueue14/stats -> $(code_of segqueue14/stats); old /segqueue/stats -> $(code_of segqueue/stats)"
     say "old plugin (girder-segqueue): $(old_installed && echo installed || echo 'not installed (retired, D36)')"
+    say "inference (girder-inference, D66): $(inference_installed && echo installed || echo 'not installed'); /inference/project -> $(code_of inference/project)$(inference_disabled && echo ' (INFERENCE_DISABLE set)' || true)"
     { pgrep -af 'segqueue-score|segqueue14-score' | cut -c1-120; } || true
     [ -f "$POOL_LIST" ] || fetch_branch
     as_user "$PY" - "$POOL_LIST" <<'PYEOF'
@@ -379,7 +429,23 @@ try:
           f"{off} mismatches, {sum(d['name'] not in want for d in have)} cases not in the list")
 except Exception as exc:  # report, never fail status
     print('[sq14] serveOrder check skipped:', exc)
-print('[sq14] groups:', ', '.join(sorted(g['name'] for g in db['group'].find({'name': {'$regex': '^segqueue'}}))) or 'none')
+print('[sq14] groups:', ', '.join(sorted(g['name'] for g in db['group'].find({'name': {'$regex': '^(segqueue|inference)'}}))) or 'none')
+print('[sq14] inference: models', db['inference_model'].count_documents({}),
+      '| download requests (resumes included)', db['inference_download'].count_documents({}))
+# #450: the plugin trusts inference-users and Models only if a site admin made them and no
+# one else can manage them (the group) or reach them (the collection); else it fails closed.
+admins = {u['_id'] for u in db['user'].find({'admin': True}, {'_id': 1})}
+for kind, doc, level in (('group inference-users', db['group'].find_one({'name': 'inference-users'}), 1),
+                         ('collection Models', db['collection'].find_one({'name': 'Models'}), 0)):
+    if doc is None:
+        print(f'[sq14] inference trust: {kind} not created yet')
+        continue
+    acc = doc.get('access') or {}
+    bad = (doc.get('creatorId') not in admins
+           or any(e.get('level', 0) >= level and e.get('id') not in admins for e in acc.get('users') or [])
+           or any(e.get('level', 0) >= level for e in acc.get('groups') or [])
+           or (level == 0 and doc.get('public')))
+    print(f'[sq14] inference trust: {kind}', 'NOT TRUSTED: the plugin ignores it (DEPLOY.md, "Before the first install")' if bad else 'ok (admin-made, admin-managed)')
 for coll in sorted(db['collection'].find({}), key=lambda x: x['name']):
     top = sorted(f['name'] for f in db['folder'].find({'parentId': coll['_id'], 'parentCollection': 'collection'}))
     items = db['item'].count_documents({'baseParentType': 'collection', 'baseParentId': coll['_id']})
@@ -690,6 +756,28 @@ off() {
     fi
 }
 
+# D66: the Inference Engine plugin off, the way `off` works on the launcher box:
+# uninstalling it is the switch. Its Mongo collections, settings, group and the Models
+# collection are kept; SegQueue14 is untouched. Back on: bash $0 install.
+inference_off() {
+    [ $# -eq 0 ] || die "inference-off: takes no arguments"
+    if inference_installed; then
+        say "uninstalling girder-inference (its data is kept)"
+        as_user "$PY" -m pip uninstall -q -y girder-inference
+    else
+        say "girder-inference is not installed; restarting Girder anyway so none is loaded"
+    fi
+    restart_girder
+    wait_for_girder || die "Girder did not come back -- bash $0 diagnose"
+    local inf new
+    inf=$(code_of inference/project); new=$(code_of segqueue14/project)
+    plugins_loaded
+    say "/inference/project -> $inf (want 404); /segqueue14/project -> $new (want 401)"
+    [ "$inf" = 404 ] || die "/inference still answers ($inf); run: bash $0 diagnose"
+    [ "$new" = 401 ] || { why_not_loaded; die "SegQueue14 is not answering after the restart; see the lines above"; }
+    say "the Inference Engine plugin is off and Girder restarted (its data is kept). Back on: bash $0 install"
+}
+
 case "${1:-}" in
     install) install ;;
     diagnose) why_not_loaded ;;
@@ -697,6 +785,7 @@ case "${1:-}" in
     worker) worker ;;
     status) status ;;
     off) off ;;
+    inference-off) shift; inference_off "$@" ;;
     backup) d36_backup ;;
     retire-live) retire_live ;;
     restore-live) restore_live ;;
@@ -719,5 +808,5 @@ case "${1:-}" in
         # The hourly job's priority for the drill too: annotators come first.
         nice_=(); [ "$step" = restore-test ] && nice_=(nice -n 19 ionice -c3)
         USER_HOME="$USER_HOME" exec ${nice_[@]+"${nice_[@]}"} bash "$(dirname "$0")/backup/segqueue-backup.sh" "$step" "$@" ;;
-    *) sed -n '2,80p' "$0"; exit 1 ;;
+    *) sed -n '2,91p' "$0"; exit 1 ;;
 esac

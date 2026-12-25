@@ -79,6 +79,8 @@ def _which(tmp_path, command, args=""):
     # Girder's minimum upload chunk size to 0: no args; --apply from the step only.
     ("upload-chunks", "", "upload-chunks"),
     ("upload-chunks --apply", "", "upload-chunks --apply"),
+    # D66: the Inference Engine plugin's rollback switch; no args.
+    ("inference-off", "", "inference-off"),
 ])
 def test_accepted(tmp_path, command, args, expected):
     code, cmd, log = _which(tmp_path, command, args)
@@ -189,6 +191,10 @@ def test_accepted(tmp_path, command, args, expected):
     ("upload-chunks  --apply", "", "unknown step"),
     ("upload-chunks --apply;id", "", "unknown step"),
     ("Branding", "", "unknown step"),
+    ("inference-off", "--apply", "only benchmark-assign, benchmark-seed,"),
+    ("inference-off", "$(id)", "only benchmark-assign, benchmark-seed,"),
+    ("inference-off --apply", "", "unknown step"),
+    ("inference-on", "", "unknown step"),
 ])
 def test_refused(tmp_path, command, args, why):
     code, cmd, log = _which(tmp_path, command, args)
@@ -229,3 +235,56 @@ def test_header_lists_the_gateway_secrets():
     head = WORKFLOW.read_text().split("\nname:")[0]
     for secret in ("GATEWAY_PORT", "MAIN_SERVER_LAN", "GATEWAY_HOST", "SSH_KNOWN_HOSTS_GATEWAY"):
         assert secret in head
+
+
+# --- The Inference Engine plugin (D66, #445) ----------------------------------------
+
+SCRIPT = WORKFLOW.parents[2] / "deploy" / "segqueue14-deploy.sh"
+
+
+def _body(text, name):
+    body = text[text.index(f"\n{name}() {{"):]
+    return body[:body.index("\n}\n")]
+
+
+def test_workflow_offers_inference_off():
+    wf = yaml.safe_load(WORKFLOW.read_text())
+    on = wf.get("on", wf.get(True))
+    options = on["workflow_dispatch"]["inputs"]["command"]["options"]
+    assert "inference-off" in options
+    assert "inference-off" in WORKFLOW.read_text().split("\nname:")[0]
+
+
+def test_deploy_script_dispatches_inference_off():
+    import re
+
+    text = SCRIPT.read_text()
+    assert re.search(r'^\s+inference-off\) shift; inference_off "\$@" ;;$', text, re.M)
+    body = _body(text, "inference_off")
+    assert "pip uninstall -q -y girder-inference" in body
+    assert "restart_girder" in body
+    assert "inference/project" in body and "segqueue14/project" in body
+    # The usage text (printed for an unknown step) reaches the new step.
+    usage = int(re.search(r"\*\) sed -n '2,(\d+)p'", text).group(1))
+    assert "inference-off" in "\n".join(text.splitlines()[1:usage])
+
+
+def test_install_installs_inference_after_segqueue14_and_checks_it_last():
+    body = _body(SCRIPT.read_text(), "install")
+    root = body.index('pip install -q --no-deps "$SRC"')
+    sq14 = body.index('"$SRC/server/girder_segqueue14[scoring]"')
+    inf = body.index('"$SRC/server/girder_inference"')
+    assert root < sq14 < inf
+    assert "import girder_inference, inference_bundle" in body
+    # SegQueue14's failure is reported first; inference's names the way to turn it off.
+    assert body.index("SegQueue14 did not load") < body.index("code_of inference/project")
+    assert "SegQueue14 is fine" in body
+    assert "INFERENCE_DISABLE" in body and "inference-off" in body
+
+
+def test_status_and_diagnose_cover_inference():
+    text = SCRIPT.read_text()
+    assert "inference/project" in _body(text, "status")
+    why = _body(text, "why_not_loaded")
+    assert "segqueue14|inference|Traceback" in why
+    assert "INFERENCE_STRICT=1" in why and "INFERENCE_DISABLE" in why

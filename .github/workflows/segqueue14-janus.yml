@@ -5,9 +5,15 @@
 # server's clone ~/Asclepius-sq14 to origin/main before running the step.
 #
 #   diagnose | status                      read-only
-#   install                                backup, install the plugin, restart Girder
+#   install                                backup, install the plugins (SegQueue14 and,
+#                                          D66, the Inference Engine), restart Girder
 #   populate | populate --apply            dry run / create the pooled cases
 #   worker | off                           start the SegQueue14 worker / rollback switch
+#
+# Issue #445 (D66), the Inference Engine plugin; see server/girder_inference/DEPLOY.md.
+# `install` installs it; takes no args:
+#   inference-off                          rollback switch: pip uninstall girder-inference,
+#                                          restart Girder; its data is kept
 #
 # D36 (issue #124), in this order; see the script's header:
 #   backup                                 mongodump of girder (pre-d36-<time>)
@@ -92,6 +98,7 @@ on:
         type: choice
         default: diagnose
         options: [diagnose, status, install, populate, "populate --apply", worker, off,
+                  inference-off,
                   backup, retire-live, restore-live, retire-groups, "retire-groups --apply",
                   consolidate, "consolidate --apply",
                   backup-install, backup-status, backup-list, backup-restore-test, backup-off,
@@ -136,6 +143,7 @@ jobs:
           cmd="$INPUT"
           case "$cmd" in
             diagnose|status|install|populate|"populate --apply"|worker|off) ;;
+            inference-off) ;;
             backup|retire-live|restore-live|retire-groups|"retire-groups --apply") ;;
             consolidate|"consolidate --apply") ;;
             backup-install|backup-status|backup-list|backup-restore-test|backup-off) ;;
@@ -221,7 +229,7 @@ jobs:
                   echo "::error::restore-reopened args must be exactly --login=<one login>"; exit 1
                 fi ;;
               # #334: rescore-extended and revisions-check take none; nor do
-              # branding and upload-chunks. They fall here.
+              # branding, upload-chunks and inference-off (D66). They fall here.
               *) echo "::error::only benchmark-assign, benchmark-seed, benchmark-create, quality-report, readers-report, reopen and restore-reopened take args"; exit 1 ;;
             esac
             # The step is ours (a fixed list above), the options go first: --apply stays last.

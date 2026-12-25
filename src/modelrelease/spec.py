@@ -19,6 +19,12 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover - Python 3.9/3.10
     import tomli as _toml  # type: ignore[no-redef]
 
+# #450's shared module, the one the server runs at registration: one source for the pickle scan,
+# the bundle's exact file set and the path rules (':' included), so release side and server
+# refuse the same bundles.
+from inference_bundle import check_bundle, scan_checkpoint  # noqa: F401 (package scans with it)
+from inference_bundle.manifest import path_problem, required_files
+
 #: Decoders the Inference Engine module has built in (#446). A name not listed is refused here,
 #: so a bundle the module would refuse is never packaged. ``janus1f_hierarchical`` joins once the
 #: module ships it.
@@ -230,11 +236,7 @@ def manifest_from_toml(conf: Dict[str, Any], files: Dict[str, str],
 
 def expected_files(manifest: Dict[str, Any]) -> List[str]:
     """Every path the bundle must hold besides model.json, from the manifest's model fields."""
-    td = trainer_dir(manifest)
-    paths = [f"{td}/{f}" for f in TRAINER_FILES]
-    paths += [f"{td}/fold_{n}/{manifest['checkpoint']}" for n in manifest["folds"]]
-    paths.append(MODEL_CARD_NAME)
-    return sorted(paths)
+    return sorted(required_files(manifest))
 
 
 def looks_executable(path: str) -> bool:
@@ -279,9 +281,10 @@ def validate_manifest(man: Any, where: str = MANIFEST_NAME) -> Dict[str, Any]:
         _need(isinstance(p, str) and p and not p.startswith("/") and "\\" not in p
               and ".." not in p.split("/") and p != MANIFEST_NAME,
               f"{where}: file path {p!r} is not a relative POSIX path inside the bundle")
-        # D66 decision 3 (#444): no ':' anywhere (a drive letter, or a Windows alternate data
-        # stream such as 'plans.json:hidden').
-        _need(":" not in p, f"{where}: file path {p!r} holds ':', which no bundle path may")
+        # D66 decision 3 (#444): the shared path rules, ':' (a drive letter, or a Windows
+        # alternate data stream such as 'plans.json:hidden') among them.
+        problem = path_problem(p)
+        _need(problem is None, f"{where}: file path {problem}")
         _need(not looks_executable(p), f"{where}: {p} looks executable; a bundle holds no code")
         _need(isinstance(h, str) and SHA256_RE.fullmatch(h) is not None,
               f"{where}: sha256 of {p} is not 64 lowercase hex digits")
@@ -292,27 +295,15 @@ def validate_manifest(man: Any, where: str = MANIFEST_NAME) -> Dict[str, Any]:
 
 
 def shared_check(zf) -> List[str]:
-    """Errors from #445's shared validator, ``inference_bundle.check_bundle``, the one the server
-    runs at registration; ``[]`` while it is not in this checkout. Release side and server then
-    refuse the same bundles."""
-    try:
-        from inference_bundle import check_bundle
-    except ImportError:
-        return []
+    """Errors from the shared validator, ``inference_bundle.check_bundle`` (#450), the one the
+    server runs at registration."""
     _, errors = check_bundle(zf)
     return [str(e) for e in errors or []]
 
 
-def pickle_scanner():
-    """The shared pickle scan (D66 decision 2, #444), ``inference_bundle.scan_checkpoint``,
-    built in #450: ``scan_checkpoint(path_or_binary_file) -> [errors]`` for one
-    ``checkpoint_final.pth``, loading nothing. ``None`` while it is not in this checkout, and
-    ``package`` then refuses: nothing is packaged unscanned, and the scan is not copied here."""
-    try:
-        from inference_bundle import scan_checkpoint
-    except ImportError:
-        return None
-    return scan_checkpoint
+def zip_name_problems(names) -> List[str]:
+    """Every zip entry name the shared path rules refuse (D66 decision 3: no ':'), as errors."""
+    return [problem for problem in map(path_problem, names) if problem]
 
 
 def dumps_manifest(man: Dict[str, Any]) -> str:

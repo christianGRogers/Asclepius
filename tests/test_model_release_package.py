@@ -122,7 +122,7 @@ def test_package_writes_the_contract_bundle(model):
     assert names == {"model.json", "MODEL_CARD.md", f"{td}/plans.json", f"{td}/dataset.json",
                      f"{td}/dataset_fingerprint.json", f"{td}/fold_0/checkpoint_final.pth",
                      f"{td}/fold_1/checkpoint_final.pth"}
-    assert list(man) == list(spec.MANIFEST_KEYS)
+    assert list(man) == [k for k in spec.MANIFEST_KEYS if k not in spec.OPTIONAL_KEYS]
     assert man["released_at"] == RELEASED and man["folds"] == [0, 1]
     assert man["files"][f"{td}/fold_1/checkpoint_final.pth"] == spec.sha256_file(
         model["td"] / "fold_1" / "checkpoint_final.pth")
@@ -295,6 +295,82 @@ def test_janus0_toml_is_valid_and_unreleasable_until_licensed():
     assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
     assert conf["decode"] == "argmax" and conf["license"] == ""
     assert _manifest()["dataset"] == "Dataset715_ICX4"
+
+
+def _manifest_1l():
+    conf = spec.load_toml(REPO / "models" / "janus1l.toml")
+    conf["license"] = "test"
+    files = {p: "a" * 64 for p in spec.expected_files(conf["model"])}
+    return spec.manifest_from_toml(conf, files, RELEASED)
+
+
+def test_janus1l_toml_is_d69s_model_and_unreleasable_until_licensed():
+    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35, module 0.2.0, no license yet."""
+    conf = spec.load_toml(REPO / "models" / "janus1l.toml")
+    assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
+    assert conf["model"]["folds"] == [0, 1] and conf["model"]["nnunet_version"] == "2.8.1"
+    assert conf["model"]["dataset"] == "Dataset718_Janus1L"
+    assert conf["model"]["trainer"] == "nnUNetTrainer_janus1l"
+    assert conf["decode"] == "fg_threshold" and conf["decode_params"] == {"t": 0.35}
+    assert conf["min_module_version"] == "0.2.0" and conf["license"] == ""
+    man = _manifest_1l()
+    assert man["decode_params"] == {"t": 0.35} and list(man) == list(spec.MANIFEST_KEYS)
+    assert sorted(f for f in man["files"] if f.endswith(".pth")) == [
+        spec.trainer_dir(man) + f"/fold_{n}/checkpoint_final.pth" for n in (0, 1)]
+    # The shared validator, the one the server runs, takes it too.
+    from inference_bundle import validate_manifest as shared_validate
+    assert shared_validate(man) == []
+    card = pk.model_card(conf, RELEASED)
+    assert "`fg_threshold (t = 0.35)`" in card
+    assert "A tree-F1 gain over Janus 0 was not shown" in card
+    assert "+0.0092" in card and "non-inferior" in card
+
+
+def test_janus0s_model_json_has_no_decode_params():
+    assert "decode_params" not in _manifest()
+
+
+FG_TOML = (TOML.replace('decode = "argmax"', 'decode = "fg_threshold"')
+           .replace('min_module_version = "0.1.0"', 'min_module_version = "0.2.0"')
+           + "\n[decode_params]\nt = 0.35\n")
+
+
+def test_package_fg_threshold_model(model):
+    model["toml"].write_text(FG_TOML)
+    out = run(model)
+    with zipfile.ZipFile(out["bundle"]) as zf:
+        man = json.loads(zf.read("model.json"))
+        card = zf.read("MODEL_CARD.md").decode()
+    assert man["decode"] == "fg_threshold" and man["decode_params"] == {"t": 0.35}
+    assert "fg_threshold (t = 0.35)" in card
+    pk.verify_bundle(out["bundle"])
+
+
+@pytest.mark.parametrize("old, new, match", [
+    ("t = 0.35", "t = 1.5", "between 0 and 1"),
+    ("t = 0.35", 't = "0.35"', "between 0 and 1"),
+    ("t = 0.35", "t = 0.35\nu = 1", "does not take"),
+    ("\n[decode_params]\nt = 0.35\n", "", "needs decode_params"),
+    ('min_module_version = "0.2.0"', 'min_module_version = "0.1.0"', "needs min_module_version"),
+])
+def test_bad_fg_threshold_toml_refused(model, old, new, match):
+    assert old in FG_TOML
+    model["toml"].write_text(FG_TOML.replace(old, new))
+    with pytest.raises(spec.SpecError, match=match):
+        run(model)
+
+
+def test_argmax_with_decode_params_refused(model):
+    model["toml"].write_text(TOML + "\n[decode_params]\nt = 0.35\n")
+    with pytest.raises(spec.SpecError, match="takes no decode_params"):
+        run(model)
+
+
+def test_manifest_with_fg_threshold_below_module_0_2_0_refused():
+    man = _manifest_1l()
+    man["min_module_version"] = "0.1.0"
+    with pytest.raises(spec.SpecError, match="needs min_module_version"):
+        spec.validate_manifest(man)
 
 
 def test_cli_package(model, capsys):

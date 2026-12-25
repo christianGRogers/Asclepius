@@ -4,7 +4,7 @@ A 3D Slicer module that runs a released Bradensbay model on a CT, **on your own
 computer**. The CT never leaves the computer: the module downloads the model and
 runs it locally. It never uploads an image.
 
-The contract it follows is issue #444 (D66). The module is version 0.1.0 and
+The contract it follows is issue #444 (D66). The module is version 0.2.0 and
 needs Slicer 5.8 or newer.
 
 ## Install
@@ -117,6 +117,13 @@ code. So, besides the sha256 checks, the module:
     login, models and the cache.
   - `device.py`, `runner.py`, `predict_worker.py` and `decoders.py` handle the
     device and the run.
+- **Decoders** (`decoders.py`): `argmax` (Janus 0) and, from 0.2.0, `fg_threshold`
+  (Janus 1-L, D69). `fg_threshold` reproduces the export 1-L was scored with: each
+  fold runs on its own with mirroring off, the folds' softmax outputs are averaged as
+  `nnUNetv2_ensemble` does, the probabilities stay float32, and a voxel is vessel
+  where the summed vessel probability is at least `decode_params.t`. Its class is the
+  most likely vessel. `tests/test_inference_janus1l.py` checks it against
+  `threshold_export.py` bit for bit. A 1-L run takes about twice as long as a Janus 0 run.
   - `updater.py` handles updates.
 - **Stub runner:** `INFERENCE_ENGINE_STUB_RUNNER=1` swaps nnU-Net for a stub
   run that uses the same subprocess path and needs no torch.

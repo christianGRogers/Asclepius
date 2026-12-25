@@ -23,12 +23,17 @@ except ImportError:  # pragma: no cover - Python 3.9/3.10
 # the bundle's exact file set and the path rules (':' included), so release side and server
 # refuse the same bundles.
 from inference_bundle import check_bundle, scan_checkpoint  # noqa: F401 (package scans with it)
-from inference_bundle.manifest import path_problem, required_files
+from inference_bundle.manifest import decode_param_problems, path_problem, required_files
 
 #: Decoders the Inference Engine module has built in (#446). A name not listed is refused here,
-#: so a bundle the module would refuse is never packaged. ``janus1f_hierarchical`` joins once the
-#: module ships it.
-KNOWN_DECODERS = ("argmax",)
+#: so a bundle the module would refuse is never packaged. ``fg_threshold`` is Janus 1-L's (D69;
+#: module 0.2.0, which a manifest using it must name as ``min_module_version``).
+#: ``janus1f_hierarchical`` joins once the module ships it.
+KNOWN_DECODERS = ("argmax", "fg_threshold")
+#: The first module version with each decoder: a manifest whose ``min_module_version`` is lower
+#: would be offered to modules that cannot run it, which then say "unknown decoder" instead of
+#: "needs a newer Inference Engine".
+DECODER_MIN_MODULE = {"argmax": "0.1.0", "fg_threshold": "0.2.0"}
 FRAMEWORK = "nnunetv2"
 MANIFEST_NAME = "model.json"
 MODEL_CARD_NAME = "MODEL_CARD.md"
@@ -55,11 +60,14 @@ MANIFEST_KEYS = (
     "name", "version", "title", "description", "released_at",
     "framework", "nnunet_version", "dataset", "trainer", "plans", "configuration", "folds",
     "checkpoint",
-    "labels", "colors", "inputs", "decode",
+    "labels", "colors", "inputs", "decode", "decode_params",
     "min_module_version", "min_vram_gb", "license", "model_card",
     "files",
 )
-TOML_KEYS = {"name", "version", "title", "description", "decode", "license",
+#: Keys model.json may leave out: ``decode_params`` is written only when the toml has it, so
+#: an argmax model's model.json is unchanged.
+OPTIONAL_KEYS = ("decode_params",)
+TOML_KEYS = {"name", "version", "title", "description", "decode", "decode_params", "license",
              "min_module_version", "min_vram_gb", "model", "labels", "colors", "inputs",
              "ledger", "card"}
 TOML_MODEL_KEYS = {"nnunet_version", "dataset", "trainer", "plans", "configuration", "folds",
@@ -70,6 +78,14 @@ TOML_CARD_KEYS = {"intended_use", "training_data", "limitations", "evaluation"}
 
 class SpecError(ValueError):
     """A models/<name>.toml or model.json breaks the contract."""
+
+
+def decode_text(decode: str, params: Optional[Dict[str, Any]] = None) -> str:
+    """The decoder as the model card and the release notes show it: ``argmax``, or
+    ``fg_threshold (t = 0.35)``."""
+    if not params:
+        return decode
+    return f"{decode} ({', '.join(f'{k} = {params[k]}' for k in sorted(params))})"
 
 
 def tag_name(name: str, version: str) -> str:
@@ -177,8 +193,16 @@ def load_toml(path) -> Dict[str, Any]:
     _need(decode in KNOWN_DECODERS,
           f"{where}: decode {decode!r} is not a decoder the module has "
           f"({', '.join(KNOWN_DECODERS)})")
+    params = conf.get("decode_params")
+    _need(params is None or isinstance(params, dict),
+          f"{where}: [decode_params] must be a table")
+    problems = decode_param_problems(decode, params)
+    _need(not problems, f"{where}: {'; '.join(problems)}")
     _str(conf, "license", where, empty_ok=True)
     _str(conf, "min_module_version", where, SEMVER_RE)
+    _need(semver_key(conf["min_module_version"]) >= semver_key(DECODER_MIN_MODULE[decode]),
+          f"{where}: decode {decode!r} needs min_module_version >= "
+          f"{DECODER_MIN_MODULE[decode]} (older modules do not have it)")
     vram = conf.get("min_vram_gb")
     _need(isinstance(vram, (int, float)) and not isinstance(vram, bool) and vram >= 0,
           f"{where}: 'min_vram_gb' must be a number >= 0")
@@ -225,11 +249,14 @@ def manifest_from_toml(conf: Dict[str, Any], files: Dict[str, str],
         "colors": {k: list(conf["colors"][k]) for k in sorted(conf["colors"], key=int)},
         "inputs": {"modality": "CT", "spacing_note": conf["inputs"]["spacing_note"]},
         "decode": conf["decode"],
+        "decode_params": dict(conf["decode_params"]) if conf.get("decode_params") else None,
         "min_module_version": conf["min_module_version"],
         "min_vram_gb": conf["min_vram_gb"], "license": conf["license"],
         "model_card": MODEL_CARD_NAME,
         "files": {k: files[k] for k in sorted(files)},
     }
+    if out["decode_params"] is None:
+        del out["decode_params"]
     validate_manifest(out)
     return out
 
@@ -248,7 +275,7 @@ def validate_manifest(man: Any, where: str = MANIFEST_NAME) -> Dict[str, Any]:
     """Raise :class:`SpecError` unless ``man`` is a contract model.json. Returns it."""
     _need(isinstance(man, dict), f"{where}: not a JSON object")
     _no_unknown(man, MANIFEST_KEYS, where)
-    missing = [k for k in MANIFEST_KEYS if k not in man]
+    missing = [k for k in MANIFEST_KEYS if k not in man and k not in OPTIONAL_KEYS]
     _need(not missing, f"{where}: missing key(s) {', '.join(missing)}")
     _str(man, "name", where, NAME_RE)
     _str(man, "version", where, SEMVER_RE)
@@ -269,7 +296,12 @@ def validate_manifest(man: Any, where: str = MANIFEST_NAME) -> Dict[str, Any]:
           and isinstance(inputs.get("spacing_note"), str),
           f"{where}: inputs must be {{modality: \"CT\", spacing_note}}")
     _need(man["decode"] in KNOWN_DECODERS, f"{where}: unknown decoder {man['decode']!r}")
+    problems = decode_param_problems(man["decode"], man.get("decode_params"))
+    _need(not problems, f"{where}: {'; '.join(problems)}")
     _str(man, "min_module_version", where, SEMVER_RE)
+    _need(semver_key(man["min_module_version"]) >= semver_key(DECODER_MIN_MODULE[man["decode"]]),
+          f"{where}: decode {man['decode']!r} needs min_module_version >= "
+          f"{DECODER_MIN_MODULE[man['decode']]}")
     v = man["min_vram_gb"]
     _need(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0,
           f"{where}: min_vram_gb must be a number >= 0")

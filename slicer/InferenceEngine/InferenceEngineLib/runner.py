@@ -80,6 +80,11 @@ class RunRequest:
     stubDelay: float = 0.0  # seconds the stub takes (tests, cancel)
     disableMirroring: bool = False  # faster, slightly less accurate (CPU)
     stepSize: float = 0.5
+    # How the worker combines folds (the decoder's ``foldEnsemble``): "nnunet" (nnU-Net's
+    # logit mean) or "softmax_mean" (one run per fold, softmax averaged as
+    # nnUNetv2_ensemble does; D69).
+    foldEnsemble: str = "nnunet"
+    float32Probabilities: bool = False
     extraEnv: Dict[str, str] = field(default_factory=dict)
 
 
@@ -142,6 +147,10 @@ class Runner:
             cmd.append("--probabilities")
         if request.disableMirroring:
             cmd.append("--no-mirroring")
+        if request.foldEnsemble and request.foldEnsemble != "nnunet":
+            cmd += ["--fold-ensemble", request.foldEnsemble]
+        if request.float32Probabilities:
+            cmd.append("--float32-probabilities")
         if self.stub:
             cmd += ["--stub", "--stub-classes", str(max(1, int(request.stubClasses))),
                     "--stub-delay", str(float(request.stubDelay))]
@@ -359,6 +368,10 @@ def requestFor(inputPath: str, outputDir: str, cached, device: str,
     """Build a RunRequest from a modelcache.CachedModel (duck typed: .modelFolder, .manifest)."""
     m = cached.manifest
     decoder = decoders.get(m.decode)
+    try:
+        decoder.checkParams(getattr(m, "decode_params", None) or {})
+    except ValueError as exc:
+        raise RunError(str(exc)) from None
     labels = getattr(m, "labels", None) or {}
     try:
         stubClasses = max(int(k) for k in labels) if labels else 1
@@ -373,6 +386,11 @@ def requestFor(inputPath: str, outputDir: str, cached, device: str,
         device=device,
         needsProbabilities=bool(decoder.needsProbabilities),
         stubClasses=max(1, stubClasses),
+        # The decoder's run recipe (D69): how folds are combined, whether test-time
+        # mirroring runs, and the probabilities' precision.
+        disableMirroring=not getattr(decoder, "mirroring", True),
+        foldEnsemble=getattr(decoder, "foldEnsemble", "nnunet") or "nnunet",
+        float32Probabilities=bool(getattr(decoder, "float32Probabilities", False)),
     )
     if pythonExe:
         req.pythonExe = pythonExe

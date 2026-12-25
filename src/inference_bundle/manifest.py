@@ -35,10 +35,16 @@ RESULTS_ROOT = "nnunet_results"
 FRAMEWORK = "nnunetv2"
 
 #: Decoders built into the Slicer module. A manifest naming any other is refused.
-#: ``janus1f_hierarchical`` joins when the module has it (#446).
-KNOWN_DECODERS = ("argmax",)
+#: ``fg_threshold`` is Janus 1-L's (D69, module 0.2.0). ``janus1f_hierarchical`` joins
+#: when the module has it (#446).
+KNOWN_DECODERS = ("argmax", "fg_threshold")
 
-#: Every key ``model.json`` has. All are required; any other key is refused.
+#: Keys ``model.json`` may leave out. ``decode_params`` holds the decoder's parameters
+#: (D69): absent or ``{}`` for ``argmax``, ``{"t": <0..1>}`` for ``fg_threshold``.
+OPTIONAL_KEYS = ("decode_params",)
+
+#: Every key ``model.json`` may have. All but ``OPTIONAL_KEYS`` are required; any other
+#: key is refused.
 MANIFEST_KEYS = (
     # identity
     "name", "version", "title", "description", "released_at",
@@ -50,7 +56,7 @@ MANIFEST_KEYS = (
     # inputs
     "inputs",
     # decode
-    "decode",
+    "decode", "decode_params",
     # compatibility and notes
     "min_module_version", "min_vram_gb", "license", "model_card",
     # integrity
@@ -179,12 +185,38 @@ def checkpoint_files(manifest):
             for fold in manifest["folds"]]
 
 
+def decode_param_problems(decode, params):
+    """What is wrong with ``decode_params`` for the decoder ``decode``; [] if nothing.
+
+    The same rule as the module's ``decoders.<Decoder>.paramProblems``: ``argmax`` takes
+    none (absent or ``{}``); ``fg_threshold`` takes exactly ``{"t": t}`` with 0 < t < 1.
+    """
+    if decode == "fg_threshold":
+        if not isinstance(params, dict):
+            return ['decode "fg_threshold" needs decode_params {"t": <threshold>}']
+        problems = []
+        extra = sorted(str(k) for k in params if k != "t")
+        if extra:
+            problems.append("decode_params has keys fg_threshold does not take: "
+                            + ", ".join(repr(k) for k in extra))
+        t = params.get("t")
+        if isinstance(t, bool) or not isinstance(t, (int, float)) \
+                or not math.isfinite(t) or not 0 < t < 1:
+            problems.append("decode_params.t must be a number between 0 and 1")
+        return problems
+    if params is None or params == {}:
+        return []
+    if not isinstance(params, dict):
+        return ["decode_params must be an object"]
+    return [f"decode {decode!r} takes no decode_params"]
+
+
 def validate_manifest(manifest):
     """Every way ``manifest`` (a parsed ``model.json``) breaks the contract; [] if none."""
     if not isinstance(manifest, dict):
         return ["model.json is not a JSON object"]
     errors = []
-    missing = [k for k in MANIFEST_KEYS if k not in manifest]
+    missing = [k for k in MANIFEST_KEYS if k not in manifest and k not in OPTIONAL_KEYS]
     if missing:
         errors.append("model.json is missing: " + ", ".join(missing))
     unknown = sorted(k for k in manifest if k not in MANIFEST_KEYS)
@@ -265,6 +297,9 @@ def validate_manifest(manifest):
     if has("decode") and manifest["decode"] not in KNOWN_DECODERS:
         errors.append("decode {!r} is not a decoder built into the module ({})".format(
             manifest["decode"], ", ".join(KNOWN_DECODERS)))
+    elif has("decode"):
+        errors.extend(decode_param_problems(manifest["decode"],
+                                            manifest.get("decode_params")))
     if has("min_vram_gb"):
         v = manifest["min_vram_gb"]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) \

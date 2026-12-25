@@ -60,7 +60,8 @@ def test_release_assets_round_trip(tmp_path):
         "janus0-0.1.0.zip.sha256", "model.json"]
     text = model_json.read_text()
     man = json.loads(text)
-    assert man == BASE and list(man) == list(spec.MANIFEST_KEYS)
+    assert man == BASE
+    assert list(man) == [k for k in spec.MANIFEST_KEYS if k not in spec.OPTIONAL_KEYS]
     assert text == spec.dumps_manifest(BASE)
     for k in ("status", "size_bytes", "sha256", "file_id", "registered_at", "notes"):
         assert k not in man

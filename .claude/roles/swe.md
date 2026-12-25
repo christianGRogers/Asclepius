@@ -30,8 +30,9 @@ accounts, or put credentials or patient data anywhere in the repository or GitHu
 - You may run Trillium commands **only** through `trillium-run` (`tools/trillium-run/README.md`), from a
   session attached to the lead's computer (the lead approves each attach and opens the connection with
   `trillium-login`). Set `TRILLIUM_RUN_CALLER="<role> #<issue>"`.
-- Never `ssh` directly, never another cluster, and never `collect` or any other one-time look:
-  `trillium-run` refuses them, and the lead runs them by hand.
+- Never `ssh` directly, never another cluster, and never `collect`, `s-train`, `s-look`, the 1-F
+  `identity` or any other one-time look: `trillium-run` refuses them, and the lead runs them by hand.
+  (`collect` is the PM's only, D65 amended 2026-12-25; `trillium-run` refuses it for any other caller.)
 - Post each job step's output on its issue, as the lead does today.
 - Fir and SciNet stay lead-only.
 

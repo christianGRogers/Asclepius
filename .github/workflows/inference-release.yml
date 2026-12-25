@@ -46,9 +46,12 @@ on:
       - ".github/workflows/inference-release.yml"
   workflow_dispatch:
 
-# Creating the tag and the release needs write access to the repository.
+# Read-only by default: the tests, build and checks run the branch's own code
+# (on pull requests too), so they get no write token. Only the `publish` job,
+# which runs only on a version bump pushed to main, may create the tag and the
+# release (#451 review item 9).
 permissions:
-  contents: write
+  contents: read
 
 # Two pushes in quick succession must not race to create the same tag.
 concurrency:
@@ -58,6 +61,10 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      exists: ${{ steps.tag.outputs.exists }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -170,13 +177,28 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+  publish:
+    # Only a push to main with a version that has no tag yet, i.e. a bump. It
+    # checks nothing out and runs none of the branch's code: it publishes the
+    # archives the `release` job built and checked.
+    needs: release
+    if: needs.release.outputs.exists == 'false' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: The archives the release job checked
+        uses: actions/download-artifact@v4
+        with:
+          name: InferenceEngine-${{ needs.release.outputs.version }}
+          path: dist
+
       - name: Publish the release
-        # Only a push to main with a version that has no tag yet, i.e. a bump.
-        if: steps.tag.outputs.exists == 'false' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           cat > notes.md <<'MD'
           ## Install

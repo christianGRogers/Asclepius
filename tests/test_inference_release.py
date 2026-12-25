@@ -192,13 +192,24 @@ def _steps(data, job="release"):
 
 def test_release_publishes_only_on_a_version_bump_pushed_to_main():
     data, _on = _workflow(RELEASE)
-    assert data["permissions"] == {"contents": "write"}
-    steps = _steps(data)
-    publish = steps["Publish the release"]
-    condition = publish["if"]
-    assert "steps.tag.outputs.exists == 'false'" in condition
+    # Only the publish job gets a write token; the branch's code runs read-only.
+    assert data["permissions"] == {"contents": "read"}
+    assert "permissions" not in data["jobs"]["release"]
+    job = data["jobs"]["publish"]
+    assert job["permissions"] == {"contents": "write"}
+    assert job["needs"] == "release"
+    condition = job["if"]
+    assert "needs.release.outputs.exists == 'false'" in condition
     assert "github.event_name == 'push'" in condition
     assert "github.ref == 'refs/heads/main'" in condition
+    publishSteps = _steps(data, "publish")
+    assert not any("checkout" in str(s.get("uses", "")) for s in job["steps"])
+    download = publishSteps["The archives the release job checked"]
+    assert download["with"]["name"] == "InferenceEngine-${{ needs.release.outputs.version }}"
+    publish = publishSteps["Publish the release"]
+    outputs = data["jobs"]["release"]["outputs"]
+    assert outputs["exists"] == "${{ steps.tag.outputs.exists }}"
+    steps = _steps(data)
     assert 'gh release create "$TAG" dist/*.zip' in publish["run"]
     assert "\u2014" not in publish["run"]
     assert "inference-v$VERSION" in steps["Read the module version"]["run"]
@@ -218,7 +229,8 @@ def test_release_builds_and_verifies_both_archives_before_publishing():
     order = [names.index(n) for n in (
         "The module's library imports on Python 3.9 with only requests", "Test the module",
         "Is it the next version?", "Build both archives",
-        "Check both archives are installable", "Publish the release")]
+        "Check both archives are installable", "Keep the archives on the run",
+        "Has this version already been released?")]
     assert order == sorted(order)
     upload = steps["Keep the archives on the run"]
     assert upload["with"]["path"] == "dist/*.zip"

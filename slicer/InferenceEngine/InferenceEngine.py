@@ -1144,7 +1144,9 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.layout.addWidget(_heading("Input"))
         self.volumeSelector = slicer.qMRMLNodeComboBox()
         self.volumeSelector.nodeTypes = ["vtkMRMLScalarVolumeNode"]
-        self.volumeSelector.addAttribute("vtkMRMLScalarVolumeNode", "LabelMap", 0)
+        # Not addAttribute("LabelMap", 0): label maps are their own node type now,
+        # and on Slicer 5.12 that filter hides every volume, leaving Input empty.
+        self.volumeSelector.hideChildNodeTypes = ["vtkMRMLLabelMapVolumeNode"]
         self.volumeSelector.selectNodeUponCreation = True
         self.volumeSelector.addEnabled = False
         self.volumeSelector.removeEnabled = False
@@ -1572,7 +1574,7 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
                     node = self.logic.finishRun()
                 self._showResult(node)
                 elapsed = int(time.time() - (self._runStartedAt or time.time()))
-                self.runStatus.setText("Done in {}:{:02d}: {}".format(
+                self.runStatus.setText("Done in {}:{:02d}. Added {}.".format(
                     elapsed // 60, elapsed % 60, node.GetName()))
             except Exception as exc:
                 traceback.print_exc()

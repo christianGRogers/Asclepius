@@ -39,8 +39,52 @@ CASES = ("c0001", "c0005", "c0009")
 LABELS = {"background": 0, "LM": 1, "LAD": 2}
 SHAPE = (32, 32, 32)
 READY = "READY"
+#: The release the tests package it as (``models/<name>.toml`` is :data:`TOML`).
+NAME, VERSION = "e2etoy", "0.1.0"
+RELEASED_AT = "2026-12-25T12:00:00Z"
 #: Bumped when what this builds changes (CI's cache key is this file's hash anyway).
 BUILD_VERSION = "1"
+
+
+TOML = """
+name = "{name}"
+version = "{version}"
+title = "End-to-end toy model"
+description = "A tiny nnU-Net model trained on synthetic volumes, for the #448 test only."
+decode = "argmax"
+license = "CC-BY-4.0"
+min_module_version = "0.1.0"
+min_vram_gb = 1
+
+[model]
+nnunet_version = "2.8.1"
+dataset = "{dataset}"
+trainer = "nnUNetTrainer"
+plans = "nnUNetPlans"
+configuration = "3d_fullres"
+folds = [0]
+
+[labels]
+"1" = "LM"
+"2" = "LAD"
+
+[colors]
+"1" = [242, 64, 51]
+"2" = [51, 179, 77]
+
+[inputs]
+modality = "CT"
+spacing_note = "Synthetic 1 mm volumes."
+
+[ledger]
+splits = "{dataset}/splits_final.json"
+
+[card]
+intended_use = "Testing the Inference Engine chain. Not a medical model."
+training_data = "Three synthetic volumes; no patient data."
+limitations = "Recognises a bright cube and a dimmer ball, nothing else."
+evaluation = "The #448 end-to-end test."
+"""
 
 
 def synthetic_case(seed, shape=SHAPE):
@@ -165,6 +209,30 @@ def build(cache_dir, log=print):
     return p
 
 
+def package_bundle(p, out, log=lambda *a: None):
+    """``model-release package`` of the built model ``p`` into ``out``, as the lead runs it
+    (the release guard, the pickle scan, the exact file set). Returns package's record."""
+    from modelrelease import package as pk
+
+    out = Path(out)
+    toml = out / "models" / f"{NAME}.toml"
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    toml.write_text(TOML.format(name=NAME, version=VERSION, dataset=DATASET))
+    return pk.package(NAME, results=p["results"], out=out / "bundle", splits=p["splits"],
+                      released_at=RELEASED_AT, check_tags=False, toml=toml, log=log)
+
+
 if __name__ == "__main__":
-    out = build(sys.argv[1] if len(sys.argv) > 1 else "inference-e2e-model")
-    print("built", out["trainer_dir"])
+    import argparse
+
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("cache_dir", nargs="?", default="inference-e2e-model")
+    ap.add_argument("--package", metavar="OUT",
+                    help="also package it with model-release into OUT/bundle")
+    args = ap.parse_args()
+    built = build(args.cache_dir)
+    print("built", built["trainer_dir"])
+    if args.package:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+        record = package_bundle(built, args.package, log=print)
+        print("packaged", record["bundle"], record["sha256"])

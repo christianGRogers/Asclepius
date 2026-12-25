@@ -50,49 +50,10 @@ pytestmark = [pytest.mark.needs_mongo, pytest.mark.slow]
 
 MONGO_ENV = "SEGQUEUE_TEST_MONGO"
 CACHE_ENV = "INFERENCE_E2E_MODEL_CACHE"
-NAME, VERSION = "e2etoy", "0.1.0"
 PASSWORD = "e2e-password-1"
 RUN_TIMEOUT = 600.0
+NAME, VERSION = "e2etoy", "0.1.0"   # inference_e2e_model.NAME / VERSION
 
-TOML = """
-name = "{name}"
-version = "{version}"
-title = "End-to-end toy model"
-description = "A tiny nnU-Net model trained on synthetic volumes, for the #448 test only."
-decode = "argmax"
-license = "CC-BY-4.0"
-min_module_version = "0.1.0"
-min_vram_gb = 1
-
-[model]
-nnunet_version = "2.8.1"
-dataset = "{dataset}"
-trainer = "nnUNetTrainer"
-plans = "nnUNetPlans"
-configuration = "3d_fullres"
-folds = [0]
-
-[labels]
-"1" = "LM"
-"2" = "LAD"
-
-[colors]
-"1" = [242, 64, 51]
-"2" = [51, 179, 77]
-
-[inputs]
-modality = "CT"
-spacing_note = "Synthetic 1 mm volumes."
-
-[ledger]
-splits = "{dataset}/splits_final.json"
-
-[card]
-intended_use = "Testing the Inference Engine chain. Not a medical model."
-training_data = "Three synthetic volumes; no patient data."
-limitations = "Recognises a bright cube and a dimmer ball, nothing else."
-evaluation = "The #448 end-to-end test."
-"""
 
 
 # ------------------------------------------------------------------- helpers
@@ -288,15 +249,8 @@ def bundle(toy, tmp_path_factory):
     """``model-release package`` of the toy model, as the lead runs it."""
     import inference_e2e_model as m
 
-    from modelrelease import package as pk
-
-    work = tmp_path_factory.mktemp("release")
-    toml = work / "models" / f"{NAME}.toml"
-    toml.parent.mkdir()
-    toml.write_text(TOML.format(name=NAME, version=VERSION, dataset=m.DATASET))
-    return pk.package(NAME, results=toy["results"], out=work / "out", splits=toy["splits"],
-                      released_at="2026-12-25T12:00:00Z", check_tags=False, toml=toml,
-                      log=lambda *a: None)
+    assert (m.NAME, m.VERSION) == (NAME, VERSION)
+    return m.package_bundle(toy, tmp_path_factory.mktemp("release"))
 
 
 @pytest.fixture(scope="module")

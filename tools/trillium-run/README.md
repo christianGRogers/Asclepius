@@ -178,17 +178,17 @@ is **not** your home folder and **not** a hidden folder. A clone of this reposit
 2. An agent asks to attach to your computer; you approve the attach.
 3. The agent runs `TRILLIUM_RUN_CALLER="swe #439" trillium-run janus1l status` (and so on), and posts each job
    step's output on its issue, as you do today.
-4. If the connection has dropped, `trillium-run` exits 3. Then either you run `trillium-login` again, or the PM
+4. If the connection has dropped, `trillium-run` exits 3. Then either you run `trillium-login` again, or the agent
    starts it with a Duo Push (next section) after telling you first.
 
 ## An agent starts the login: `trillium-login --push`
 
 **The order is fixed.**
 1. A `trillium-run` call for an allowed command returns **exit 3** (no connection).
-2. The PM session **first** sends the lead a Claude notification: "Claude is asking for a Trillium Duo login for
+2. The agent's session **first** sends the lead a Claude notification: "Claude is asking for a Trillium Duo login for
    <what>: approve the push if you expect it."
 3. Only then does the session attached to the lead's computer run
-   `TRILLIUM_RUN_CALLER="pm #<issue>" trillium-login --push` (on Windows:
+   `TRILLIUM_RUN_CALLER="<role> #<issue>" trillium-login --push` (on Windows:
    `tools\trillium-run\windows\trillium-login-push.cmd`, or `tools/trillium-run/windows/trillium-login --push`
    in Git Bash).
 
@@ -204,10 +204,12 @@ What `--push` does:
   login fails. So the key must load without a passphrase prompt: use `ssh-agent`, or log in yourself.
 - It waits **at most 90 s** for your approval, then ends with one of: `connected` (exit 0), `refused` (exit 1:
   Duo denied, or ssh asked something else), `timed out` (exit 4; ssh is stopped). It **never retries**.
-- It is **allowed** only within 5 minutes after a `trillium-run` call returned 3, and at most **once per 10 minutes**
-  (exit 2 otherwise, `not allowed` or `rate-limited`). The limit is kept in
-  `~/.local/state/trillium-run/last-push`, written before ssh starts, so a refused or timed-out push counts too.
-  If the connection is already open, it sends no push.
+- It is **allowed** only within 5 minutes after a `trillium-run` call returned 3, and **once per such call**: a push
+  that was sent (`connected`, `refused` or `timed out`) uses up that exit 3, so another push needs another
+  `trillium-run` call that returns 3 (exit 2 otherwise, `not allowed`). There is **no wait between pushes**
+  (D65 amended 2026-12-25). Only one push runs at a time: `--push` holds
+  `~/.local/state/trillium-run/push.lock` until it ends, and a second `--push` meanwhile exits 2, `busy`, without
+  sending anything. If the connection is already open, it sends no push.
 - Every call is logged in `log.jsonl`, with `"login": "push"`, its caller and outcome.
 
 `trillium-run` itself still never logs in.

@@ -169,9 +169,14 @@ def run():
             say("Real run requested.", INSTALL_TIMEOUT_NOTE)
             ok, detail = _setUp(logic, cached.manifest)
             if sys.version_info < (3, 10) and cached.manifest.nnunet_version == "2.8.1":
+                # Only pip's Python-version refusal of nnU-Net itself is the known mismatch:
+                # any other Set up failure (PyTorch, the network, pip) must fail here.
+                refusal = (not ok and "Requires-Python" in str(detail)
+                           and "No matching distribution found for nnunetv2==2.8.1"
+                           in str(detail))
                 check("KNOWN MISMATCH (#444): nnU-Net 2.8.1 cannot be installed in Slicer "
                       "with Python {} (it needs 3.10 or later); stub run instead".format(
-                          sys.version.split()[0]), not ok, detail, show=True)
+                          sys.version.split()[0]), refusal, detail, show=True)
             else:
                 check("Set up installs PyTorch (CPU) and nnU-Net {} into Slicer".format(
                     cached.manifest.nnunet_version), ok, detail, show=True)

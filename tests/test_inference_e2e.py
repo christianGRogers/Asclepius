@@ -430,7 +430,9 @@ def test_5_outsiders_get_403_at_every_step(world, bundle, tmp_path):
 
     _, key = world.mona.call("POST", "api_key", params={"name": "e2e", "active": "true"})
     other = Path(bundle["bundle"])
-    with pytest.raises(up.UploadError, match="not_an_inference_admin|admin"):
+    # The code itself: a bare "admin" would also match the refused-key message ("is it an
+    # active key of a janus admin?"), which is not the refusal this step claims.
+    with pytest.raises(up.UploadError, match=r"HTTP 403\): not_an_inference_admin"):
         up.run(other, world.url, key["key"], out=io.StringIO(), err=io.StringIO())
 
 

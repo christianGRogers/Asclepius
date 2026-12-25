@@ -109,6 +109,8 @@ class FakeGirder:
         #: Leave the registry out of the next this-many ``GET inference/models`` (a release
         #: registered between upload's check and its register, so the 409 path is reached).
         self.hide_from_list = 0
+        #: ``admin`` in ``GET user/me``; None leaves the field out.
+        self.me_admin = None
         #: Where register moves an item (Models/<name>/<version>/ on the real server).
         self.models_folder = self.new_id()
 
@@ -183,7 +185,10 @@ def _handler(fake):
 
         def _authed(self, method, route, q, body):
             if route == "user/me":
-                return self._send(200, {"_id": fake.user_id, "login": "admin"})
+                me = {"_id": fake.user_id, "login": "admin"}
+                if fake.me_admin is not None:
+                    me["admin"] = fake.me_admin
+                return self._send(200, me)
             if route == "folder" and method == "GET":
                 want = (q["parentType"], q["parentId"], q.get("name"))
                 return self._send(200, [{"_id": fid, "name": v[2]}
@@ -588,7 +593,8 @@ def test_rerun_after_success_uploads_nothing_and_leaves_no_copy(fake, bundle, ca
     assert json.loads(out)["sha256"] == spec.sha256_file(bundle)
     new = fake.requests[requests_before:]
     assert ("GET", "inference/models", {}) in new
-    assert new == [("POST", "api_key/token", {}), ("GET", "inference/models", {})], new
+    assert new == [("POST", "api_key/token", {}), ("GET", "user/me", {}),
+                   ("GET", "inference/models", {})], new
     assert fake.files == files_before
     assert not any(it["folderId"] == fake.private_id for it in fake.items.values())
     assert not bundle.with_name(BUNDLE + upload.STATE_SUFFIX).exists()
@@ -620,6 +626,16 @@ def test_rerun_names_a_leftover_file_from_an_earlier_upload(fake, bundle, capsys
     assert code == 0, err
     assert left in err and "delete it in Girder" in err
     assert not state_path.exists() and _posts(fake, "file") == 1
+
+
+def test_a_non_admin_key_is_refused_before_anything_else(fake, bundle, capsys):
+    """A model user's key: refused up front, not told "already registered" by the list (open
+    to model users) and not left to upload everything before register refuses it."""
+    fake.me_admin = False
+    code, out, err = run_upload(fake, bundle, capsys)
+    assert code == 1 and "not_an_inference_admin" in err and "nothing was uploaded" in err
+    assert out == "" and fake.files == {}
+    assert not any(r == "inference/models" for _m, r, _q in fake.requests)
 
 
 def test_409_from_a_race_still_counts_as_registered(fake, bundle, capsys):
@@ -713,7 +729,9 @@ def test_folder_id_override(fake, bundle, capsys):
     code, _, err = run_upload(fake, bundle, capsys, "--folder-id", other)
     assert code == 0, err
     assert uploaded_file(fake)[0] == other
-    assert not any(r == "user/me" for _, r, _ in fake.requests)
+    # user/me only for the admin check, not to find a Private folder.
+    assert sum(1 for _, r, _ in fake.requests if r == "user/me") == 1
+    assert not any(r == "folder" for _, r, _ in fake.requests)
 
 
 def test_shared_validator_errors_refuse(fake, bundle, capsys, monkeypatch):

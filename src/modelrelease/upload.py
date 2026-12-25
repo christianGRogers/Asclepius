@@ -588,6 +588,17 @@ def _different_release(b: Bundle, existing: Dict[str, Any]) -> UploadError:
                        "version never changes, so release a new version")
 
 
+def require_admin(g: Girder) -> None:
+    """Refuse a key that is not a Girder admin's before anything else: the server's register
+    would refuse it (``not_an_inference_admin``), but only after the whole upload, and the
+    registered-release check (open to model users) would otherwise report success for it."""
+    me = g.me()
+    if me.get("admin") is False:
+        raise UploadError(f"not_an_inference_admin: {me.get('login') or 'this account'} is not "
+                          "a Girder admin, and only an admin may register a model; nothing "
+                          "was uploaded. Use a janus admin's API key")
+
+
 def already_registered(g: Girder, b: Bundle, out=None, err=None) -> bool:
     """D68 part 3 (#461): before any byte is uploaded, ask the server whether ``name@version``
     is registered. With this sha256, print its record and return True (nothing to upload, so
@@ -644,6 +655,7 @@ def run(bundle_path, api_url: str, key: str, do_register: bool = True,
           file=err)
     g = Girder(api_url, key)
     g.login()
+    require_admin(g)
     if already_registered(g, b, out, err):
         leftover = _leftover_file(b)
         if leftover:

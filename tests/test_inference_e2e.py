@@ -439,8 +439,11 @@ def test_5_outsiders_get_403_at_every_step(world, bundle, tmp_path):
     _, key = world.mona.call("POST", "api_key", params={"name": "e2e", "active": "true"})
     other = Path(bundle["bundle"])
     # The code itself: a bare "admin" would also match the refused-key message ("is it an
-    # active key of a janus admin?"), which is not the refusal this step claims.
-    with pytest.raises(up.UploadError, match=r"HTTP 403\): not_an_inference_admin"):
+    # active key of a janus admin?"), which is not the refusal this step claims. upload
+    # refuses a non-admin key before it uploads or asks the list (D68); the server's own
+    # 403 on POST inference/models is asserted above.
+    with pytest.raises(up.UploadError, match=r"not_an_inference_admin: mona is not a Girder "
+                                             r"admin.*nothing was uploaded"):
         up.run(other, world.url, key["key"], out=io.StringIO(), err=io.StringIO())
 
 

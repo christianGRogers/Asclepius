@@ -1,0 +1,22 @@
+#!/bin/bash
+# trillium-run (Git Bash shim, D65 #439): forwards to trillium-run inside WSL.
+#
+# Windows OpenSSH has no ControlMaster, so trillium-run itself lives in WSL (README.md, "Windows (WSL)").
+# Each argument goes to wsl.exe as its own argv entry, quoted by "$@": no shell, here or in WSL
+# (`wsl.exe -e` runs the command without one), ever reads it, so & | ; % ^ $( ) quotes and spaces stay
+# literal, and trillium-run's own allowlist refuses them. TRILLIUM_RUN_CALLER is passed through WSLENV.
+set -u
+if [ -n "${WSL_DISTRO_NAME:-}" ] || [ -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
+    echo "trillium-run: this is the Windows shim, found inside WSL. Link the real one with install.sh." >&2
+    exit 2
+fi
+# The WSL distribution: $TRILLIUM_WSL_DISTRO, default Ubuntu, passed as `wsl.exe -d`, so a Docker Desktop
+# that makes its own distribution the default cannot send this elsewhere (#439).
+distro="${TRILLIUM_WSL_DISTRO:-Ubuntu}"
+if ! [[ "$distro" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+    echo "trillium: TRILLIUM_WSL_DISTRO must be a WSL distribution name (letters, digits, . _ -)" >&2
+    exit 2
+fi
+export WSLENV="${WSLENV:+$WSLENV:}TRILLIUM_RUN_CALLER/u"
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'   # Git Bash must not rewrite j1l/x.out as a path
+exec wsl.exe -d "$distro" -e trillium-run "$@"

@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""trillium-run: a fixed list of Trillium commands, through the lead's open SSH connection.
+
+D65, #439.
+
+Agents call this; they never call ssh. It uses only a master connection the lead opened with
+`trillium-login` (Duo approved once), never prompts, and refuses anything not listed here.
+
+    trillium-run squeue
+    trillium-run sacct [--since YYYY-MM-DD] [--job N]
+    trillium-run janus1l status|check|prepare|transfer|predict|train a1|train a2
+    trillium-run janus1f status|layout|check|prep|train a1|train a2|predict a1|predict a2
+    trillium-run janus1l collect <rule_t sha256>          PM only (D65 amended): submits the look
+    trillium-run janus1f collect                          PM only (D65 amended): detached, as check
+    trillium-run check-status janus1l|janus1f             the detached check: running, done or lost
+    trillium-run collect-status janus1f                   the detached 1-F collect, the same way
+    trillium-run log j1l/<file> | log janus1f/<file>      last 200 lines of a job log
+    trillium-run result <name>                            one small result file (see RESULTS)
+    trillium-run git-pull                                 the repository on Trillium, dev, --ff-only
+    trillium-run model-release package <name>             package a model as a #444 bundle (#447)
+
+`check` starts on Trillium detached (setsid nohup), writes check.txt and check.exit there, and
+returns at once: a dropped connection no longer kills it. `check-status` exits with the check's own
+code once it finished, 75 while it runs, 1 if none was started or it ended without an exit code.
+
+`model-release package` runs in the foreground (a few minutes of hashing), with the env of the
+config's [model_release] table. `model-release upload` and `tag` are always refused: releasing a
+model is the lead's.
+
+`collect` (D65 amended, 2026-12-25, #455) runs only when TRILLIUM_RUN_CALLER starts with "pm "; the
+launchers' own guards (ledger, one look, pins, the pred_fir list) still decide. 1-L's collect
+checks two hashes and the ledger, then submits a Slurm job: foreground. 1-F's collect first runs
+sha256sum over Janus 0 and the 100 Fir predictions on the login node: detached, to collect.txt and
+collect.exit, followed with `collect-status janus1f`.
+
+Exit codes: the remote command's own when it ran; 2 refused; 3 no open connection, or the connection
+died during the call (ssh exit 255 with the master gone or "Broken pipe": logged as master_died).
+Every call, refusals included, is appended to ~/.local/state/trillium-run/log.jsonl, with the master
+connection's age when trillium-login opened it.
+Config: ~/.config/trillium-run/config.toml (install.sh writes it).
+"""
+import datetime
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REFUSED, NO_CONNECTION, SSH_FAILED, STILL_RUNNING = 2, 3, 255, 75
+LOG_BYTES = 4096
+CONFIG = Path("~/.config/trillium-run/config.toml")
+STATE = Path("~/.local/state/trillium-run")
+LOG = STATE / "log.jsonl"
+MASTER = STATE / "master.json"  # {"pid": N, "since": epoch}, from trillium-login when it opens one
+MASTER_LOG = STATE / "master.log"  # the master's ssh -v log (-E), with trillium-login's timestamps
+# What ssh prints when the master went away under a multiplexed session.
+MASTER_DIED_RE = re.compile(r"Broken pipe|read from master failed|mux_client_|"
+                            r"Control socket connect|not responding")
+
+# One-time looks and data folders: never through this wrapper. The lead runs those by hand.
+LOOKS = {"s-train", "s-look", "identity"}
+# collect, the PM only (D65 amended, #455): the caller label must start with this.
+COLLECT_CALLER = "pm "
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+DATA_WORDS = ("icx4", "janus0", "sealed", "labels", "imagestr", "nnunet_raw",
+              "nnunet_preprocessed", "pred_fir")
+
+JANUS1L_MODES = {"status", "check", "transfer", "predict", "prepare", "train a1", "train a2"}
+# janus1f layout (#303): writes 1-F's layout.json of the 720 CT paths; stats files, opens none.
+JANUS1F_MODES = {"status", "layout", "check", "prep", "train a1", "train a2", "predict a1",
+                 "predict a2"}
+# The env each launcher gets, from the config's [janus1l] / [janus1f] tables. No other names.
+ENV_NAMES = {
+    "janus1l": ("JANUS0_COMPILE", "JANUS1L_SELECT_SHA256", "JANUS1L_ICX"),
+    "janus1f": ("J1F_CLUSTER", "JANUS0_COMPILE", "J1F_SCORER_SHA256", "J1F_GATES_SHA256",
+                "J1F_FIR_LOOKS", "J1F_ICX", "J1F_LAYOUT", "J1F_CASES", "JANUS0", "J1F_WORK"),
+}
+# model-release (#447): only `package`. The name is a model name (janus0 is one), not a data folder.
+MODEL_RELEASE_ENV = ("nnUNet_results", "nnUNet_preprocessed", "MODEL_RELEASE_OUT",
+                     "MODEL_RELEASE_PYTHON")
+MODEL_RELEASE_LEAD = {"upload", "tag"}
+MODEL_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+LOG_DIRS = {"j1l": "j1l/logs", "janus1f": "janus1f/logs"}
+CHECK_DIRS = {"janus1l": "j1l", "janus1f": "janus1f"}  # where each launcher's detached check writes
+# "janus1f/..." paths below are under the config's J1F_WORK when it sets one (janus1f's $W), else
+# under $SCRATCH/janus1f, as janus1f itself does. Everything else is under the scratch folder.
+_J1F_FOLD = ("janus1f/nnunet_results/Dataset719_J1F/"
+             "nnUNetTrainer_janus1f__nnUNetResEncUNetPlans_60G_iso05__3d_fullres/fold_")
+# Results only, never data: name -> path under the scratch folder.
+RESULTS = {
+    "j1l/check.txt": "j1l/check.txt",
+    "j1l/check.exit": "j1l/check.exit",
+    "j1l/rule_t.json": "j1l/rule_t.json",
+    "j1l/rule_t.sha256": "j1l/rule_t.sha256",
+    "janus1f/check.txt": "janus1f/check.txt",
+    "janus1f/check.exit": "janus1f/check.exit",
+    "janus1f/collect.txt": "janus1f/collect.txt",
+    "janus1f/collect.exit": "janus1f/collect.exit",
+    "janus1f/fitcheck-a1.json": _J1F_FOLD + "0/fitcheck.json",
+    "janus1f/fitcheck-a2.json": _J1F_FOLD + "1/fitcheck.json",
+    "janus1f/du_a1.txt": "janus1f/results/du_a1.txt",
+    "janus1f/looks.json": "janus1f/results/looks.json",
+    "janus1f/verdict.json": "janus1f/results/verdict.json",
+    "janus1f/DECISION.md": "janus1f/results/DECISION.md",
+}
+SQUEUE_FORMAT = "%.12i %.10P %.32j %.9T %.11M %.11l %.5D %R"
+SACCT_FORMAT = "JobID,JobName%32,State,Elapsed,Start,End,ExitCode"
+FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+VALUE_RE = re.compile(r"[A-Za-z0-9_./:@%+=~-]{0,256}")
+
+
+class Refused(Exception):
+    pass
+
+
+def load_config(path):
+    """The few lines of TOML install.sh writes: key = "value" lines and [table] headers."""
+    conf = {}
+    table = conf
+    for n, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"\[([a-z0-9_]+)\]", line)
+        if m:
+            table = conf.setdefault(m.group(1), {})
+            continue
+        m = re.fullmatch(r'([A-Za-z0-9_]+)\s*=\s*"([^"\\]*)"\s*(#.*)?', line)
+        if not m or not VALUE_RE.fullmatch(m.group(2)):
+            raise SystemExit(f"trillium-run: {path}:{n}: expected key = \"value\" "
+                             "(letters, digits and ./:@%+=~- only)")
+        table[m.group(1)] = m.group(2)
+    for key in ("host", "control_path", "scratch"):
+        if not isinstance(conf.get(key), str) or not conf[key]:
+            raise SystemExit(f"trillium-run: {path}: '{key}' is missing (run install.sh)")
+    if not conf["scratch"].startswith("/"):
+        raise SystemExit(f"trillium-run: {path}: scratch must be an absolute path on Trillium")
+    work = conf.get("janus1f", {}).get("J1F_WORK")
+    if work is not None and (not work.startswith("/") or ".." in work.split("/")):
+        raise SystemExit(f"trillium-run: {path}: J1F_WORK must be an absolute path, without '..'")
+    _model_release_python(conf, path)
+    return conf
+
+
+def _model_release_python(conf, where="config"):
+    """[model_release] MODEL_RELEASE_PYTHON, if set: an absolute path, without '..'."""
+    py = conf.get("model_release", {}).get("MODEL_RELEASE_PYTHON")
+    if py is not None and (not py.startswith("/") or ".." in py.split("/")):
+        raise SystemExit(f"trillium-run: {where}: MODEL_RELEASE_PYTHON must be an absolute path, "
+                         "without '..'")
+    return py
+
+
+def remote_path(conf, rel):
+    """rel ('janus1f/...', or a path under the scratch folder) -> the absolute path on Trillium."""
+    top, _, rest = rel.partition("/")
+    work = conf.get("janus1f", {}).get("J1F_WORK")
+    if top == "janus1f" and work:
+        return work.rstrip("/") + ("/" + rest if rest else "")
+    return f"{conf['scratch']}/{rel}"
+
+
+def _no_data(word):
+    if any(d in word.lower() for d in DATA_WORDS):
+        raise Refused(f"'{word}' names a data folder; data is never read through trillium-run")
+
+
+def _collect(name, args):
+    """D65 amended (#455): collect for the PM only. Returns the extra env, or raises Refused."""
+    caller = os.environ.get("TRILLIUM_RUN_CALLER", "")
+    if not caller.startswith(COLLECT_CALLER):
+        raise Refused(f"'{name} collect' runs only for the PM (TRILLIUM_RUN_CALLER "
+                      f"\"pm #<issue>\"), not '{caller or 'unlabelled'}'")
+    if name == "janus1f":
+        if len(args) != 1:
+            raise Refused("'janus1f collect' takes no argument")
+        return []
+    if len(args) != 2 or not SHA256_RE.fullmatch(args[1]):
+        raise Refused("'janus1l collect' takes the posted rule_t.json sha256: "
+                      "64 lowercase hex digits")
+    return [f"JANUS1L_RULE_T_SHA256={args[1]}"]
+
+
+def _launcher(name, args, conf):
+    mode = " ".join(args)
+    if args and args[0] in LOOKS:
+        raise Refused(f"'{name} {args[0]}' is a one-time look; the lead runs it by hand")
+    extra = None
+    if args and args[0] == "collect":
+        extra = _collect(name, args)
+        args, mode = ["collect"], "collect"
+    elif mode not in (JANUS1L_MODES if name == "janus1l" else JANUS1F_MODES):
+        raise Refused(f"'{name} {mode}' is not an allowed mode")
+    env = conf.get(name, {})
+    unknown = sorted(set(env) - set(ENV_NAMES[name]))
+    if unknown:
+        raise SystemExit(f"trillium-run: config [{name}] has unknown names: {', '.join(unknown)}")
+    parts = [f"{k}={shlex.quote(env[k])}" for k in ENV_NAMES[name] if k in env] + (extra or [])
+    if name == "janus1l":
+        parts += ["./janus1l"] + args
+    else:
+        if len(args) == 2:
+            parts.append(f"J1F_RUN={args[1]}")
+        parts += ["./janus1f", args[0]]
+    here = shlex.quote(f"{conf['scratch']}/asclepius/repo/trillium/{name}")
+    cmd = f"cd {here} && " + " ".join(parts)
+    if mode == "check" or (mode == "collect" and name == "janus1f"):
+        return _detached_check(cmd, remote_path(conf, CHECK_DIRS[name]), mode)
+    return cmd
+
+
+def _job_state(job):
+    """The detached `job` (check, or 1-F's collect) in "$o", as $state (none, running, elsewhere,
+    lost, done) and $info. Plain files only: a <job>.pid or <job>.exit that is a symlink counts as
+    absent."""
+    return (
+        f'state=none; info="no {job} started"; '
+        f'if [ -f "$o/{job}.exit" ] && [ ! -L "$o/{job}.exit" ]; then '
+        f'code=$(head -c 8 -- "$o/{job}.exit" | tr -dc 0-9); state=done; '
+        'info="finished, exit ${code:-?}"; '
+        f'elif [ -f "$o/{job}.pid" ] && [ ! -L "$o/{job}.pid" ]; then '
+        f'read -r h p t < "$o/{job}.pid"; case "$p$t" in ""|*[!0-9]*) p=0; t=0 ;; esac; '
+        'since=$(date -d "@$t" "+%Y-%m-%d %H:%M %Z" 2>/dev/null); '
+        'if [ "$h" != "$(hostname)" ]; then state=elsewhere; '
+        'info="started on $h at $since; this is $(hostname), so it cannot be checked from here"; '
+        'elif [ "$p" -gt 0 ] && kill -0 "$p" 2>/dev/null && '
+        f'grep -qa {job}.exit "/proc/$p/cmdline"; then '
+        'state=running; info="running since $since, pid $p on $h"; '
+        'else state=lost; '
+        f'info="pid $p on $h (started $since) ended without writing {job}.exit: killed?"; '
+        'fi; fi; ')
+
+
+_CHECK_STATE = _job_state("check")
+
+
+def _detached_check(cmd, out, job="check"):
+    """Start `cmd` on Trillium in its own session, detached from ssh, and return at once.
+
+    Its output goes to <job>.txt and its exit code to <job>.exit (written last), so a dropped
+    connection no longer kills a check (or 1-F's collect) that outlives the connection (#439)."""
+    o = shlex.quote(out)
+    body = (f"{cmd} > {o}/{job}.txt 2>&1; "
+            f"echo $? > {o}/{job}.exit.tmp && mv -f -- {o}/{job}.exit.tmp {o}/{job}.exit")
+    status = "check-status <launcher>" if job == "check" else f"{job}-status janus1f"
+    return (f"o={o}; mkdir -p -- \"$o\" || exit 1; " + _job_state(job) +
+            'case "$state" in running|elsewhere) '
+            f'echo "trillium-run: REFUSE: a {job} is already running: $info" >&2; exit 2 ;; esac; '
+            f'rm -f -- "$o/{job}.exit" "$o/{job}.exit.tmp" "$o/{job}.txt" "$o/{job}.pid"; '
+            f"setsid nohup bash -c {shlex.quote(body)} </dev/null >/dev/null 2>&1 & "
+            f'echo "$(hostname) $! $(date +%s)" > "$o/{job}.pid"; '
+            f'echo "{job} started detached on $(hostname), pid $!; it writes $o/{job}.txt."; '
+            f'echo "Follow it with: trillium-run {status}"')
+
+
+def _check_status(name, conf, job="check"):
+    o = shlex.quote(remote_path(conf, CHECK_DIRS[name]))
+    return (f"o={o}; " + _job_state(job) + f'echo "{job} ({name}): $state: $info"; '
+            f'if [ -f "$o/{job}.txt" ] && [ ! -L "$o/{job}.txt" ]; then '
+            f'echo "--- last 20 lines of {job}.txt:"; tail -n 20 -- "$o/{job}.txt"; fi; '
+            'case "$state" in done) exit "${code:-1}" ;; running|elsewhere) exit '
+            f'{STILL_RUNNING} ;; *) exit 1 ;; esac')
+
+def _contained(rel, base_rel, conf, action):
+    """Run `action "$f"` only if $f is no symlink and resolves under the base folder."""
+    f = shlex.quote(remote_path(conf, rel))
+    d = shlex.quote(remote_path(conf, base_rel))
+    return (f"f={f}; d={d}; "
+            'if [ -L "$f" ] || [ ! -f "$f" ]; then '
+            'echo "trillium-run: REFUSE: not a plain file" >&2; exit 2; fi; '
+            'r=$(realpath -e -- "$f") && rd=$(realpath -e -- "$d") || exit 2; '
+            'case "$r" in "$rd"/*) ' + action + ' "$r" ;; '
+            '*) echo "trillium-run: REFUSE: resolves outside $d" >&2; exit 2 ;; esac')
+
+
+def _model_release(args, conf):
+    """`model-release package <name>` in the repository on Trillium; upload and tag never."""
+    if args and args[0] in MODEL_RELEASE_LEAD:
+        raise Refused(f"'model-release {args[0]}' is the lead's: a model is released only on the "
+                      "lead's word, and the lead runs upload and tag")
+    # Every word but the model name is still checked for data folders.
+    for i, word in enumerate(args):
+        if not (i == 1 and args[0] == "package"):
+            _no_data(word)
+    if len(args) != 2 or args[0] != "package":
+        raise Refused("model-release takes only: package <name>")
+    name = args[1]
+    if not MODEL_NAME_RE.fullmatch(name):
+        raise Refused(f"'{name}' is not a model name ([a-z][a-z0-9_-], at most 64)")
+    env = conf.get("model_release", {})
+    unknown = sorted(set(env) - set(MODEL_RELEASE_ENV))
+    if unknown:
+        raise SystemExit("trillium-run: config [model_release] has unknown names: "
+                         + ", ".join(unknown))
+    py = _model_release_python(conf) or "python3"
+    parts = [f"{k}={shlex.quote(env[k])}" for k in MODEL_RELEASE_ENV[:3] if k in env]
+    parts += [shlex.quote(py), "tools/model-release/model-release", "package", name]
+    repo = shlex.quote(f"{conf['scratch']}/asclepius/repo")
+    return f"cd {repo} && " + " ".join(parts)
+
+
+def build(argv, conf):
+    """argv (no shell string) -> the remote command. Raises Refused for anything not listed."""
+    if argv and argv[0] == "model-release":
+        return _model_release(argv[1:], conf)
+    for word in argv:
+        _no_data(word)
+    if not argv:
+        raise Refused("no command; see trillium-run --help")
+    cmd, args = argv[0], argv[1:]
+    if cmd == "squeue" and not args:
+        return f'squeue -u "$USER" -o {shlex.quote(SQUEUE_FORMAT)}'
+    if cmd == "sacct":
+        out = ["sacct", "-X", "-o", SACCT_FORMAT]
+        it = iter(args)
+        for flag in it:
+            val = next(it, None)
+            if flag == "--since" and val and re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+                try:
+                    datetime.date.fromisoformat(val)
+                except ValueError:
+                    raise Refused(f"--since {val} is not a date") from None
+                out += ["-S", val]
+            elif flag == "--job" and val and re.fullmatch(r"[0-9]{1,12}", val):
+                out += ["-j", val]
+            else:
+                raise Refused(f"sacct takes only --since YYYY-MM-DD and --job N, not '{flag}'")
+        return " ".join(shlex.quote(p) for p in out)
+    if cmd in ("janus1l", "janus1f"):
+        return _launcher(cmd, args, conf)
+    if cmd == "check-status" and len(args) == 1 and args[0] in CHECK_DIRS:
+        return _check_status(args[0], conf)
+    if cmd == "collect-status" and args == ["janus1f"]:
+        return _check_status("janus1f", conf, "collect")
+    if cmd == "log" and len(args) == 1:
+        top, _, name = args[0].partition("/")
+        if top not in LOG_DIRS or not FILE_RE.fullmatch(name) or ".." in name:
+            raise Refused("log takes j1l/<file> or janus1f/<file>: one file name, no '..', no '/'")
+        return _contained(f"{LOG_DIRS[top]}/{name}", LOG_DIRS[top], conf, "tail -n 200 --")
+    if cmd == "result" and len(args) == 1:
+        if args[0] not in RESULTS:
+            raise Refused(f"'{args[0]}' is not an allowed result; allowed: {', '.join(RESULTS)}")
+        rel = RESULTS[args[0]]
+        return _contained(rel, rel.split("/", 1)[0], conf, "head -c 65536 --")
+    if cmd == "git-pull" and not args:
+        repo = shlex.quote(f"{conf['scratch']}/asclepius/repo")
+        return (f'b=$(git -C {repo} symbolic-ref --short -q HEAD); [ "$b" = dev ] || '
+                '{ echo "trillium-run: REFUSE: the repository is on ${b:-a detached HEAD}, '
+                'not dev" >&2; exit 2; }; '
+                f"git -C {repo} pull --ff-only && git -C {repo} log -1 --format='HEAD %H %s'")
+    raise Refused(f"'{' '.join(argv)}' is not an allowed command")
+
+
+def ssh_base(conf):
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=no",
+            "-o", f"ControlPath={conf['control_path']}"]
+
+
+def master_pid(conf):
+    """The open master's pid (0 if ssh did not say), or None when there is no open master."""
+    r = subprocess.run(ssh_base(conf) + ["-O", "check", conf["host"]], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        return None
+    m = re.search(r"\(pid=(\d+)\)", r.stderr)
+    return int(m.group(1)) if m else 0
+
+
+def connected(conf):
+    return master_pid(conf) is not None
+
+
+def master_since(pid):
+    """When trillium-login opened the master with this pid (epoch), or None if it did not."""
+    try:
+        rec = json.loads(MASTER.expanduser().read_text())
+        if pid and rec.get("pid") == pid:
+            return float(rec["since"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def master_age(conf):
+    pid = master_pid(conf)
+    since = master_since(pid) if pid is not None else None
+    return pid, (None if since is None else int(time.time() - since))
+
+
+def run_remote(conf, remote):
+    """Stream the output and keep its first 4 KB for the log."""
+    cmd = ssh_base(conf) + [conf["host"], "--", "bash -lc " + shlex.quote(remote)]
+    head = b""
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT)
+    for chunk in iter(lambda: p.stdout.read1(4096), b""):
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+        head = (head + chunk)[:LOG_BYTES]
+    return p.wait(), head.decode("utf-8", "replace")
+
+
+def master_log_note(text, who="trillium-run"):
+    """One timestamped line in master.log, next to the master's own ssh -v lines."""
+    path = MASTER_LOG.expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    with path.open("a") as f:
+        f.write(f"{now} {who}: {text}\n")
+
+
+def log(argv, code, output, remote=None, **extra):
+    path = LOG.expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    rec = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+           "caller": os.environ.get("TRILLIUM_RUN_CALLER", "unlabelled")[:64],
+           "argv": argv, "exit": code, "remote": remote, "output": output[:LOG_BYTES], **extra}
+    with path.open("a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    path = CONFIG.expanduser()
+    if not path.is_file():
+        print(f"trillium-run: no config at {path}: run install.sh", file=sys.stderr)
+        return REFUSED
+    conf = load_config(path)
+    try:
+        remote = build(argv, conf)
+    except Refused as e:
+        msg = f"trillium-run: REFUSE: {e}"
+        print(msg, file=sys.stderr)
+        log(argv, REFUSED, msg)
+        return REFUSED
+    pid, age = master_age(conf)
+    if pid is None:
+        msg = "No open Trillium connection: run `trillium-login` and approve Duo"
+        print(msg, file=sys.stderr)
+        log(argv, NO_CONNECTION, msg, remote)
+        return NO_CONNECTION
+    code, output = run_remote(conf, remote)
+    if code == SSH_FAILED:
+        # The remote command's own 255, or ssh's: the master died under this call (#439). Then
+        # ssh fell back to a direct login, which BatchMode stops at Duo. Treated as no connection,
+        # exit 3, so the notify-then-push flow applies.
+        gone = master_pid(conf) is None
+        if gone or MASTER_DIED_RE.search(output):
+            state = "" if gone else ", master still answering"
+            msg = (f"trillium-run: master died: the connection closed during this call (ssh exit "
+                   f"255{state}). Run `trillium-login`, or the PM notifies the lead and runs "
+                   "`trillium-login --push`.")
+            print(msg, file=sys.stderr)
+            master_log_note(f"master died under {' '.join(argv)!r} (ssh exit 255, master "
+                            f"{'gone' if gone else 'still answering'}, age {age} s)")
+            log(argv, NO_CONNECTION, output + "\n" + msg, remote, master_age_s=age,
+                ssh_exit=SSH_FAILED, master_died=True)
+            return NO_CONNECTION
+    log(argv, code, output, remote, master_age_s=age)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

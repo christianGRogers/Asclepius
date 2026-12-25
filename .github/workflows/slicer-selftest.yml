@@ -26,6 +26,25 @@
 # preview, on Apple Silicon, Intel macOS and Linux, then runs the SegQueue14
 # self-test against the unzipped copy.
 #
+# `selftest-inference` runs the Inference Engine module (#446) inside Slicer on
+# Linux, Apple Silicon and Intel macOS: tests/slicer_selftest_inference.py
+# against the release zip unzipped and added under Additional module paths. It
+# needs no server and no extension install (a fake Girder + inference server
+# and a tiny fake model from tests/inference_fake.py, and the stub runner in a
+# real subprocess), so it also runs on pull requests that touch the module.
+# A `changes` job decides which suites a pull request needs, so an Inference
+# Engine change does not rebuild SegQueue's install matrix and vice versa.
+# Run only it by hand with: workflow_dispatch, suite=inference.
+#
+# `selftest-inference-e2e` is steps 3 and 6 of the Inference Engine end-to-end
+# test (#448) inside Slicer 5.8.1 and the current release, on Linux, Apple
+# Silicon and Intel macOS: tests/slicer_selftest_inference_e2e.py, against the
+# installed module, with the REAL toy nnU-Net model that `inference-e2e-bundle`
+# trains (cached) and packages with model-release. On Linux the module's own
+# Set up installs PyTorch (CPU) and nnU-Net into Slicer and nnU-Net really runs;
+# on macOS the stub runner runs on the real cached model. It runs with the
+# Inference Engine suite (suite=inference or all).
+#
 # What only this job can catch (see tests/slicer_selftest.py):
 #   * Segment Editor effect parameters are strings mapped to enums by name, and
 #     nothing validates them. `Shape="FREE_FORM"` instead of `"FreeForm"` gave
@@ -54,6 +73,16 @@ on:
       - "tests/slicer_selftest14.py"
       - "tools/fetch_slicer.py"
       - ".github/workflows/slicer-selftest.yml"
+      # The Inference Engine self-test (selftest-inference) only.
+      - "slicer/InferenceEngine/**"
+      - "slicer/build-extension-inference.py"
+      - "tests/slicer_selftest_inference.py"
+      - "tests/inference_fake.py"
+      - "src/inference_bundle/**"
+      # The Inference Engine end-to-end part in Slicer (selftest-inference-e2e, #448).
+      - "tests/slicer_selftest_inference_e2e.py"
+      - "tests/inference_e2e_model.py"
+      - "src/modelrelease/**"
   workflow_dispatch:
     inputs:
       slicer_stability:
@@ -65,17 +94,70 @@ on:
         description: "Which Slicer the install job installs the zip into"
         type: string
         default: "5.8.1"
+      suite:
+        description: "Which self-tests to run: all, segqueue (SegQueue jobs only) or inference (the Inference Engine self-test on Linux, macOS 15 and macOS Intel only)"
+        type: choice
+        default: all
+        options: [all, segqueue, inference]
+      inference_slicer_version:
+        description: "Which Slicer the Inference Engine self-test runs in"
+        type: string
+        default: "5.8.1"
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    # Which suites this run needs. On a pull request: by the files it changes
+    # (SegQueue's paths for the install jobs, the Inference Engine's for its
+    # self-test; this workflow file for both). Otherwise: by the `suite` input
+    # (a scheduled run has none, which means all).
+    name: Which self-tests
+    runs-on: ubuntu-24.04
+    outputs:
+      segqueue: ${{ steps.which.outputs.segqueue }}
+      inference: ${{ steps.which.outputs.inference }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: which
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          SUITE: ${{ inputs.suite || 'all' }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          segqueue=false; inference=false
+          if [ "$EVENT" = pull_request ]; then
+            while IFS= read -r file; do
+              case "$file" in
+                .github/workflows/slicer-selftest.yml|tools/fetch_slicer.py)
+                  segqueue=true; inference=true ;;
+                slicer/InferenceEngine/*|slicer/build-extension-inference.py|tests/slicer_selftest_inference.py|tests/inference_fake.py|src/inference_bundle/*|tests/slicer_selftest_inference_e2e.py|tests/inference_e2e_model.py|src/modelrelease/*)
+                  inference=true ;;
+                slicer/SegQueue14/*|slicer/build-extension14.py|src/segqueue/*|src/segqueue14/*|tests/slicer_install_zip.py|tests/slicer_install_anywhere.py|tests/slicer_selftest14.py)
+                  segqueue=true ;;
+              esac
+            done < <(git diff --name-only "$BASE...$HEAD")
+          else
+            [ "$SUITE" != inference ] && segqueue=true
+            [ "$SUITE" != segqueue ] && inference=true
+          fi
+          echo "segqueue=$segqueue" >> "$GITHUB_OUTPUT"
+          echo "inference=$inference" >> "$GITHUB_OUTPUT"
+          echo "SegQueue jobs: $segqueue, Inference Engine self-test: $inference" >> "$GITHUB_STEP_SUMMARY"
+
   selftest:
     name: SegQueue inside Slicer
     # Pinned, not ubuntu-latest: package names change between images
     # (libasound2 became libasound2t64 in 24.04), and an image bump should not
     # silently break the apt step again.
-    if: github.event_name != 'pull_request'
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.segqueue == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -173,7 +255,8 @@ jobs:
     # also how it runs on an annotator's M-series MacBook; the Intel runner
     # covers the older laptops.
     name: SegQueue inside Slicer (${{ matrix.runner }})
-    if: github.event_name != 'pull_request'
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.segqueue == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -245,6 +328,8 @@ jobs:
     # install instructions name (5.8.1), not the newest one: the archive is
     # built for one Slicer minor version and keyed, on macOS, by revision.
     name: Install the zip (${{ matrix.runner }})
+    needs: changes
+    if: needs.changes.outputs.segqueue == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -346,6 +431,8 @@ jobs:
     # restart, load the module from the folder, update over it, and run the
     # SegQueue14 self-test on the unzipped copy.
     name: Module-path install, Slicer ${{ matrix.slicer }} (${{ matrix.runner }})
+    needs: changes
+    if: needs.changes.outputs.segqueue == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -446,4 +533,218 @@ jobs:
             selftest14.txt
             my-submissions.png
             defect-cases.png
+          if-no-files-found: ignore
+
+  selftest-inference:
+    # The Inference Engine module (#446) inside Slicer, on Linux, Apple Silicon
+    # (Rosetta, as on an M-series MacBook) and Intel macOS. Against the release
+    # zip as a user installs it on any Slicer: unzipped into the home folder and
+    # its folder added under Additional module paths. The self-test starts a
+    # fake Girder + inference server and builds a tiny fake model
+    # (tests/inference_fake.py), so it needs no network beyond the Slicer
+    # download, and runs the stub runner as a real subprocess
+    # (INFERENCE_ENGINE_STUB_RUNNER=1): login gating, the model list, the cache
+    # and its sha256 checks, the device choice, a run, the result loaded.
+    name: Inference Engine inside Slicer (${{ matrix.runner }})
+    needs: changes
+    if: needs.changes.outputs.inference == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      SLICER_VERSION: ${{ inputs.inference_slicer_version || '5.8.1' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rosetta
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: sudo softwareupdate --install-rosetta --agree-to-license || true
+
+      - name: Slicer (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth libpulse-dev libpulse-mainloop-glib0 libnss3 \
+            libglu1-mesa libgl1 libopengl0 libfontconfig1 libdbus-1-3 libcups2t64 \
+            libx11-xcb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-glx0 libxcb-dri3-0 \
+            libxcb-util1 libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 \
+            libxkbcommon-x11-0 libxcomposite1 libxcursor1 libxdamage1 libxi6 \
+            libxrandr2 libxrender1 libxtst6 libsm6 libxt6 libasound2t64
+          python3 tools/fetch_slicer.py --os linux --version "$SLICER_VERSION" --out slicer.tar.gz --github-env
+          mkdir -p "$HOME/slicer"
+          tar -xzf slicer.tar.gz -C "$HOME/slicer" --strip-components=1
+          echo "SLICER=xvfb-run -a $HOME/slicer/Slicer" >> "$GITHUB_ENV"
+
+      - name: Slicer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python3 tools/fetch_slicer.py --os macosx --version "$SLICER_VERSION" --out slicer.dmg --github-env
+          bash .github/scripts/install-slicer-macos.sh slicer.dmg "$HOME/slicer"
+
+      - name: Build, check and unzip the zip
+        shell: bash
+        run: |
+          # Both archives a release publishes, checked as the release does, then
+          # the cross-platform one unzipped into the home folder (not the
+          # workspace: a git checkout is not an install; ditto is what Archive
+          # Utility runs on a Mac).
+          python3 slicer/build-extension-inference.py --out dist
+          python3 slicer/build-extension-inference.py --check dist
+          ZIP=$(ls dist/InferenceEngine-*-Slicer-5.8.zip)
+          if [ "$RUNNER_OS" = macOS ]; then ditto -x -k "$ZIP" "$HOME"; else unzip -q "$ZIP" -d "$HOME"; fi
+          ls "$HOME/InferenceEngine/lib/Slicer-5.8/qt-scripted-modules"
+          echo "Inference Engine: \`$ZIP\` unzipped to ~/InferenceEngine, in Slicer $SLICER_FETCHED_VERSION (revision $SLICER_FETCHED_REVISION, $SLICER_FETCHED_ARCH; asked for $SLICER_VERSION)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Inference Engine self-test on the installed module
+        shell: bash
+        env:
+          INFERENCE_SELFTEST_OUT: ${{ github.workspace }}/selftest-inference.txt
+          INFERENCE_ENGINE_STUB_RUNNER: "1"
+        run: |
+          MODULES="$HOME/InferenceEngine/lib/Slicer-5.8/qt-scripted-modules"
+          export INFERENCE_SELFTEST_INSTALLED="$MODULES"
+          # Slicer's exit status after a --python-script is not reliable; the report is.
+          $SLICER --no-splash --no-main-window --additional-module-paths "$MODULES" \
+            --python-script tests/slicer_selftest_inference.py || true
+          if [ ! -f selftest-inference.txt ]; then
+            echo "No report was written: Slicer did not reach the script." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          cat selftest-inference.txt
+          { echo '### Inference Engine on ${{ matrix.runner }}'; echo '```'; cat selftest-inference.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 1 selftest-inference.txt | grep -q "RESULT PASS"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slicer-selftest-inference-${{ matrix.runner }}
+          path: selftest-inference.txt
+          if-no-files-found: ignore
+
+  inference-e2e-bundle:
+    # The real toy model for selftest-inference-e2e (#448): tests/inference_e2e_model.py
+    # trains it with nnU-Net 2.8.1 on CPU (cached on that file's hash, as CI's
+    # inference-e2e job does) and packages it with model-release, release guard and
+    # pickle scan included. One bundle, handed to every Slicer job.
+    name: Inference Engine end-to-end bundle
+    needs: changes
+    if: needs.changes.outputs.inference == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install (CPU torch first, then nnU-Net)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install "nnunetv2==2.8.1"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/inference-e2e-model
+          key: inference-e2e-model-${{ hashFiles('tests/inference_e2e_model.py') }}-nnunet2.8.1
+      - name: Train (or reuse) and package
+        run: |
+          python tests/inference_e2e_model.py "$RUNNER_TEMP/inference-e2e-model" --package dist-e2e
+          ls -la dist-e2e/bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inference-e2e-bundle
+          path: dist-e2e/bundle/e2etoy-0.1.0.zip
+          retention-days: 3
+          if-no-files-found: error
+
+  selftest-inference-e2e:
+    # Steps 3 and 6 of #448 inside Slicer: see tests/slicer_selftest_inference_e2e.py.
+    name: Inference Engine end to end inside Slicer ${{ matrix.slicer }} (${{ matrix.runner }})
+    needs: [changes, inference-e2e-bundle]
+    if: needs.changes.outputs.inference == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, macos-15-intel]
+        slicer: ["5.8.1", "release"]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      SLICER_VERSION: ${{ matrix.slicer }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: inference-e2e-bundle
+          path: ${{ runner.temp }}/e2e-bundle
+
+      - name: Rosetta
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: sudo softwareupdate --install-rosetta --agree-to-license || true
+
+      - name: Slicer (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth libpulse-dev libpulse-mainloop-glib0 libnss3 \
+            libglu1-mesa libgl1 libopengl0 libfontconfig1 libdbus-1-3 libcups2t64 \
+            libx11-xcb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-glx0 libxcb-dri3-0 \
+            libxcb-util1 libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 \
+            libxkbcommon-x11-0 libxcomposite1 libxcursor1 libxdamage1 libxi6 \
+            libxrandr2 libxrender1 libxtst6 libsm6 libxt6 libasound2t64
+          python3 tools/fetch_slicer.py --os linux --version "$SLICER_VERSION" --out slicer.tar.gz --github-env
+          mkdir -p "$HOME/slicer"
+          tar -xzf slicer.tar.gz -C "$HOME/slicer" --strip-components=1
+          echo "SLICER=xvfb-run -a $HOME/slicer/Slicer" >> "$GITHUB_ENV"
+
+      - name: Slicer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python3 tools/fetch_slicer.py --os macosx --version "$SLICER_VERSION" --out slicer.dmg --github-env
+          bash .github/scripts/install-slicer-macos.sh slicer.dmg "$HOME/slicer"
+
+      - name: Build and unzip the module
+        shell: bash
+        run: |
+          python3 slicer/build-extension-inference.py --out dist
+          ZIP=$(ls dist/InferenceEngine-*-Slicer-5.8.zip)
+          if [ "$RUNNER_OS" = macOS ]; then ditto -x -k "$ZIP" "$HOME"; else unzip -q "$ZIP" -d "$HOME"; fi
+
+      - name: End to end inside Slicer
+        shell: bash
+        env:
+          INFERENCE_SELFTEST_OUT: ${{ github.workspace }}/selftest-inference-e2e.txt
+          INFERENCE_E2E_BUNDLE: ${{ runner.temp }}/e2e-bundle/e2etoy-0.1.0.zip
+          # Real nnU-Net on Linux (installed into Slicer by the module's Set up); the stub
+          # runner on macOS.
+          INFERENCE_E2E_REAL_RUN: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: |
+          MODULES="$HOME/InferenceEngine/lib/Slicer-5.8/qt-scripted-modules"
+          export INFERENCE_SELFTEST_INSTALLED="$MODULES"
+          $SLICER --no-splash --no-main-window --additional-module-paths "$MODULES" \
+            --python-script tests/slicer_selftest_inference_e2e.py || true
+          if [ ! -f selftest-inference-e2e.txt ]; then
+            echo "No report was written: Slicer did not reach the script." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          cat selftest-inference-e2e.txt
+          { echo "### Inference Engine end to end in Slicer $SLICER_FETCHED_VERSION on ${{ matrix.runner }}"; echo '```'; cat selftest-inference-e2e.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 1 selftest-inference-e2e.txt | grep -q "RESULT PASS"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slicer-selftest-inference-e2e-${{ matrix.runner }}-${{ matrix.slicer }}
+          path: selftest-inference-e2e.txt
           if-no-files-found: ignore

@@ -26,8 +26,9 @@ def read(path):
     return d
 
 
-def open_look(path, candidate, readings, fa32_applies=False, q3=None, now=None):
-    """Append the look and return its entry; refuse a repeat, a third look, or a look out of order."""
+def open_look(path, candidate, readings, fa32_applies=False, q3=None, now=None, cluster=None, fir_looks=None):
+    """Append the look and return its entry; refuse a repeat, a third look, or a look out of order. `cluster` and
+    `fir_looks` (D64) are recorded in the entry when given."""
     looks = read(path)
     if candidate not in ORDER:
         raise LedgerError(f'unknown candidate {candidate!r}')
@@ -43,6 +44,10 @@ def open_look(path, candidate, readings, fa32_applies=False, q3=None, now=None):
     entry = {'look': len(looks) + 1, 'candidate': candidate, 'readings': list(readings),
              'fa32_applies': bool(fa32_applies), 'q_f2_3': q3,
              'opened': (now or datetime.datetime.now(datetime.timezone.utc)).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    if cluster is not None:
+        entry['cluster'] = cluster
+    if fir_looks is not None:
+        entry['fir_looks_stated'] = fir_looks
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + '.part'
     with open(tmp, 'w') as f:

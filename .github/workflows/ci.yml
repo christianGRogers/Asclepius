@@ -15,6 +15,9 @@
 #                          nothing installed — Slicer's situation exactly
 #   server-integration     the atomic claim, against a real MongoDB, because a
 #                          mocked database verifies the mock
+#   inference-e2e          the Inference Engine's three parts together (#448): a
+#                          real Girder with the plugin, model-release, the module's
+#                          code and a real nnU-Net 2.8.1 run on CPU
 #   backup                 the janus backup (D42): dump, restic, restore drill
 #   janus-ssh              the deploy workflows' jump through the gateway, against
 #                          two real sshd on a private network
@@ -135,6 +138,35 @@ jobs:
           PY
 
   # --------------------------------------------------------------------------
+  trillium-run-windows:
+    # The cmd shim on real cmd.exe (tools/trillium-run/windows, D65 #440): & | % ^ quotes and
+    # spaces in arguments must reach wsl.exe as text. --noconftest: the shared conftest needs the
+    # package, and these tests need nothing but pytest.
+    name: trillium-run Windows shim
+    runs-on: windows-latest
+    steps:
+      # Only what the job needs: some vault/ note names are longer than Windows allows.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tests
+            tools/trillium-run
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install pytest
+      - run: python -m pytest -q -rs --noconftest -p no:cacheprovider tests/test_trillium_run_windows.py --junitxml=junit.xml
+      - name: Fail if nothing ran
+        if: always()
+        shell: python
+        run: |
+          import sys, xml.etree.ElementTree as ET
+          suite = ET.parse("junit.xml").getroot().find("testsuite")
+          ran = int(suite.get("tests")) - int(suite.get("skipped"))
+          print(f"{ran} tests ran")
+          sys.exit(0 if ran >= 15 else "the Windows shim tests did not run")
+
+  # --------------------------------------------------------------------------
   janus1l:
     name: Janus 1-L launcher self-tests (torch + nnU-Net)
     # trillium/janus1l's `check` (C6) runs self-tests 1-14 on Trillium before
@@ -145,6 +177,8 @@ jobs:
     # touches a cluster, a GPU or any case data: the fixtures are synthetic.
     # test_ppinputs.py runs the real nnUNetv2_preprocess for both launchers'
     # dataset.json placement and preprocess guard (#404).
+    # test_inference_bundle_nnunet.py checks the checkpoint pickle allowlist
+    # (#444) against a checkpoint written by nnU-Net 2.8.1's own save_checkpoint.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -159,7 +193,7 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu torch
           pip install "nnunetv2==2.8.1"
       - name: Launcher and trainer tests
-        run: pytest -q -rs --junitxml=junit-janus1l.xml tests/test_janus1l.py tests/test_finetune.py tests/test_ppinputs.py
+        run: pytest -q -rs --junitxml=junit-janus1l.xml tests/test_janus1l.py tests/test_finetune.py tests/test_ppinputs.py tests/test_inference_bundle_nnunet.py
       - name: Fail if any of these skipped
         if: always()
         run: |
@@ -201,12 +235,15 @@ jobs:
           python - <<'PY'
           import importlib, pathlib, sys
 
-          modules = sorted(p.stem for p in pathlib.Path("segqueue").glob("*.py")
-                           if p.stem != "__init__")
           print("Python", sys.version.split()[0])
-          for name in ["segqueue"] + [f"segqueue.{m}" for m in modules]:
-              importlib.import_module(name)
-              print("  ok", name)
+          # inference_bundle: the D66 model bundle check, which the Inference Engine
+          # Slicer module imports too (#445).
+          for package in ("segqueue", "inference_bundle"):
+              modules = sorted(p.stem for p in pathlib.Path(package).glob("*.py")
+                               if p.stem != "__init__")
+              for name in [package] + [f"{package}.{m}" for m in modules]:
+                  importlib.import_module(name)
+                  print("  ok", name)
           PY
 
   # --------------------------------------------------------------------------
@@ -272,6 +309,9 @@ jobs:
           # and SegQueue14's routes accept it (D62, #429).
           # test_segqueue_server14_activity.py: annotator sessions, active time, cases opened
           # and drafts, and the reviewer-only activity routes (D63, #434).
+          # test_segqueue_server_inference.py: the Inference Engine plugin (D66, #445): access,
+          # registering a fake bundle, tampered and duplicate bundles refused, downloads
+          # logged, deprecation.
           pytest -q -rs tests/test_segqueue_server.py tests/test_d36_consolidate.py \
             tests/test_segqueue_server_janusm.py tests/test_janusm_reads.py \
             tests/test_segqueue_server14.py tests/test_segqueue_server14_benchmark.py \
@@ -280,7 +320,7 @@ jobs:
             tests/test_segqueue_server14_recall.py tests/test_segqueue_server14_branding.py \
             tests/test_segqueue_server14_defect.py tests/test_segqueue_server14_notes.py \
             tests/test_segqueue_server14_upload_chunks.py tests/test_segqueue_server14_apikey.py \
-            tests/test_segqueue_server14_activity.py \
+            tests/test_segqueue_server14_activity.py tests/test_segqueue_server_inference.py \
             -k "not test_janusm_reads or r4s17 or r5s or ps3s11" --junitxml=junit.xml \
             2>&1 | tee server-tests.log
       - name: Fail if these skipped
@@ -325,6 +365,82 @@ jobs:
             tail -40 server-tests.log 2>/dev/null || echo "(no output captured)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # --------------------------------------------------------------------------
+  inference-e2e:
+    name: Inference Engine end to end
+    # tests/test_inference_e2e.py (#448, part of #444): the server plugin (#445), the
+    # Slicer module's library (#446) and the release pipeline (#447) together, with
+    # nothing faked between them. A tiny real nnU-Net model (tests/inference_e2e_model.py)
+    # is packaged and registered by an admin, listed, downloaded, checked and run on CPU
+    # by an inference-users member through the module's own code; outsiders, tampered
+    # bundles and deprecation are checked on the way. Its own job, not the server job,
+    # because it needs torch and nnU-Net beside Girder, and it runs `girder serve` as a
+    # subprocess on its own scratch database.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mongo:
+        image: mongo:7
+        ports: ["27099:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1})'"
+          --health-interval 10s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install (Girder and the plugin, then CPU torch first, then nnU-Net)
+        # Root first, then the plugin, as the Dockerfile and DEPLOY.md do: the plugin
+        # does not declare `inference_bundle`, which ships in the root distribution.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" requests pymongo
+          pip install ./server/girder_inference
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install "nnunetv2==2.8.1"
+      - name: The toy model (cached; trained in about a minute when not)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/inference-e2e-model
+          key: inference-e2e-model-${{ hashFiles('tests/inference_e2e_model.py') }}-nnunet2.8.1
+      - name: End to end
+        env:
+          SEGQUEUE_TEST_MONGO: mongodb://localhost:27099
+          INFERENCE_E2E_MODEL_CACHE: ${{ runner.temp }}/inference-e2e-model
+          INFERENCE_E2E_GIRDER_LOG: ${{ github.workspace }}/girder-e2e.log
+        run: |
+          set -o pipefail
+          pytest -v -rs tests/test_inference_e2e.py --junitxml=junit.xml 2>&1 | tee e2e.log
+      - name: Fail if these skipped
+        # Every part is installed here, so a skip is a broken install, not a pass.
+        if: always()
+        run: |
+          python - <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          suite = ET.parse("junit.xml").getroot().find("testsuite")
+          skipped, tests = int(suite.get("skipped")), int(suite.get("tests"))
+          print(f"{tests - skipped} of {tests} ran")
+          for case in suite.iter("testcase"):
+              for skip in case.iter("skipped"):
+                  print(f"::error title=End-to-end test skipped::{skip.get('message', '?')[:400]}")
+          sys.exit(1 if skipped or not tests else 0)
+          PY
+      - name: What the end-to-end test said
+        if: always()
+        run: |
+          {
+            echo '### Inference Engine end to end'
+            echo '```'
+            grep -E 'PASSED|FAILED|ERROR|SKIPPED|passed|failed' e2e.log | tail -40 \
+              || echo "(no output captured)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Girder log
+        if: failure()
+        run: tail -200 girder-e2e.log || true
 
   # --------------------------------------------------------------------------
   backup:

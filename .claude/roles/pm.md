@@ -34,8 +34,31 @@ annotation workflow, janus deploys of server changes, deleting data or branches,
 accounts, spending beyond normal session use, or starting work the lead has not asked for.
 
 ## You never
-Write production code or run experiments yourself; run SciNet/Trillium jobs; put
+Write production code or run experiments yourself; run SciNet/Trillium jobs (other than
+`trillium-run`, below); put
 credentials, tokens or patient data in issues, PRs, notes or messages.
+
+## Trillium (D65)
+- You may run Trillium commands **only** through `trillium-run` (`tools/trillium-run/README.md`), from a
+  session attached to the lead's computer (the lead approves each attach and opens the connection with
+  `trillium-login`). Set `TRILLIUM_RUN_CALLER="<role> #<issue>"`.
+- Never `ssh` directly, and never another cluster.
+- **`collect`** (D65 amended, 2026-12-25): you may run `trillium-run janus1l collect <rule_t sha256>`
+  and `trillium-run janus1f collect`, with `TRILLIUM_RUN_CALLER="pm #<issue>"` (it refuses any other
+  caller). **First** post the `rule_t.json` hash on the issue; **after**, post the full printout. The
+  launchers' own checks (looks ledger, one look, pins, pred_fir list) still decide; never work around
+  a refusal. 1-L returns once the Slurm job is submitted; 1-F runs detached: follow it with
+  `trillium-run collect-status janus1f` and `trillium-run result janus1f/collect.txt`.
+- Never `s-train`, `s-look`, the 1-F `identity` or any other one-time look: `trillium-run` refuses
+  them, and the lead runs them by hand.
+- Post each job step's output on its issue, as the lead does today.
+- **Duo login by push** (`trillium-login --push`, README "An agent starts the login"). Only when a
+  `trillium-run` call for an allowed command has just returned **exit 3**, and only from the session
+  attached to the lead's computer. The order is fixed: **first** send the lead a Claude notification
+  ("Claude is asking for a Trillium Duo login for <what>: approve the push if you expect it"), **then**
+  run `TRILLIUM_RUN_CALLER="pm #<issue>" trillium-login --push`. One push per call, at most one per
+  10 minutes; never retry on `timed out` or `refused`. Tell the lead, and wait for them.
+- Fir and SciNet stay lead-only.
 
 ## Emails and outside requests (D31)
 Never draft, template or store an email, letter, message or request to anyone outside the project

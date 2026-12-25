@@ -1,8 +1,11 @@
 #!/bin/bash
-# janus1f: J1F-A on Fir (track 1-F stage 1; #392; vault/Plans/Master plan - Janus 1-F.md §5 step 4).
+# janus1f: J1F-A on Fir or Trillium (track 1-F stage 1; #392; D64, #438; vault/Plans/Master plan - Janus 1-F.md §5).
 # The spec is Delta v3 §4 as amended by F-A27 to F-A35 (Janus 1-F Round 3, F-A36). The lead runs every job.
 #
 #   L=$SCRATCH/asclepius/repo/trillium/janus1f/janus1f
+#   J1F_CLUSTER=fir|trillium is required by every mode (D64): no default. The README has both command blocks.
+#   $L layout                             login node, Trillium: write 1-F's layout.json (the 620 + the locked 100's
+#                                         CT paths) from $J1F_CASES; stats 720 files, opens none (#303)
 #   $L check | tee $J1F_WORK/check.txt   login node: pins, self-tests, the scorer's tests, F0-r2's lines, versions,
 #                                         the SBATCH headers. Post it on #303
 #   $L prep                               CPU job: Dataset 719 = the 620, ignore 13, plans moved and checked,
@@ -10,13 +13,21 @@
 #   $L status                             jobs, markers, plans check, label counts, epochs, fitcheck.json, STALL
 #   J1F_RUN=a1 $L train                   fold 0: two chained 23:50 GPU links (afterok); a2 = fold 1, report only
 #   J1F_RUN=a1 $L predict                 afterok: the locked 100 in 10 chunks; decode F, T, G; delete each npz
+#   $L identity                           F-A8's val-80 identity on Janus 0's Fir predictions (D64: before collect)
 #   $L collect                            CPU job: opens the looks ledger first; V on F, B, the verdict
+#   (On Trillium every job is a 1-GPU job, prep, identity and collect included: no CPU-only partition there.)
 #
-# Environment: JANUS0 (default $HOME/janus0-keep, else $SCRATCH/janus0_out), J1F_WORK (default $SCRATCH/janus1f),
+# Environment: J1F_CLUSTER (fir|trillium, required), JANUS0 (Fir: default $HOME/janus0-keep, else
+# $SCRATCH/janus0_out; Trillium: $SCRATCH/janus0, Step T's copy), J1F_WORK (default $SCRATCH/janus1f),
 # JANUS0_COMPILE (t|f; required: the value job 1's grep gave, F-A33), J1F_SCORER_SHA256 and J1F_GATES_SHA256 (the
 # hashes posted on #303; checked against the hashes of record), J1F_RUN (a1|a2), J1F_VENV (default
-# $HOME/icx14-venv), J1F_ICX (ImageCAS-X labels, default $SCRATCH/icx4/icx), J1F_LAYOUT (CT paths, default
-# $SCRATCH/icx4/layout.json), J1F_AORTA (default $JANUS0/aorta).
+# $HOME/icx14-venv), J1F_ICX (ImageCAS-X labels, default $SCRATCH/icx4/icx), J1F_LAYOUT (CT paths; Fir default
+# $SCRATCH/icx4/layout.json, icx4's; Trillium default $J1F_WORK/layout.json, written by `layout`: Trillium's icx4
+# copy has none, job 1642720), J1F_CASES (Trillium's CTs, default $SCRATCH/asclepius/cases, 1-L's), J1F_AORTA (default $JANUS0/aorta), J1F_JANUS0_PRED (Janus 0's Fir predictions of the
+# locked 100, default $JANUS0/pred_fir; only identity and collect read them on Trillium, where they must match
+# configs/janus1/j1f_pred_fir.sha256, made on Fir), J1F_PRED_FIR_LIST_SHA256 (that list's hash, printed on Fir),
+# J1F_FIR_LOOKS (Trillium: the lead's statement that Fir's ledger shows no look: 0), J1F_FIR_LEDGER (optional copy
+# of Fir's looks.json, which must hold no look).
 # collect only (D55): J1F_Q_F2_3 (default yes), J1F_JANUS1L_ADOPTED=1 + J1F_JANUS1L_MAPS=<dir>,
 # J1F_JANUS1L_COLLECT_SUBMITTED=1.
 # J1F_DRYRUN=1: no modules, no sbatch; job scripts are written and printed, nothing is submitted.
@@ -37,27 +48,41 @@ GATES_SHA256=198b3b158098d846358971ad8a85f22eda7f9a76c00f0e1ee798e15171191406
 say() { printf '[janus1f] %s\n' "$*"; }
 die() { printf '[janus1f] REFUSE: %s\n' "$*" >&2; exit 1; }
 
-case "$MODE" in check|prep|status|train|predict|collect) ;;
-    *) die "usage: janus1f check|prep|status|train|predict|collect (see the header of $0)" ;; esac
+case "$MODE" in layout|check|prep|status|train|predict|identity|collect) ;;
+    *) die "usage: janus1f layout|check|prep|status|train|predict|identity|collect (see the header of $0)" ;; esac
+
+# D64: the cluster is chosen explicitly, in every mode; nothing defaults to either
+CLUSTER="${J1F_CLUSTER:-}"
+case "$CLUSTER" in
+    fir|trillium) ;;
+    "") die "J1F_CLUSTER is unset: export J1F_CLUSTER=fir or J1F_CLUSTER=trillium (D64; no default)" ;;
+    *) die "J1F_CLUSTER must be fir or trillium, not '$CLUSTER'" ;;
+esac
+export J1F_CLUSTER
 
 if [ "$DRY" = "1" ]; then : "${SCRATCH:=${TMPDIR:-/tmp}/janus1f-dryrun-scratch}"; mkdir -p "$SCRATCH"; fi
-[ -n "${SCRATCH:-}" ] || die "\$SCRATCH is not set (run this on fir.alliancecan.ca)"
+[ -n "${SCRATCH:-}" ] || die "\$SCRATCH is not set (run this on the $CLUSTER login node)"
 W="${J1F_WORK:-$SCRATCH/janus1f}"
 if [ -z "${JANUS0:-}" ]; then
-    JANUS0="$HOME/janus0-keep"; [ -f "$JANUS0/SHA256SUMS" ] || JANUS0="$SCRATCH/janus0_out"
+    if [ "$CLUSTER" = trillium ]; then JANUS0="$SCRATCH/janus0"     # Step T's copy (1-L's), with SHA256SUMS
+    else JANUS0="$HOME/janus0-keep"; [ -f "$JANUS0/SHA256SUMS" ] || JANUS0="$SCRATCH/janus0_out"; fi
 fi
 VENV="${J1F_VENV:-$HOME/icx14-venv}"
 ICX="${J1F_ICX:-$SCRATCH/icx4/icx}"
-LAYOUT="${J1F_LAYOUT:-$SCRATCH/icx4/layout.json}"
+if [ "$CLUSTER" = trillium ]; then LAYOUT="${J1F_LAYOUT:-$W/layout.json}"      # 1-F's own (`layout`; #303)
+else LAYOUT="${J1F_LAYOUT:-$SCRATCH/icx4/layout.json}"; fi                       # icx4's, on Fir
+CASES="${J1F_CASES:-$SCRATCH/asclepius/cases}"
 AORTA="${J1F_AORTA:-$JANUS0/aorta}"
 J0_MODEL="$JANUS0/$J0_MODEL_REL"
+J0_PRED="${J1F_JANUS0_PRED:-$JANUS0/pred_fir}"
+case "$J0_PRED" in *j1l_job0*) die "J1F_JANUS0_PRED=$J0_PRED is Trillium's re-predicted Janus 0: F-A8 rejected it for 1-F (D64)" ;; esac
 RUN="${J1F_RUN:-}"
 mkdir -p "$W/logs" "$W/results"
 export PYTHONPATH="$LIB${PYTHONPATH:+:$PYTHONPATH}"
 
 load_env() {
     if [ "$DRY" = "1" ]; then PY="${J1F_PYTHON:-python3}"; return 0; fi
-    command -v module >/dev/null 2>&1 || die "the 'module' command is missing; run this on a Fir login node"
+    command -v module >/dev/null 2>&1 || die "the 'module' command is missing; run this on a $CLUSTER login node"
     module purge >/dev/null 2>&1 || true
     module load StdEnv/2023 python/3.11.5
     [ -f "$VENV/bin/activate" ] || die "no venv at $VENV (Fir's icx14 venv, nnunetv2 2.8.1)"
@@ -109,7 +134,7 @@ install_trainer() {
 }
 
 locked_baseline() {
-    "$PY" - "$JANUS0/pred_fir" <<'EOF' || die "a Janus 0 baseline prediction is missing (never re-predicted silently)"
+    "$PY" - "$J0_PRED" <<'EOF' || die "a Janus 0 baseline prediction is missing (never re-predicted silently)"
 import os, sys
 from janus1f import split
 d = sys.argv[1]; sp = split.load()
@@ -118,6 +143,24 @@ if miss:
     sys.exit(f'[janus1f] REFUSE: no Janus 0 Fir prediction in {d} for {len(miss)} locked case(s), e.g. {miss[:3]}')
 print(f'[janus1f] Janus 0 Fir predictions: 100 of 100 locked cases in {d}')
 EOF
+}
+
+# D64: on Trillium, Janus 0's Fir predictions are a copy; all 100 must match the sha256 list made on Fir
+pred_fir_list() {
+    "$PY" -c "from janus1f import pins, split; print('\n'.join('[janus1f] ' + l for l in pins.check_pred_fir('$J0_PRED', split.load()['locked100'])))" \
+        || die "Janus 0's Fir predictions in $J0_PRED do not match the list made on Fir (see above; F-A8, D64)"
+}
+
+# D64: a J1F-A run started on Fir counts; Fir is down, so the lead states its looks by hand
+fir_looks() {
+    [ "$CLUSTER" = trillium ] || return 0
+    "$PY" -c 'import os, sys
+from janus1f import collect
+try:
+    collect.fir_looks(os.environ)
+except collect.CollectError as e:
+    sys.exit(f"[janus1f] {e}")' || die "Fir's looks are not stated as 0 (D64, F-A22)"
+    say "Fir looks stated by the lead: J1F_FIR_LOOKS=$J1F_FIR_LOOKS${J1F_FIR_LEDGER:+ (and $J1F_FIR_LEDGER holds none)}"
 }
 
 running() {   # running or pending jobs of this launcher with the given name
@@ -143,16 +186,32 @@ export nnUNet_raw="$W/nnunet_raw" nnUNet_preprocessed="$W/nnunet_preprocessed" n
 EOF
 }
 
-header() { "$PY" -m janus1f.sbatch "$1" "$2" "$W/logs/$2-%j.out"; }
+header() { "$PY" -m janus1f.sbatch "$1" "$2" "$W/logs/$2-%j.out" "$CLUSTER"; }
+
+JOBNAMES=janus1f-prep,janus1f-train-a1,janus1f-train-a2,janus1f-predict-a1,janus1f-predict-a2,janus1f-identity,janus1f-collect
 
 fold_of() { case "$1" in a1) echo 0 ;; a2) echo 1 ;; *) die "J1F_RUN must be a1 or a2, not '$1'" ;; esac; }
 
+# #303: the layout must give a CT for each of the 620 and the locked 100 (job 1642720 failed on a missing one)
+layout_ok() {
+    "$PY" -m janus1f.layout check "$LAYOUT" || die "no usable layout at $LAYOUT (see above): on Trillium run 'janus1f layout' first"
+}
+
 # ------------------------------------------------------------------------------------------------- modes
+mode_layout() {
+    load_env
+    say "cluster: $CLUSTER; CTs: $CASES; layout: $LAYOUT"
+    [ "$CLUSTER" = trillium ] || say "on Fir, icx4's $SCRATCH/icx4/layout.json is the layout of record; writing $LAYOUT only because you asked"
+    "$PY" -m janus1f.layout build "$CASES" "$LAYOUT" || die "the layout was not written (see above)"
+}
+
 mode_check() {
     load_env
+    say "cluster: $CLUSTER (J1F_CLUSTER; D64)"
     compile_flag
     exported_hashes
     janus0_sums
+    fir_looks
     [ "$DRY" = "1" ] || editable
     say "versions: $("$PY" -c 'import numpy, scipy, skimage, sys; print("python", sys.version.split()[0], "numpy", numpy.__version__, "scipy", scipy.__version__, "scikit-image", skimage.__version__)')"
     say "versions: $("$PY" -c 'import importlib.metadata as m
@@ -162,10 +221,16 @@ for p in ("nnunetv2", "torch", "nibabel"):
     except Exception: out.append(f"{p} absent")
 print(" ".join(out))')"
     "$PY" -c 'from janus1f import pins; print("\n".join("[janus1f] " + l for l in pins.check_four()))' || die "a pin differs"
+    if [ "$DRY" = "1" ] && [ ! -f "$LAYOUT" ]; then say "dry run: no $LAYOUT; the layout is not checked"
+    else layout_ok; fi
     "$PY" -m janus1f.selftest || die "a self-test failed"
     if [ -f "$ICX/train.txt" ]; then
         "$PY" -c "from janus1f import split, pins; print('\n'.join('[janus1f] F0-r2 ' + l for l in split.f0r2_lines('$ICX'))); print('[janus1f] F0-r2 converter line prep must reproduce:', pins.CONVERTER_LINE)" \
             || die "F0-r2's lines differ on $ICX (stop; tell the PM)"
+        if [ "$CLUSTER" = trillium ]; then      # D64: the converter line too, on Trillium's copy, from the labels alone
+            "$PY" -c "from janus1f import dataset, split; print('[janus1f] F0-r2 converter line on $ICX:', dataset.converter_counts('$ICX', split.load(), ${J1F_CHECK_NPROC:-4}), '= F0-r2')" \
+                || die "F0-r2's converter line differs on $ICX (stop; tell the PM)"
+        fi
         "$PY" "$LIB/test_scorer.py" "$ICX" "$REPO/configs/janus1/split-2026-11.json" > "$W/test_scorer.log" 2>&1 \
             || { tail -5 "$W/test_scorer.log"; die "the scorer's tests on the six training fixtures failed ($W/test_scorer.log)"; }
         say "scorer tests on training fixtures: $(tail -1 "$W/test_scorer.log")"
@@ -173,21 +238,34 @@ print(" ".join(out))')"
         [ "$DRY" = "1" ] || die "no ImageCAS-X file lists in $ICX: F0-r2 and the scorer's tests cannot run"
         say "dry run: no $ICX; F0-r2 re-print and the scorer's case tests skipped"
     fi
-    if [ "$DRY" != "1" ]; then install_trainer; locked_baseline; fi
-    for k in prep train predict collect; do say "SBATCH header ($k):"; header "$k" "janus1f-$k" | sed 's/^/    /'; done
-    echo "JANUS0_COMPILE=$JANUS0_COMPILE $(date -u +%FT%TZ)" > "$W/.check_ok"
-    say "check passed. Post this printout on #303"
+    if [ "$DRY" != "1" ]; then
+        install_trainer
+        if [ "$CLUSTER" = fir ]; then locked_baseline
+        else say "Janus 0's Fir predictions: not read by check, prep, train or predict on Trillium (D64); identity and collect check them against the list made on Fir"; fi
+    fi
+    "$PY" -c "from janus1f import sbatch
+c, f = sbatch.CORES['$CLUSTER'], sbatch.fits('$CLUSTER')
+print('\n'.join(f'[janus1f] cores {k}: {sbatch.WORKERS[k]} workers on {c[k]} cores ' + ('OK' if f[k] else 'TOO MANY') for k in sbatch.TIME))
+raise SystemExit(0 if all(f.values()) else 1)" || die "a job's workers do not fit its cores"
+    [ "$CLUSTER" = trillium ] && "$PY" -c "from janus1f import sbatch
+print('\n'.join(f'[janus1f] memory {k} (~188 GiB): {v}' for k, v in sbatch.MEMORY.items()))"
+    for k in prep train predict identity collect; do say "SBATCH header ($k, $CLUSTER):"; header "$k" "janus1f-$k" | sed 's/^/    /'; done
+    echo "JANUS0_COMPILE=$JANUS0_COMPILE J1F_CLUSTER=$CLUSTER J1F_FIR_LOOKS=${J1F_FIR_LOOKS:-n/a} $(date -u +%FT%TZ)" > "$W/.check_ok"
+    say "check passed on $CLUSTER. Post this printout on #303"
 }
 
 need_check() {
     [ -f "$W/.check_ok" ] || die "run 'janus1f check' first (no $W/.check_ok)"
     local c; c="$(cut -d' ' -f1 "$W/.check_ok")"
     [ "$c" = "JANUS0_COMPILE=${JANUS0_COMPILE:-}" ] || die "check ran with $c; JANUS0_COMPILE is now '${JANUS0_COMPILE:-}': re-run check"
+    c="$(cut -d' ' -f2 "$W/.check_ok")"
+    [ "$c" = "J1F_CLUSTER=$CLUSTER" ] || die "check ran with '$c', not J1F_CLUSTER=$CLUSTER: re-run check on this cluster"
 }
 
 mode_prep() {
-    load_env; compile_flag; exported_hashes; janus0_sums; need_check
+    load_env; compile_flag; exported_hashes; janus0_sums; fir_looks; need_check
     [ -f "$W/.prep_done" ] && { say "prep already done"; return 0; }
+    [ "$DRY" = "1" ] || layout_ok
     running janus1f-prep && { say "prep already queued or running"; return 0; }
     local J="$W/prep.sh"
     { header prep janus1f-prep; job_preamble
@@ -200,7 +278,7 @@ mode_prep() {
 mode_train() {
     [ -n "$RUN" ] || die "set J1F_RUN=a1 or a2"
     local FOLD; FOLD="$(fold_of "$RUN")"
-    load_env; compile_flag; exported_hashes; janus0_sums; need_check
+    load_env; compile_flag; exported_hashes; janus0_sums; fir_looks; need_check
     [ -f "$W/.prep_done" ] || [ "$DRY" = "1" ] || die "prep has not finished (no $W/.prep_done)"
     local OUT="$W/nnunet_results/$DS/${TRAINER}__${PLANS}__3d_fullres/fold_$FOLD"
     [ -f "$OUT/checkpoint_final.pth" ] && { say "$RUN already trained ($OUT/checkpoint_final.pth)"; return 0; }
@@ -231,8 +309,11 @@ EOF
 mode_predict() {
     [ -n "$RUN" ] || die "set J1F_RUN=a1 or a2"
     local FOLD; FOLD="$(fold_of "$RUN")"
-    load_env; compile_flag; exported_hashes; janus0_sums; need_check
-    [ "$DRY" = "1" ] || locked_baseline
+    load_env; compile_flag; exported_hashes; janus0_sums; fir_looks; need_check
+    # Fir: T is decoded here against Janus 0's Fir predictions. Trillium (D64): they are not here yet, so predict
+    # writes F and G only and collect builds T from G with the same decode_t (decode.py).
+    local J0ARG=""
+    if [ "$CLUSTER" = fir ]; then [ "$DRY" = "1" ] || locked_baseline; J0ARG="--janus0 \"$J0_PRED\" "; fi
     [ -f "$W/.predict_done_$RUN" ] && { say "$RUN already predicted and decoded"; return 0; }
     running "janus1f-predict-$RUN" && { say "$RUN predict already queued or running"; return 0; }
     local OUT="$W/nnunet_results/$DS/${TRAINER}__${PLANS}__3d_fullres/fold_$FOLD" dep=""
@@ -253,7 +334,7 @@ for k in 0 1 2 3 4 5 6 7 8 9; do
   nnUNetv2_predict -i "$W/in_l100/chunk\$k" -o "$W/raw_$RUN/chunk\$k" -d 719 -c 3d_fullres \\
     -tr $TRAINER -p $PLANS -f $FOLD -chk checkpoint_final.pth --save_probabilities --disable_tta -npp 2 -nps 2
   du -sh "$W/raw_$RUN/chunk\$k" | tee -a "$W/results/du_$RUN.txt"     # chunk 0's line is posted
-  python -m janus1f.decode --run $RUN --chunk \$k --probs "$W/raw_$RUN/chunk\$k" --janus0 "$JANUS0/pred_fir" \\
+  python -m janus1f.decode --run $RUN --chunk \$k --probs "$W/raw_$RUN/chunk\$k" ${J0ARG}\\
     --out "$W/maps_$RUN" --plans "$W/nnunet_preprocessed/$DS/$PLANS.json" --cases "$W/in_l100/chunk\$k.json"
   touch "$W/maps_$RUN/.chunk\$k"
 done
@@ -265,19 +346,50 @@ EOF
     say "submitted $RUN predict: $(submit "$J" "$dep")${dep:+ (afterok:$dep)}"
 }
 
+mode_identity() {
+    load_env; exported_hashes; janus0_sums; fir_looks; need_check
+    [ -f "$W/.identity_ok" ] && { say "F-A8 identity already passed: $W/.identity_ok"; return 0; }
+    running janus1f-identity && { say "identity already queued or running"; return 0; }
+    if [ "$DRY" = "1" ] && [ ! -d "$J0_PRED" ]; then say "dry run: no $J0_PRED; the pred_fir list is not checked"
+    elif [ "$CLUSTER" = trillium ] || [ -f "$REPO/configs/janus1/j1f_pred_fir.sha256" ]; then pred_fir_list
+    else locked_baseline; fi
+    "$PY" -m janus1f.identity split "$W/results/split_val80.json" || die "the val 80 could not be written"
+    local J="$W/identity.sh"
+    { header identity janus1f-identity; job_preamble
+      cat <<EOF
+export J1F_CLUSTER=$CLUSTER
+python "$REPO/experiments/Atlas/r9_score_icx4.py" --pred "$J0_PRED" --icx "$JANUS0/icx" --aorta "$AORTA" \\
+  --layout "$LAYOUT" --splits "$W/results/split_val80.json" --set val --np 8 --out "$W/results/identity_val80.json"
+python -m janus1f.identity check "$W/results/identity_val80.json" "$W/.identity_ok"
+EOF
+    } > "$J"
+    chmod +x "$J"
+    [ "$DRY" = "1" ] && { say "dry run: $J"; cat "$J"; }
+    say "submitted identity: $(submit "$J")"
+}
+
 mode_collect() {
-    load_env; exported_hashes; janus0_sums; need_check
+    load_env; exported_hashes; janus0_sums; fir_looks; need_check
     [ -f "$W/results/verdict.json" ] && { say "collect already ran: $W/results/DECISION.md"; return 0; }
     running janus1f-collect && { say "collect already queued or running"; return 0; }
     "$PY" -c "import sys; from janus1f import ledger; sys.exit(1 if any(e.get('candidate') == 'J1F-A' for e in ledger.read('$W/results/looks.json')) else 0)" \
         || die "J1F-A's look is already in $W/results/looks.json; a second collect refuses (F-A22)"
     "$PY" -c 'from janus1f import pins; pins.check_four()' || die "a pin differs (F-A36)"
+    if [ "$CLUSTER" = trillium ]; then
+        if [ "$DRY" = "1" ] && [ ! -d "$J0_PRED" ]; then say "dry run: no $J0_PRED; the pred_fir list and identity are not checked"
+        else
+            pred_fir_list
+            [ -f "$W/.identity_ok" ] || die "F-A8's identity has not passed on this copy (no $W/.identity_ok): run 'janus1f identity' first"
+        fi
+    fi
     set +e; "$PY" -m janus1f.collect gate "$W"; local g=$?; set -e
     [ "$g" = 4 ] && return 0
     [ "$g" = 0 ] || die "collect cannot start (see above)"
     local J="$W/collect.sh"
     { header collect janus1f-collect; job_preamble
       echo "export J1F_Q_F2_3=\"${J1F_Q_F2_3:-yes}\" J1F_JANUS1L_ADOPTED=\"${J1F_JANUS1L_ADOPTED:-}\" J1F_JANUS1L_MAPS=\"${J1F_JANUS1L_MAPS:-}\""
+      echo "export J1F_CLUSTER=$CLUSTER J1F_JANUS0_PRED=\"$J0_PRED\" J1F_FIR_LOOKS=\"${J1F_FIR_LOOKS:-}\" J1F_FIR_LEDGER=\"${J1F_FIR_LEDGER:-}\""
+      [ -n "${J1F_PRED_FIR_LIST_SHA256:-}" ] && echo "export J1F_PRED_FIR_LIST_SHA256=$J1F_PRED_FIR_LIST_SHA256"
       echo "python -m janus1f.collect run \"$W\" \"$JANUS0\" \"$ICX\" \"$AORTA\" \"$LAYOUT\" 16"; } > "$J"
     chmod +x "$J"
     [ "$DRY" = "1" ] && { say "dry run: $J"; cat "$J"; }
@@ -289,7 +401,13 @@ mode_status() {
     if [ "$DRY" != "1" ] && command -v squeue >/dev/null 2>&1; then
         squeue -u "$USER" -h -o '%i %j %T %M %r' | awk '$2 ~ /^janus1f-/' | sed 's/^/[janus1f] job: /' || true
     fi
-    local m; for m in .check_ok .labels_done .plans_done .preprocess_done .prep_done .predict_done_a1 .predict_done_a2; do
+    say "cluster: $CLUSTER"
+    [ -f "$W/.check_ok" ] && say "check: $(cat "$W/.check_ok")"
+    if [ "$DRY" != "1" ] && command -v sacct >/dev/null 2>&1; then     # D64: each job's measured peak memory
+        sacct -u "$USER" -n --name="$JOBNAMES" -o JobID%20,JobName%22,State,Elapsed,MaxRSS,AllocCPUS 2>/dev/null \
+            | sed 's/^/[janus1f] sacct: /' || true
+    fi
+    local m; for m in .check_ok .labels_done .plans_done .preprocess_done .prep_done .predict_done_a1 .predict_done_a2 .identity_ok; do
         [ -e "$W/$m" ] && say "done: $m"
     done
     [ -f "$W/.plans_done" ] && say "$(cat "$W/.plans_done")"

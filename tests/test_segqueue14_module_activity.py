@@ -224,8 +224,8 @@ def test_a_draft_is_offered_only_on_an_open_case_that_has_one():
 # ------------------------------------------------------------- the panel
 
 
-def test_the_module_is_0_26_0():
-    assert re.search(r'^__version__ = "0\.26\.0"$', _source(), re.M)
+def test_the_module_is_0_26_1():
+    assert re.search(r'^__version__ = "0\.26\.1"$', _source(), re.M)
 
 
 def test_the_section_is_for_reviewers_on_protocol_22_only():

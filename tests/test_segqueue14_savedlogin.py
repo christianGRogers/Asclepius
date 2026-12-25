@@ -72,7 +72,9 @@ def _girder(session=None):
         return FakeResponse(200, {"_id": "key1", "key": KEY, "name": call["params"]["name"]})
 
     def keyToken(call):
-        if call["params"]["key"] not in state["keys"]:
+        # The key comes in the form body, never the query string (#452).
+        assert "key" not in (call.get("params") or {})
+        if call["data"]["key"] not in state["keys"]:
             return FakeResponse(400, {"message": "Invalid API key.", "type": "validation"})
         state["minted"] += 1
         token = "key-token-{}".format(state["minted"])
@@ -317,6 +319,39 @@ def test_an_expired_token_is_renewed_from_the_key_once():
     state["tokens"].clear()
     with pytest.raises(SegQueue14Error, match="session has expired"):
         client.whoami()
+
+
+def _assertKeyNeverInAUrl(session):
+    """No request's URL or query string carries the key (#452)."""
+    assert session.calls
+    for call in session.calls:
+        assert KEY not in call["url"]
+        assert KEY not in repr(call.get("params"))
+        prepared = requests.Request(call["method"], call["url"],
+                                    params=call.get("params"),
+                                    data=call.get("data")).prepare()
+        assert KEY not in prepared.url
+
+
+def test_the_key_never_travels_in_a_url():
+    """A URL lands in janus's nginx access log and any proxy's (#452), so the
+    key goes in the POST body: on login, and on every token renewal."""
+    session, state = _girder()
+    _accept(Settings(), session)
+    session.calls.clear()
+    client = SegQueue14Client(SERVER, session=session)
+    client.loginWithApiKey(KEY)
+    state["tokens"].discard(client.token)  # force a renewal from the key
+    client.whoami()
+    minted = [c for c in session.calls if c["url"].endswith("api_key/token")]
+    assert len(minted) == 2
+    for call in minted:
+        assert call["method"] == "POST"
+        assert call["data"] == {"key": KEY}
+        prepared = requests.Request("POST", call["url"], params=call.get("params"),
+                                    data=call["data"]).prepare()
+        assert prepared.body == "key=" + KEY
+    _assertKeyNeverInAUrl(session)
 
 
 def test_a_password_login_is_never_renewed():

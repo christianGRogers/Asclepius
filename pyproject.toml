@@ -49,6 +49,7 @@ dev = [
 
 [project.scripts]
 segtrain = "segtrain.cli:main"
+model-release = "modelrelease.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/chrisrogers/segmentator-train"
@@ -58,6 +59,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 segtrain = ["py.typed"]
+modelrelease = ["MODEL_CARD.md.tmpl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -79,6 +81,9 @@ target-version = "py39"
 # imported by the pipeline or shipped to annotators. Lint guards what is: src/,
 # server/, slicer/, scripts/, tests/.
 extend-exclude = ["experiments", "trillium", "trillium-results", "tools/ccta"]
+# trillium-run has no .py suffix (it is a command on the lead's PATH); lint it anyway.
+extend-include = ["tools/trillium-run/trillium-run", "tools/trillium-run/trillium-login",
+                  "tools/model-release/model-release"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

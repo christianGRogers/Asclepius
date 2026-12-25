@@ -15,6 +15,13 @@ In this order:
   5. the verdict table (F-A6, F-A32), DECISION.md, verdict.json; reports: contact fallbacks, D3 and Ramus with n
      and CI, a2, V_L / T_L when they are reports.
 
+D64 (J1F-A on Trillium): J1F_CLUSTER (fir|trillium; required, recorded in looks.json, verdict.json and DECISION.md),
+J1F_JANUS0_PRED (Janus 0's Fir predictions; default <janus0>/pred_fir), J1F_FIR_LOOKS (Trillium: the lead's
+statement that Fir's ledger holds no look, "0"), J1F_FIR_LEDGER (optional: a copy of Fir's looks.json, which must hold
+no look), J1F_PRED_FIR_LIST_SHA256 (the pred_fir list's hash printed on Fir). On Trillium, collect refuses unless all
+100 predictions match the list made on Fir (pins.check_pred_fir) and F-A8's identity passed (`janus1f identity`).
+T is built here from G when predict deferred it (decode.py).
+
 Environment (the lead's; D55): J1F_Q_F2_3 (default "yes", D55), J1F_JANUS1L_ADOPTED=1 and J1F_JANUS1L_MAPS=<dir>
 (1-L adopted, its 100 maps on Fir), J1F_JANUS1L_COLLECT_SUBMITTED=1 (1-L's collect was submitted when a1's predict
 ended: allows the wait).
@@ -42,6 +49,54 @@ def dirs(work):
             'results': os.path.join(work, 'results'), 'tmp': os.path.join(work, 'collect_tmp'),
             'looks': os.path.join(work, 'results', 'looks.json'),
             'predict_done_a1': os.path.join(work, '.predict_done_a1'), 'wait': os.path.join(work, 'collect_wait.json')}
+
+
+def cluster_state(work, janus0, env=None):
+    """D64: the cluster and the baseline's provenance. Returns a dict recorded in verdict.json; raises CollectError.
+
+    Fir keeps its behaviour (the list is checked only when it exists). Trillium needs J1F_FIR_LOOKS=0, a Fir ledger
+    copy without a look when given, the pred_fir list made on Fir, and F-A8's identity marker."""
+    env = os.environ if env is None else env
+    cl = env.get('J1F_CLUSTER')
+    if cl not in ('fir', 'trillium'):
+        raise CollectError(f'J1F_CLUSTER must be fir or trillium, not {cl!r}')
+    pred = env.get('J1F_JANUS0_PRED') or os.path.join(janus0, 'pred_fir')
+    out = {'cluster': cl, 'janus0_pred': pred, 'fir_looks': None, 'fir_ledger': None, 'pred_fir_list': None,
+           'identity': None}
+    if cl == 'trillium':
+        out['fir_looks'] = fir_looks(env)
+        out['fir_ledger'] = env.get('J1F_FIR_LEDGER') or None
+    sp = split.load()
+    if cl == 'trillium' or os.path.exists(pins.PRED_FIR_LIST):
+        out['pred_fir_list'] = pins.check_pred_fir(pred, sp['locked100'], env=env)
+    elif any(b in os.path.abspath(pred).split(os.sep) for b in pins.REJECTED_BASELINES):
+        raise CollectError(f'{pred} is Trillium\'s re-predicted Janus 0; F-A8 rejected it')
+    if cl == 'trillium':
+        m = os.path.join(work, '.identity_ok')
+        if not os.path.exists(m):
+            raise CollectError(f"F-A8's identity has not passed on this copy (no {m}): run `janus1f identity` first")
+        idn = pins.load_json(m)
+        if idn.get('cluster') != cl:
+            raise CollectError(f'{m} was written on {idn.get("cluster")!r}, not {cl}')
+        out['identity'] = idn['lines']
+    return out
+
+
+def fir_looks(env):
+    """D64: a J1F-A run started on Fir counts. The lead states Fir's looks by hand (J1F_FIR_LOOKS=0); a copy of Fir's
+    looks.json (J1F_FIR_LEDGER), when given, must hold no look either."""
+    v = env.get('J1F_FIR_LOOKS')
+    if v is None or v == '':
+        raise CollectError('J1F_FIR_LOOKS is unset: on Trillium the lead states how many looks Fir\'s ledger shows '
+                           '(D64; export J1F_FIR_LOOKS=0)')
+    if v != '0':
+        raise CollectError(f'J1F_FIR_LOOKS={v}: a look was opened on Fir; J1F-A cannot look again on Trillium (F-A22)')
+    led = env.get('J1F_FIR_LEDGER')
+    if led:
+        looks = ledger.read(led)
+        if looks:
+            raise CollectError(f"Fir's ledger {led} holds {len(looks)} look(s); J1F-A cannot look again (F-A22)")
+    return 0
 
 
 def env_state(env=None):
@@ -88,11 +143,12 @@ def wait_gate(work, st, now=None):
 
 
 # ---------------------------------------------------------------------------- inputs
-def check_inputs(work, janus0, sp, st):
+def check_inputs(work, janus0, sp, st, pred=None):
     d = dirs(work)
     locked = sp['locked100']
+    pred = pred or os.path.join(janus0, 'pred_fir')
     maps = decode.collect_inputs(d['maps_a1'], locked)
-    miss = [c for c in locked if not os.path.exists(os.path.join(janus0, 'pred_fir', c + '.nii.gz'))]
+    miss = [c for c in locked if not os.path.exists(os.path.join(pred, c + '.nii.gz'))]
     if miss:
         raise CollectError(f"refusing: no Janus 0 Fir prediction for {len(miss)} locked case(s), e.g. {miss[:3]}")
     l_maps = None
@@ -124,12 +180,15 @@ def _case(args):
     sys.path.insert(0, pins.LIB)
     import j1f_scorer as S
     F, imF = _load(paths['F'])
-    T, _ = _load(paths['T'])
     G = {2: _load(paths['G2'])[0], 3: _load(paths['G3'])[0], 4: _load(paths['G4'])[0]}
     j0, _ = _load(j0_path)
-    if j0.shape != F.shape:
-        raise CollectError(f"{c}: Janus 0's map {j0.shape} is not on F's grid {F.shape}")
-    decode.check_t(T, j0, G)
+    if j0.shape != F.shape or any(g.shape != F.shape for g in G.values()):
+        raise CollectError(f"{c}: Janus 0's map {j0.shape} or G is not on F's grid {F.shape}")
+    if 'T' in paths:
+        T, _ = _load(paths['T'])
+        decode.check_t(T, j0, G)
+    else:                                  # D64: predict deferred T; the same decode_t, the same assertion
+        T = decode.decode_t(j0, G)
     li = nib.load(os.path.join(icx_dir, f'{int(c[1:]) + 1}.coronary.nii.gz'))
     icx = np.asarray(li.dataobj).astype(np.uint8)
     z = np.array(li.header.get_zooms()[:3], float)
@@ -213,22 +272,28 @@ def run(work, janus0, icx_dir, aorta_dir, layout, n_proc, env=None):
     sys.path.insert(0, pins.LIB)
     st = env_state(env)
     pin_lines = pins.check_four()
+    cs = cluster_state(work, janus0, env)
+    pred = cs['janus0_pred']
+    print(f"[janus1f] cluster: {cs['cluster']}; Janus 0's Fir predictions: {pred}", flush=True)
+    for ln in cs['pred_fir_list'] or []:
+        print('[janus1f] ' + ln, flush=True)
     import j1f_scorer as S
     if S.scorer_sha256() != pins.SCORER_SHA256:
         raise pins.PinError('the imported scorer is not the scorer of record')
     gates = S.load_gates(pins.GATES)
     sp = split.load()
-    maps, l_maps, a2 = check_inputs(work, janus0, sp, st)
+    maps, l_maps, a2 = check_inputs(work, janus0, sp, st, pred)
     fa32 = st['q3'] == 'yes' and st['l_adopted']
     d = dirs(work)
     os.makedirs(d['results'], exist_ok=True)
     # 1. the look, before any score
-    look = ledger.open_look(d['looks'], 'J1F-A', ['F', 'T'] + (['T_L'] if fa32 else []), fa32, st['q3'])
+    look = ledger.open_look(d['looks'], 'J1F-A', ['F', 'T'] + (['T_L'] if fa32 else []), fa32, st['q3'],
+                            cluster=cs['cluster'], fir_looks=cs['fir_looks'])
     print(f'[janus1f] look opened: {look}', flush=True)
     for sub in ('F4', 'F4_a2'):
         os.makedirs(os.path.join(d['tmp'], sub), exist_ok=True)
     locked = sp['locked100']
-    jobs = [(c, maps[c], os.path.join(janus0, 'pred_fir', c + '.nii.gz'), l_maps[c] if l_maps else None,
+    jobs = [(c, maps[c], os.path.join(pred, c + '.nii.gz'), l_maps[c] if l_maps else None,
              icx_dir, d['tmp'], a2[c] if a2 else None) for c in locked]
     with Pool(n_proc) as pool:
         rows = sorted(pool.map(_case, jobs), key=lambda r: r['case'])
@@ -236,7 +301,7 @@ def run(work, janus0, icx_dir, aorta_dir, layout, n_proc, env=None):
     splits = os.path.join(d['tmp'], 'split_locked100.json')
     with open(splits, 'w') as f:
         json.dump({'val': locked}, f)
-    base = r9(os.path.join(janus0, 'pred_fir'), icx_dir, aorta_dir, layout, splits,
+    base = r9(pred, icx_dir, aorta_dir, layout, splits,
               os.path.join(d['tmp'], 'r9_janus0.json'), n_proc)
     candF = r9(os.path.join(d['tmp'], 'F4'), icx_dir, aorta_dir, layout, splits,
                os.path.join(d['tmp'], 'r9_F.json'), n_proc)
@@ -265,7 +330,8 @@ def run(work, janus0, icx_dir, aorta_dir, layout, n_proc, env=None):
     res = {'look': look, 'pins': pin_lines, 'ships': ship, 'wording': V.wording(ship, vF['passed'],
                                                                                  vL['passed'] if vL else None),
            'V_F': vF, 'V_L': vL if fa32 else None, 'B': B, 'aggregates': agg, 'reports': reports,
-           'fa32_applies': fa32, 'q_f2_3': st['q3']}
+           'fa32_applies': fa32, 'q_f2_3': st['q3'], 'cluster': cs['cluster'], 'provenance': cs,
+           't_built_in_collect': sorted(c for c in locked if 'T' not in maps[c])}
     with open(os.path.join(d['results'], 'verdict.json'), 'w') as f:
         json.dump(_jsonable(res), f, indent=1)
     with open(os.path.join(d['results'], 'DECISION.md'), 'w') as f:
@@ -282,6 +348,10 @@ def decision_md(res):
          f"Look {res['look']['look']} ({res['look']['candidate']}), readings {', '.join(res['look']['readings'])}, "
          f"opened {res['look']['opened']}. F-A32 {'applies' if res['fa32_applies'] else 'does not apply'} "
          f"(Q-F2-3 {res['q_f2_3']}).", '',
+         f"Cluster: **{res['cluster']}** (D64). Janus 0's Fir predictions: `{res['provenance']['janus0_pred']}`"
+         + (f"; Fir looks stated by the lead: {res['provenance']['fir_looks']}" if res['cluster'] == 'trillium'
+            else '') + (f"; T built in collect from G for {len(res['t_built_in_collect'])} cases"
+                        if res['t_built_in_collect'] else '') + '.', '',
          '## V, the vessels (F against Janus 0; one-sided 2.5 %)', '',
          f"- lower bound of delta decisive macro tF1 {vF['tf1']['lb']} (line > -0.02): "
          f"{'pass' if vF['parts']['macro'] else 'FAIL'}; mean {vF['tf1']['mean']}, 95 % CI {vF['tf1']['ci95']}",

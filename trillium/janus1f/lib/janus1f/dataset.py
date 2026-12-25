@@ -28,7 +28,7 @@ import time
 
 import numpy as np
 
-from . import pins, plans as plans_check, ppinputs, split
+from . import layout as layout_mod, pins, plans as plans_check, ppinputs, split
 
 DS_ID, DS = 719, 'Dataset719_J1F'
 SRC_ID, SRC = 715, 'Dataset715_ICX4'
@@ -41,7 +41,7 @@ OWN = '.janus1f_dataset'
 FETCH_STEPS = ('the CT or label set is incomplete. Fetch with icx4\'s idempotent steps, then re-run prep:\n'
                '  python3 $SCRATCH/asclepius/repo/trillium/fetch_cases.py $SCRATCH/asclepius/cases   # CTs\n'
                '  python3 $SCRATCH/asclepius/repo/trillium/icx4/lib/fetch_icx.py $SCRATCH/icx4/icx  # labels\n'
-               '  python3 $SCRATCH/asclepius/repo/trillium/icx4/lib/layout.py <cases> $SCRATCH/icx4/layout.json')
+               '  janus1f layout          # Trillium: 1-F\'s layout.json of the 720 (trillium-run janus1f layout)')
 
 
 class PrepError(RuntimeError):
@@ -209,6 +209,39 @@ def write_labels(work, sp, layout, icx_dir, n_proc):
     return tot, present
 
 
+def _count_one(icx_path):
+    import nibabel as nib
+    sys.path.insert(0, pins.LIB)
+    import j1f_scorer as S
+    li = nib.load(icx_path)
+    icx = np.asarray(li.dataobj).astype(np.uint8)
+    if icx.max() > 14:
+        raise PrepError(f'{icx_path}: ImageCAS-X values outside 0..14')
+    nz = np.argwhere(icx > 0)
+    if not len(nz):
+        return {k: 0 for k in pins.CONVERTER_LINE}
+    lo, hi = np.maximum(nz.min(0) - 8, 0), nz.max(0) + 9
+    box = tuple(slice(a, b) for a, b in zip(lo, hi))
+    return S.stage1_labels(icx[box], np.array(li.header.get_zooms()[:3], float))[1]
+
+
+def converter_counts(icx_dir, sp, n_proc=4):
+    """F0-r2's third line re-counted from the labels alone (D64: `check` on Trillium's copy), the same crop and the
+    same converter as `prep`'s `_label_one`; no CT is read and nothing is written."""
+    from multiprocessing import Pool
+    todo = [os.path.join(icx_dir, f'{int(c[1:]) + 1}.coronary.nii.gz') for c in sp['train620']]
+    miss = [p for p in todo if not os.path.exists(p)]
+    if miss:
+        raise PrepError(f'{len(miss)} of the 620 ImageCAS-X labels are missing in {icx_dir}, e.g. {miss[:3]}')
+    tot = {k: 0 for k in pins.CONVERTER_LINE}
+    with Pool(n_proc) as pool:
+        for info in pool.imap_unordered(_count_one, todo):
+            for k in tot:
+                tot[k] += int(info[k])
+    check_converter_line(tot)
+    return tot
+
+
 def check_converter_line(tot):
     if tot != pins.CONVERTER_LINE:
         raise PrepError(f'refusing: converter counts {tot} != F0-r2\'s line {pins.CONVERTER_LINE} (stop; PM)')
@@ -265,9 +298,10 @@ def prep(work, layout_json, icx_dir, j0_model_dir, n_proc):
     sp = split.load()
     refuse_used_id(work)
     p = paths(work)
-    layout = pins.load_json(layout_json)
     census = os.path.join(work, 'prep_census.json')
     if not os.path.exists(os.path.join(work, '.labels_done')):
+        layout_mod.check(layout_json, sp)  # #303: a CT for each of the 620 and the locked 100, before anything is written
+        layout = pins.load_json(layout_json)
         tot, present = write_labels(work, sp, layout, icx_dir, n_proc)
         check_converter_line(tot)
         with open(os.path.join(p['raw'], 'dataset.json'), 'w') as f:
@@ -315,5 +349,5 @@ def main(argv):
 if __name__ == '__main__':
     try:
         sys.exit(main(sys.argv[1:]))
-    except (PrepError, ppinputs.InputError, split.SplitError, pins.PinError) as e:
+    except (PrepError, layout_mod.LayoutError, ppinputs.InputError, split.SplitError, pins.PinError) as e:
         sys.exit(f'[janus1f] {e}')

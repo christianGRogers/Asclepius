@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""trillium-login: open (or, with --stop, close) the lead's SSH master connection to Trillium (D65).
+
+    trillium-login           opens it (ssh -fNM, ControlPersist yes, keepalives); you approve Duo.
+                             The master logs to ~/.local/state/trillium-run/master.log (ssh -v -E),
+                             with timestamped lines for its start, its end and what it last said.
+    trillium-login --status  up or down, and since when
+    trillium-login --stop    closes it. Agents can then run nothing.
+    trillium-login --push    an agent opens it: one Duo Push to the lead's phone, no other prompt
+                             answered, only after a trillium-run exit 3, one push at a time.
+
+--push exits 0 connected, 1 refused (Duo denied, or ssh asked for anything but Duo's prompt),
+4 timed out (no approval within 90 s), 2 not allowed now or another push in progress.
+It never retries.
+The agent first sends the lead a Claude notification saying the push is coming and why; only
+then does it run --push (tools/trillium-run/README.md, "An agent starts the login").
+
+trillium-run itself never opens a connection.
+"""
+import contextlib
+import datetime
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent
+# No idle expiry: the master lives until the network, the computer or Trillium ends it, or --stop.
+# Keepalives every 15 s, given up after 8 missed (2 minutes). Every 60 s was not enough on the
+# lead's WSL computer (#439): the master died about 11 minutes after its last traffic, which is 60 s
+# of quiet plus 10 unanswered keepalives, the signature of a path (WSL's NAT, Windows, a firewall)
+# that drops a flow idle for under a minute. Traffic every 15 s keeps such a flow alive; a dead one
+# is found in 2 minutes instead of 10, so a trillium-run call does not hang on it. README.md, "How
+# long the connection lives".
+KEEP = ["-o", "ControlPersist=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
+        "-o", "TCPKeepAlive=yes"]
+# config.toml's master_launcher: "ssh" (default) or "systemd-run", which starts the master in its
+# own systemd --user scope, outside the cgroup of whatever ran trillium-login (wsl.exe -e, a
+# terminal).
+LAUNCHERS = {"ssh": [], "systemd-run": ["systemd-run", "--user", "--scope", "--quiet", "--collect"]}
+MASTER_LOG_MAX = 1 << 20  # master.log moves to master.log.1 at the next open past 1 MB
+WATCH_EVERY = 10          # seconds between the watcher's looks at the master
+PUSH_WAIT = 90          # seconds to wait for the lead's approval
+EXIT3_WITHIN = 300      # --push only within 5 minutes of a trillium-run exit 3
+CONNECTED, REFUSED, NOT_ALLOWED, TIMED_OUT = 0, 1, 2, 4
+# --push outcomes that use up the exit 3 that allowed them ("connected" includes already open).
+PUSH_TRIED = {"connected", "refused", "timed out"}
+
+
+def _trillium_run():
+    loader = importlib.machinery.SourceFileLoader("trillium_run", str(HERE / "trillium-run"))
+    spec = importlib.util.spec_from_loader("trillium_run", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def _ago(seconds):
+    m = int(seconds) // 60
+    return f"{m // 1440}d {m // 60 % 24}h {m % 60}m" if m >= 1440 else f"{m // 60}h {m % 60}m"
+
+
+def note(tr, text):
+    tr.master_log_note(text, who="trillium-login")
+
+
+def log_offset(tr):
+    """Rotate master.log if it is past 1 MB; return its size, where this open's lines will start."""
+    path = tr.MASTER_LOG.expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        if path.stat().st_size > MASTER_LOG_MAX:
+            path.replace(path.with_name(path.name + ".1"))
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def ssh_lines(tr, offset=0):
+    """What ssh itself wrote to master.log after offset, without -v's debug lines or our own."""
+    try:
+        with tr.MASTER_LOG.expanduser().open("rb") as f:
+            f.seek(offset)
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    return [x.strip() for x in text.splitlines()
+            if x.strip() and not x.startswith(("debug", "OpenSSH_")) and not _OWN_LINE.match(x)]
+
+
+_OWN_LINE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\S* (trillium-login|trillium-run)[: ]")
+
+
+def where(pid):
+    """The master's session and cgroup, so master.log shows what a kill of either would take."""
+    out = []
+    with contextlib.suppress(OSError):
+        out.append(f"sid {os.getsid(pid)}")
+    with contextlib.suppress(OSError):
+        cg = Path(f"/proc/{pid}/cgroup").read_text().split()
+        out.append("cgroup " + ";".join(cg)[:300])
+    return ", ".join(out) or "unknown"
+
+
+def record_master(tr, conf, how):
+    """After an open: remember the master's pid and start time, for --status and the log, note it
+    in master.log, and start the watcher that notes its end there."""
+    pid = tr.master_pid(conf)
+    path = tr.MASTER.expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.write_text(json.dumps({"pid": pid, "since": time.time()}) + "\n")
+    note(tr, f"master open ({how}, launcher {launcher(conf)}), pid {pid or '?'}, "
+             f"{where(pid) if pid else 'unknown'}")
+    if pid and not os.environ.get("TRILLIUM_LOGIN_NO_WATCH"):   # tests start it themselves
+        # Its own session, like the master; it only reads /proc and appends to master.log.
+        subprocess.Popen([sys.executable, str(HERE / "trillium-login"), "--watch", str(pid)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        return b"ssh" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except FileNotFoundError:
+        return not Path("/proc/self").exists()   # macOS: no /proc, the kill above is all we have
+    except OSError:
+        return True
+
+
+def watch(tr, pid):
+    """Until the master exits: after each look that finds new ssh lines in master.log, append a
+    timestamp under them. Then note when it went, after how long, and the last thing ssh said
+    (e.g. "Timeout, server ... not responding." or "Connection closed by ..."). Nothing at all from
+    ssh means something outside it killed it (a signal; a whole cgroup)."""
+    every = float(os.environ.get("TRILLIUM_LOGIN_WATCH_EVERY") or WATCH_EVERY)
+    since = tr.master_since(pid) or time.time()
+    path = tr.MASTER_LOG.expanduser()
+    start = size = path.stat().st_size if path.exists() else 0
+    while _alive(pid):
+        time.sleep(every)
+        with contextlib.suppress(OSError):
+            now = path.stat().st_size
+            if now > size:
+                note(tr, f"(the ssh lines above were written by now; master pid {pid} up)")
+                size = path.stat().st_size
+    with contextlib.suppress(OSError):
+        start = min(start, path.stat().st_size)
+    said = ssh_lines(tr, start)
+    lived = int(time.time() - since)
+    last = said[-1] if said else ""
+    msg = (f"master pid {pid} is gone, after {_ago(lived)} ({lived} s); ssh's last line: "
+           + (repr(last) if last else "none (killed from outside ssh: a signal or its cgroup?)"))
+    note(tr, msg)
+    tr.log(["trillium-login", "--watch", str(pid)], 0, msg, login="master-ended",
+           master_pid=pid, lived_s=lived, last=last[:300])
+    return 0
+
+
+def status(tr, conf):
+    pid = tr.master_pid(conf)
+    if pid is None:
+        print("Down: no open connection.")
+        return 3
+    since = tr.master_since(pid)
+    if since is None:
+        print(f"Up (pid {pid or '?'}), since an unknown time: trillium-login did not open it.")
+    else:
+        t = datetime.datetime.fromtimestamp(since).astimezone()
+        print(f"Up since {t:%Y-%m-%d %H:%M %Z} ({_ago(time.time() - since)}), pid {pid}.")
+    return 0
+
+
+def launcher(conf):
+    name = conf.get("master_launcher", "ssh")
+    if name not in LAUNCHERS:
+        raise SystemExit(f"trillium-login: master_launcher must be one of {', '.join(LAUNCHERS)}, "
+                         f"not '{name}'")
+    return name
+
+
+def open_args(conf, log_path):
+    """-v -E: the master's own log, including why it ended."""
+    return (LAUNCHERS[launcher(conf)]
+            + ["ssh", "-fNM", "-v", "-E", str(log_path), "-o", "ControlMaster=yes",
+               "-o", f"ControlPath={conf['control_path']}"] + KEEP + [conf["host"]])
+
+
+def recent_exit3(tr):
+    """Whether the latest trillium-run call in the log returned 3 (no connection), within 5 min,
+    and no push has been tried since: each exit 3 allows one push (there is no wait between pushes).
+    """
+    try:
+        lines = tr.LOG.expanduser().read_text().splitlines()[-500:]
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("login") == "push" and rec.get("outcome") in PUSH_TRIED:
+            return False        # this exit 3 has had its push
+        if "login" in rec:      # trillium-login's other records
+            continue
+        try:
+            t = datetime.datetime.fromisoformat(rec["time"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            return False
+        return rec.get("exit") == 3 and 0 <= time.time() - t <= EXIT3_WITHIN
+    return False
+
+
+@contextlib.contextmanager
+def push_lock(tr):
+    """Hold the push lock for a whole push; yield False, holding nothing, if another push has it.
+
+    No wait between pushes (D65 amended 2026-12-25): the lock only stops two pushes running at once.
+    It is not passed to ssh (Popen closes other fds), so the master does not keep it after --push.
+    """
+    state = tr.STATE.expanduser()
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(state / "push.lock", "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def push(tr, conf):
+    def done(code, outcome, detail=""):
+        msg = f"trillium-login --push: {outcome}" + (f": {detail}" if detail else "")
+        print(msg, file=sys.stderr if code else sys.stdout)
+        tr.log(["trillium-login", "--push"], code, msg, login="push", outcome=outcome)
+        return code
+
+    if tr.connected(conf):
+        return done(CONNECTED, "connected", "already open; no push sent")
+    if not recent_exit3(tr):
+        return done(NOT_ALLOWED, "not allowed",
+                    "only right after a trillium-run call returned 3 (no connection), within 5 min")
+    wait = PUSH_WAIT
+    if os.environ.get("TRILLIUM_LOGIN_PUSH_WAIT"):  # tests only; it can only shorten the wait
+        wait = min(PUSH_WAIT, float(os.environ["TRILLIUM_LOGIN_PUSH_WAIT"]))
+    with push_lock(tr) as mine:
+        if not mine:
+            return done(NOT_ALLOWED, "busy", "another push is in progress; no push sent")
+        if tr.connected(conf):  # the push that held the lock may just have opened it
+            return done(CONNECTED, "connected", "already open; no push sent")
+        return _push(tr, conf, wait, done)
+
+
+def _push(tr, conf, wait, done):
+    err_path = tr.STATE.expanduser() / "push-ssh.err"
+    offset = log_offset(tr)
+    caller = os.environ.get("TRILLIUM_RUN_CALLER", "unlabelled")[:64]
+    note(tr, f"opening with --push (caller {caller})")
+    env = dict(os.environ, SSH_ASKPASS=str(HERE / "trillium-askpass"), SSH_ASKPASS_REQUIRE="force",
+               DISPLAY=os.environ.get("DISPLAY") or ":0")
+    # No password, no new host key, Duo's keyboard-interactive after the key, one try.
+    args = open_args(conf, tr.MASTER_LOG.expanduser())[:-1] + [
+        "-o", "BatchMode=no", "-o", "PasswordAuthentication=no", "-o", "StrictHostKeyChecking=yes",
+        "-o", "NumberOfPasswordPrompts=1", "-o", "KbdInteractiveAuthentication=yes", conf["host"]]
+    print(f"Sending one Duo Push for {conf['host']}; "
+          f"waiting up to {int(wait)} s for the lead's approval.")
+    with open(err_path, "w") as err:
+        # Its own session, no terminal: ssh can only ask through the askpass, and the master (ssh -f
+        # forks it after login) does not die with the agent's or the lead's terminal.
+        p = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=err, start_new_session=True)
+        try:
+            code = p.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGTERM)
+            p.wait()
+            note(tr, f"--push timed out after {int(wait)} s; ssh stopped")
+            return done(TIMED_OUT, "timed out", f"no approval within {int(wait)} s")
+    # ssh's own messages are in master.log now (-E); the askpass's are still on its stderr.
+    err_lines = err_path.read_text(errors="replace").splitlines() + ssh_lines(tr, offset)
+    tail = " | ".join(x.strip() for x in err_lines[-3:])[:300]
+    if code == 0 and tr.connected(conf):
+        record_master(tr, conf, "--push")
+        return done(CONNECTED, "connected")
+    note(tr, f"--push did not open: ssh exit {code}")
+    return done(REFUSED, "refused", f"ssh exit {code}" + (f"; {tail}" if tail else ""))
+
+
+def main(argv):
+    tr = _trillium_run()
+    if argv in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if len(argv) == 2 and argv[0] == "--watch" and argv[1].isdigit():   # started by record_master
+        return watch(tr, int(argv[1]))
+    path = tr.CONFIG.expanduser()
+    if not path.is_file():
+        print(f"trillium-login: no config at {path}: run install.sh", file=sys.stderr)
+        return 2
+    conf = tr.load_config(path)
+    cp = ["-o", f"ControlPath={conf['control_path']}"]
+    if argv == ["--stop"]:
+        r = subprocess.run(["ssh"] + cp + ["-O", "exit", conf["host"]])
+        print("Closed." if r.returncode == 0 else "No open connection.")
+        if r.returncode == 0:
+            note(tr, "closed by trillium-login --stop")
+        return 0
+    if argv == ["--status"]:
+        return status(tr, conf)
+    if argv == ["--push"]:
+        return push(tr, conf)
+    if argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if tr.connected(conf):
+        print(f"Already open to {conf['host']}. `trillium-login --stop` closes it.")
+        return status(tr, conf)
+    print(f"Opening the master connection to {conf['host']}: approve Duo when asked.")
+    offset = log_offset(tr)
+    note(tr, "opening (manual)")
+    # Your terminal answers Duo; ssh -f then forks the master into its own session, so closing the
+    # terminal does not close it. ssh's messages go to master.log (-E), so they are shown here only
+    # if the open fails.
+    r = subprocess.run(open_args(conf, tr.MASTER_LOG.expanduser()))
+    if r.returncode != 0 or not tr.connected(conf):
+        note(tr, f"manual open failed: ssh exit {r.returncode}")
+        for line in ssh_lines(tr, offset)[-5:]:
+            print(f"  ssh: {line}", file=sys.stderr)
+        print("trillium-login: the connection did not open.", file=sys.stderr)
+        return 1
+    record_master(tr, conf, "manual")
+    print("Open. It has no idle expiry: it stays up until the network, sleep, a WSL shutdown or")
+    print("Trillium ends it. `trillium-login --status` shows since when; `--stop` closes it now.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

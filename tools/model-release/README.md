@@ -18,13 +18,15 @@ One file per model holds every decision about a release:
 - name and version (semver);
 - title and description;
 - labels and colours (`[r, g, b]`, integers 0 to 255, #445's validator);
-- `decode`, which must be a decoder built into the module (today only `argmax`);
+- `decode`, which must be a decoder built into the module: `argmax`, or `fg_threshold` (D69,
+  Janus 1-L) with its threshold in `[decode_params]` (`t = 0.35`) and `min_module_version` at
+  least `0.2.0`. `decode_params` goes into model.json only when the toml has it;
 - the license, `min_module_version` and `min_vram_gb`;
 - the `[model]` fields: nnU-Net version, dataset, trainer, plans, configuration and folds;
 - the `[ledger]` training splits, and for Janus 0 and its fine-tunes the JA6 exception (`ja6_exception`, `fine_tuned_from`; D71, below);
 - the model card text, under `[card]`.
 
-Unknown keys are refused. See `models/janus0.toml`.
+Unknown keys are refused. See `models/janus0.toml` and `models/janus1l.toml`.
 
 **A new release means bumping `version` in a PR.** A version that already has its tag, or a bundle already in `--out`, is refused.
 

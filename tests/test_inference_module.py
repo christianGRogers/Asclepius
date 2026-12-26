@@ -83,11 +83,11 @@ def _module_names(tree):
 # ------------------------------------------------------------------ structure
 
 
-def test_the_module_parses_and_is_version_0_1_0():
+def test_the_module_parses_and_is_version_0_2_0():
     tree = _tree()
     versions = [n.value.value for n in tree.body if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "__version__" for t in n.targets)]
-    assert versions == ["0.1.0"]
+    assert versions == ["0.2.0"]
 
 
 def test_its_title_is_inference_engine():

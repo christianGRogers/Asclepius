@@ -1,0 +1,63 @@
+# Janus 1-L: the adopted model of track 1-L (#302, look C, verdict "adopted"; D69). Writing this
+# file releases nothing: packaging (on Trillium), upload, registration and the tag are the lead's
+# (#444, D69). `model-release package janus1l` refuses while `license` is empty, and the license
+# is the lead's call (the ImageCAS license question is still open, D69).
+#
+# It runs in the module as it was scored on #302 (D69): the two fine-tuned networks (folds 0
+# and 1), each run on its own with test-time mirroring off (`--disable_tta`), the mean of their
+# softmax outputs (`nnUNetv2_ensemble`, L-A32), then the foreground threshold t_C = 0.35 of
+# rule_t.json (sha256 ade15de8516d61885b4e63c9bf9d7dc8f0c0eb7143636e452f1ad3d83d324853), applied
+# as experiments/Crucible/j1l_r1/threshold_export.py does. The `fg_threshold` decoder is that
+# whole recipe; it needs Inference Engine 0.2.0.
+name = "janus1l"
+version = "0.1.0"
+title = "Janus 1-L: coronary arteries by territory"
+description = "Segments the coronary arteries on a CT angiogram into four territories: left main, LAD, LCx and RCA. An ensemble of two fine-tunes of Janus 0, exported at foreground threshold 0.35."
+decode = "fg_threshold"
+license = ""
+min_module_version = "0.2.0"
+min_vram_gb = 8
+
+[decode_params]
+# t_C from rule_t.json (#302, job 1643818): t* = 0.35, not moved by Rule T.
+t = 0.35
+
+[model]
+# trillium/janus1l (lib/janus1l/config.py): Dataset 718, Janus 0's plans, trained with the icx14
+# venv (nnunetv2 2.8.1). a1 = fold 0, a2 = fold 1 (D49 Q-R2-1: a2 ships only as E's member).
+nnunet_version = "2.8.1"
+dataset = "Dataset718_Janus1L"
+trainer = "nnUNetTrainer_janus1l"
+plans = "nnUNetResEncUNetPlans_60G_iso05"
+configuration = "3d_fullres"
+folds = [0, 1]
+checkpoint = "checkpoint_final.pth"
+
+# trillium/janus1l/lib/janus1l/config.py LABELS (Janus 0's, D25); colours as janus0.toml.
+[labels]
+"1" = "LM"
+"2" = "LAD"
+"3" = "LCx"
+"4" = "RCA"
+
+[colors]
+"1" = [242, 64, 51]
+"2" = [51, 179, 77]
+"3" = [64, 115, 230]
+"4" = [242, 191, 38]
+
+[inputs]
+modality = "CT"
+spacing_note = "Coronary CT angiography; resampled to 0.5 mm isotropic internally (nnU-Net plans iso05)."
+
+[ledger]
+# Dataset 718's splits: the 620 training cases (D45), val = the 10 lowest-id tuning cases. The
+# locked 100 sit in the dataset for prediction only and are in no fold. Relative to
+# $nnUNet_preprocessed when not absolute.
+splits = "Dataset718_Janus1L/splits_final.json"
+
+[card]
+intended_use = "Research use: labelling assistance for coronary artery territories on CCTA. Not for diagnosis."
+training_data = "Janus 0 fine-tuned twice on the 620 ImageCAS-X training cases of D45 (Dataset 718), labels collapsed to four territories (D25). No sealed, quality-0, locked-validation or TotalSegmentator twin case was trained on."
+limitations = "A tree-F1 gain over Janus 0 was not shown: tree-F1 is only non-inferior (margin 0.02). The gain is in lumen width (Dice). Scored on one public dataset (the locked 100 ImageCAS-X validation cases); not validated on other scanners or populations. The locked 100 resolve a tree-F1 difference of about 0.014 to 0.017 (80 % power). Runs two networks, so it takes about twice as long as Janus 0."
+evaluation = "Look C on the locked 100 ImageCAS-X validation cases (#302, gate.py, verdict adopted), against Janus 0 at argmax. Whole-tree Dice: +0.0092, 95 % CI [+0.0077, +0.0107] (better). Tree-F1: +0.0031, 95 % CI lower bound -0.0010 (non-inferior at margin 0.02; no gain shown). The class, recall and false-positive guards passed."

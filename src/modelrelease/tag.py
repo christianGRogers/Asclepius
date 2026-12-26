@@ -179,7 +179,7 @@ def release_notes(record: Dict[str, Any]) -> str:
         str(record.get("description", "")),
         "",
         f"- Labels: {label_txt}",
-        f"- Decode: `{record.get('decode')}`",
+        f"- Decode: `{spec.decode_text(record.get('decode'), record.get('decode_params'))}`",
         f"- Minimum Inference Engine module version: {record.get('min_module_version')}",
         f"- Minimum GPU memory: {record.get('min_vram_gb')} GB",
         f"- License: {record.get('license')}",

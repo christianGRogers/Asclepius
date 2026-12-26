@@ -82,7 +82,7 @@ runner, _RUNNER_ERROR = _optionalLib("runner")
 updater, _UPDATER_ERROR = _optionalLib("updater")
 
 #: The module's release. The release tag is ``inference-v`` + this.
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 HELP_URL = "https://github.com/christianGRogers/Asclepius/tree/main/slicer/InferenceEngine"
 
@@ -263,6 +263,12 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
     def knownDecoders(self):
         return decoders.names() if decoders is not None else []
 
+    def checkUsable(self, manifest):
+        """``manifest.checkUsable`` with this module's version, decoders and their
+        parameter checks. Raises ``ManifestError``."""
+        mf.checkUsable(manifest, __version__, self.knownDecoders(),
+                       decoders.paramProblems if decoders is not None else None)
+
     def refreshModels(self, showOlder=False):
         """Fetch the model list. Returns the entries to show (newest first)."""
         if not self.loggedIn:
@@ -275,7 +281,7 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         """Why this module cannot run ``entry``'s model, or "" when it can."""
         manifest = getattr(entry, "manifest", entry)
         try:
-            mf.checkUsable(manifest, __version__, self.knownDecoders())
+            self.checkUsable(manifest)
         except mf.ManifestError as exc:
             return str(exc)
         return ""
@@ -288,7 +294,7 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         network (``code == "cancelled"`` when cancelled)."""
         if isinstance(entry, dict):
             entry = mf.parseListEntry(entry)
-        mf.checkUsable(entry.manifest, __version__, self.knownDecoders())
+        self.checkUsable(entry.manifest)
         client = self.client.detached() if self.loggedIn else None
         if client is None and not self.cache.isReady(entry.name, entry.version):
             raise InferenceError("Log in to download models.")
@@ -386,7 +392,7 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
             # the checkpoint is a pickle, and the folder can change after unpacking.
             raise RuntimeError("{} was not checked just before this run, so it was not "
                                "started.".format(getattr(cached, "key", "The model")))
-        mf.checkUsable(cached.manifest, __version__, self.knownDecoders())
+        self.checkUsable(cached.manifest)
         self.cleanupRun()
         workDir = tempfile.mkdtemp(prefix="inference-engine-")
         try:

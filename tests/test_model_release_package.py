@@ -291,10 +291,17 @@ def _manifest():
     return spec.manifest_from_toml(conf, files, RELEASED)
 
 
-def test_janus0_toml_is_valid_and_unreleasable_until_licensed():
+D71_LICENSE = ("Research use only, not for clinical use. Shared only with approved Inference "
+               "Engine users (D70). Trained on ImageCAS data; use is subject to the ImageCAS "
+               "dataset terms.")
+
+
+def test_janus0_toml_is_valid_licensed_and_names_the_ja6_exception():
     conf = spec.load_toml(REPO / "models" / "janus0.toml")
     assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
-    assert conf["decode"] == "argmax" and conf["license"] == ""
+    assert conf["decode"] == "argmax" and conf["license"] == D71_LICENSE
+    assert conf["ledger"]["ja6_exception"] == "D67"
+    assert release_guard.ja6_exception(conf) == "D67"
     assert _manifest()["dataset"] == "Dataset715_ICX4"
 
 
@@ -407,3 +414,132 @@ def test_unreachable_origin_is_logged(tmp_path):
     lines = []
     assert pk.git_tag_exists(tmp_path, "model-x-v1.0.0", log=lines.append) is False
     assert any("unable to check origin" in ln for ln in lines)
+
+
+# --- D71: the JA6 exception (#469) ----------------------------------------------------------------
+
+def _ja6_cases(n=2):
+    g = release_guard.ReleaseGuard()
+    out = [c for c in sorted(g.g.janusm["seal"]) if g.is_ja6(c)]
+    assert len(out) >= n
+    return out[:n]
+
+
+def _as_model(m, name, ledger_extra):
+    """models/<name>.toml from TOML, with ``ledger_extra`` lines appended to [ledger]."""
+    toml = m["tmp"] / "models" / f"{name}.toml"
+    toml.write_text(TOML.replace('name = "tiny"', f'name = "{name}"') + ledger_extra)
+    return toml
+
+
+def _ledger(m, names):
+    m["splits"].write_text(json.dumps([{"train": names[:-1], "val": names[-1:]}]))
+    (m["td"] / "dataset.json").write_text(json.dumps(
+        {"labels": {"background": 0, "LM": 1, "LAD": 2}, "numTraining": len(names)}))
+
+
+def test_janus0_with_exception_packages_ja6_and_logs_them(model):
+    ja6 = _ja6_cases()
+    _ledger(model, OPEN + ja6)
+    toml = _as_model(model, "janus0", 'ja6_exception = "D67"\n')
+    r = pk.package("janus0", results=model["results"], out=model["out"], toml=toml,
+                   released_at=RELEASED, log=lambda *a: None)
+    assert r["bundle"].name == "janus0-0.1.0.zip"
+    log = json.loads((model["out"] / "janus0-0.1.0.package.json").read_text())
+    ex = log["ja6_exception"]
+    assert ex == log["guard"]["ja6_exception"]
+    assert ex["decision"] == "D67" and ex["model"] == "janus0"
+    assert ex["cases"] == sorted(ja6) and ex["count"] == len(ja6)
+    assert log["guard"]["release_guard_version"] == "2"
+
+
+def test_janus0_without_exception_refuses_ja6(model):
+    _ledger(model, OPEN + _ja6_cases())
+    toml = _as_model(model, "janus0", "")
+    with pytest.raises(release_guard.TrainedOnSealedError, match="JA6"):
+        pk.package("janus0", results=model["results"], out=model["out"], toml=toml,
+                   released_at=RELEASED, log=lambda *a: None)
+
+
+def test_no_exception_logged_as_none(model):
+    run(model)
+    log = json.loads((model["out"] / "tiny-0.1.0.package.json").read_text())
+    assert log["ja6_exception"] is None
+
+
+def test_fine_tune_of_janus0_gets_the_exception(model):
+    ja6 = _ja6_cases()
+    _ledger(model, OPEN + ja6)
+    toml = _as_model(model, "janus1l", 'ja6_exception = "D69"\nfine_tuned_from = "janus0"\n')
+    pk.package("janus1l", results=model["results"], out=model["out"], toml=toml,
+               released_at=RELEASED, log=lambda *a: None)
+    ex = json.loads((model["out"] / "janus1l-0.1.0.package.json").read_text())["ja6_exception"]
+    assert ex["decision"] == "D69" and ex["cases"] == sorted(ja6)
+
+
+@pytest.mark.parametrize("name, extra, match", [
+    ("tiny", 'ja6_exception = "D67"\n', "only for janus0"),
+    ("janus9", 'ja6_exception = "D67"\nfine_tuned_from = "janus1f"\n', "not from 'janus1f'"),
+    ("janus0", 'ja6_exception = "D12"\n', "not a decision that allows it"),
+    ("janus1l", 'ja6_exception = "D1"\nfine_tuned_from = "janus0"\n', "not a decision"),
+])
+def test_exception_refused_for_other_models(model, name, extra, match):
+    _ledger(model, OPEN)  # even with no JA6 case: naming it is itself refused
+    toml = _as_model(model, name, extra)
+    with pytest.raises(release_guard.TrainedOnSealedError, match=match):
+        pk.package(name, results=model["results"], out=model["out"], toml=toml,
+                   released_at=RELEASED, log=lambda *a: None)
+    assert not list(model["out"].glob("*.zip"))
+
+
+def test_fine_tune_needs_janus0_toml_in_the_repo(tmp_path):
+    conf = {"name": "janus1l", "ledger": {"ja6_exception": "D69", "fine_tuned_from": "janus0"}}
+    with pytest.raises(release_guard.TrainedOnSealedError, match="no models/janus0.toml"):
+        release_guard.ja6_exception(conf, root=tmp_path)
+
+
+@pytest.mark.parametrize("bad, why", [
+    ("c0002", "A14 sealed"),                                  # sealed ImageCAS-X test
+    ("TotalSegmentator-cardiac__s0001", "twin"),              # TotalSegmentator twin
+    ("annotator_benchmark_0001", "benchmark"),
+    ("some_case", "maps to no case"),
+])
+def test_exception_covers_ja6_only(model, bad, why):
+    _ledger(model, OPEN + _ja6_cases() + [bad])
+    toml = _as_model(model, "janus0", 'ja6_exception = "D67"\n')
+    with pytest.raises(release_guard.TrainedOnSealedError, match=why) as e:
+        pk.package("janus0", results=model["results"], out=model["out"], toml=toml,
+                   released_at=RELEASED, log=lambda *a: None)
+    assert "JA6" not in str(e.value) and "1 of" in str(e.value)
+
+
+def test_exception_keeps_quality0_and_d27_refused():
+    """Quality-0 and the D27 pool seal are refused with the exception on, as without it; a JA6
+    case that is also A14 or quality-0 is refused as that, not let through."""
+    g = release_guard.ReleaseGuard()
+    a14 = json.loads((REPO / "trillium" / "sealed_test.json").read_text())
+    for case in a14["excluded_dev_cases_in_quality0"][:3] + a14["sealed_quality0"][:3]:
+        assert g.reason(case, ja6_exception=True)
+        assert not g.is_ja6(case)
+    for case in sorted(g.g.janusm["seal"]):
+        if case in g.g.icx["a14_sealed"] or case in g.quality0:
+            assert g.reason(case, ja6_exception=True)
+    seal_names = _d27_names(g)[:3]
+    assert seal_names
+    for n in seal_names:
+        assert "coronary pool seal" in g.reason(n, ja6_exception=True)
+    assert "PLOS" in g.reason("PLOS-Peng2016__case001", ja6_exception=True)
+
+
+def _d27_names(g):
+    """<Source>__<case> names the D27 pool seal refuses (its sealed volumes, as stems)."""
+    return sorted(v for v in g.g.seal.volumes if "__" in v)
+
+
+def test_toml_rejects_bad_exception_forms(model):
+    for line, match in [('ja6_exception = "67"\n', "ja6_exception"),
+                        ('ja6_exception = 67\n', "ja6_exception"),
+                        ('fine_tuned_from = "Janus 0"\n', "fine_tuned_from")]:
+        model["toml"].write_text(TOML + line)
+        with pytest.raises(spec.SpecError, match=match):
+            spec.load_toml(model["toml"])

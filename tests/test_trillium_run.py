@@ -329,9 +329,14 @@ def test_model_release_upload_builds_the_remote_command(env, monkeypatch):
                       _upload_conf(env, MODEL_RELEASE_API_URL="https://janus.example/api/v1"))
     assert remote.startswith("cd {}/asclepius/repo || exit 1; k=/home/u/.janus-key; "
                              "d=/s/out; z=\"$d\"/janus0-0.1.0.zip; ".format(env["scratch"]))
-    assert remote.endswith("unset MODEL_RELEASE_GIRDER_KEY; /opt/venv/bin/python "
-                           "tools/model-release/model-release upload \"$z\" --api-key-file \"$k\" "
-                           "--api-url https://janus.example/api/v1")
+    # Started detached (#482), with the paths themselves: the detached bash has no $z or $k.
+    assert "unset MODEL_RELEASE_GIRDER_KEY; o=/s/out; " in remote
+    assert ("/opt/venv/bin/python tools/model-release/model-release upload "
+            "/s/out/janus0-0.1.0.zip --api-key-file /home/u/.janus-key "
+            "--api-url https://janus.example/api/v1 > ") in remote
+    assert "setsid nohup bash -c" in remote and "janus0-0.1.0.upload.exit" in remote
+    assert "trillium-run upload-status janus0 0.1.0" in remote
+    assert "--discard-upload" not in remote
     assert 'm=$(stat -c %a -- "$k")' in remote and "600|400" in remote and '[ ! -O "$k" ]' in remote
     # No API URL configured: upload's own default.
     plain = tr.build(["model-release", "upload", "janus0", "1.2.3-rc.1"], _upload_conf(env))
@@ -355,6 +360,8 @@ def test_model_release_upload_refused_for_non_pm(env, caller, monkeypatch):
     [], ["janus0"], ["janus0", "0.1.0", "x"], ["Janus0", "0.1.0"], ["../x", "0.1.0"],
     ["janus0", "1.0"], ["janus0", "v1.0.0"], ["janus0", "01.0.0"], ["janus0", "1.0.0+b1"],
     ["janus0", "1.0.0;id"], ["janus0", "0.1.0-sealed"], ["janus0", "0.1.0", "--api-key-file"],
+    ["janus0", "0.1.0", "--no-register"], ["janus0", "0.1.0", "--discard-upload", "x"],
+    ["janus0", "0.1.0", "--discard-upload", "--discard-upload"],
 ])
 def test_model_release_upload_bad_arguments_refused(env, args, monkeypatch):
     monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #472")
@@ -422,18 +429,97 @@ def _assert_no_key(env, r):
     assert FAKE_KEY not in env["ssh_log"].read_text()
 
 
+def wait_upload(env, name="janus0", version="0.1.0", timeout=20):
+    import time
+    end = time.monotonic() + timeout
+    while True:
+        r = run(env, "upload-status", name, version)
+        if r.returncode != tr.STILL_RUNNING or time.monotonic() > end:
+            return r
+        time.sleep(0.2)
+
+
 def test_model_release_upload_end_to_end_for_pm(env, upload):
     _fake_model_release(env)
     r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472",
             MODEL_RELEASE_GIRDER_KEY=FAKE_KEY)
     assert r.returncode == 0, r.stderr
-    assert "uploading ['upload', '{}', '--api-key-file', '{}', '--api-url', " \
-           "'https://janus.example/api/v1']".format(upload["zip"], upload["key"]) in r.stdout
-    assert "key in env: False" in r.stdout and "key in argv: False" in r.stdout
+    assert "janus0-0.1.0.upload started detached" in r.stdout
+    assert "trillium-run upload-status janus0 0.1.0" in r.stdout
     rec = log_lines(env)[-1]
     assert rec["argv"] == ["model-release", "upload", "janus0", "0.1.0"] and rec["exit"] == 0
     assert rec["caller"] == "pm #472"
+    s = wait_upload(env)
+    assert s.returncode == 0 and "upload (janus0 0.1.0): done: finished, exit 0" in s.stdout
+    assert "uploading ['upload', '{}', '--api-key-file', '{}', '--api-url', " \
+           "'https://janus.example/api/v1']".format(upload["zip"], upload["key"]) in s.stdout
+    assert "key in env: False" in s.stdout and "key in argv: False" in s.stdout
+    assert (upload["out"] / "janus0-0.1.0.upload.exit").read_text() == "0\n"
     _assert_no_key(env, r)
+    _assert_no_key(env, s)
+    assert FAKE_KEY not in (upload["out"] / "janus0-0.1.0.upload.txt").read_text()
+
+
+def test_model_release_upload_passes_discard_upload_through(env, upload):
+    _fake_model_release(env)
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", "--discard-upload",
+            TRILLIUM_RUN_CALLER="pm #482")
+    assert r.returncode == 0, r.stderr
+    s = wait_upload(env)
+    assert s.returncode == 0
+    assert "'https://janus.example/api/v1', '--discard-upload']" in s.stdout
+    assert log_lines(env)[-2]["argv"][-1] == "--discard-upload"
+
+
+def test_discard_upload_is_the_pms_only(env, upload):
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", "--discard-upload",
+            TRILLIUM_RUN_CALLER="swe #482")
+    assert r.returncode == 2 and "only for the PM" in r.stderr
+    assert not env["ssh_log"].exists()
+
+
+def test_a_second_upload_while_one_runs_is_refused(env, upload):
+    tool = env["scratch"] / "asclepius/repo/tools/model-release"
+    tool.mkdir(parents=True)
+    gate = upload["out"] / "go"
+    (tool / "model-release").write_text(
+        "import os, sys, time\nprint('slow upload', flush=True)\n"
+        "while not os.path.exists({!r}):\n    time.sleep(0.05)\n".format(str(gate)))
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #482")
+    assert r.returncode == 0, r.stderr
+    s = run(env, "upload-status", "janus0", "0.1.0")
+    assert s.returncode == tr.STILL_RUNNING and ": running: running since" in s.stdout
+    again = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #482")
+    assert again.returncode == 2 and "is already running" in again.stdout
+    gate.write_text("")
+    s = wait_upload(env)
+    assert s.returncode == 0 and "slow upload" in s.stdout
+
+
+def test_upload_status_with_none_started_exits_1(env, upload):
+    r = run(env, "upload-status", "janus0", "0.1.0")
+    assert r.returncode == 1 and "upload (janus0 0.1.0): none: no " in r.stdout
+
+
+def test_upload_status_reports_the_uploads_own_exit_code(env, upload):
+    tool = env["scratch"] / "asclepius/repo/tools/model-release"
+    tool.mkdir(parents=True)
+    (tool / "model-release").write_text("import sys\nprint('refused')\nsys.exit(2)\n")
+    assert run(env, "model-release", "upload", "janus0", "0.1.0",
+               TRILLIUM_RUN_CALLER="pm #482").returncode == 0
+    s = wait_upload(env)
+    assert s.returncode == 2 and "finished, exit 2" in s.stdout and "refused" in s.stdout
+
+
+@pytest.mark.parametrize("argv", [
+    ["upload-status"], ["upload-status", "janus0"], ["upload-status", "janus0", "1.0"],
+    ["upload-status", "../x", "0.1.0"], ["upload-status", "janus0", "0.1.0", "x"],
+    ["upload-status", "janus0", "0.1.0;id"],
+])
+def test_upload_status_refusals(env, argv):
+    r = run(env, *argv)
+    assert r.returncode == 2
+    assert not env["ssh_log"].exists()
 
 
 def test_model_release_upload_with_the_real_tool_never_shows_the_key(env, upload):
@@ -441,9 +527,11 @@ def test_model_release_upload_with_the_real_tool_never_shows_the_key(env, upload
     (env["scratch"] / "asclepius").mkdir()
     (env["scratch"] / "asclepius/repo").symlink_to(ROOT)
     r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472")
-    assert r.returncode != 0 and "model-release upload: cannot read" in r.stdout, r.stdout
-    assert "trillium-run: REFUSE" not in r.stdout + r.stderr
+    assert r.returncode == 0 and "trillium-run: REFUSE" not in r.stdout + r.stderr, r.stdout
+    s = wait_upload(env)
+    assert s.returncode == 2 and "model-release upload: cannot read" in s.stdout, s.stdout
     _assert_no_key(env, r)
+    _assert_no_key(env, s)
 
 
 @pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o700, 0o660])

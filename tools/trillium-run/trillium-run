@@ -18,7 +18,9 @@ Agents call this; they never call ssh. It uses only a master connection the lead
     trillium-run result <name>                            one small result file (see RESULTS)
     trillium-run git-pull                                 the repository on Trillium, dev, --ff-only
     trillium-run model-release package <name>             package a model as a #444 bundle (#447)
-    trillium-run model-release upload <name> <version>    PM only (D72): upload the packaged bundle
+    trillium-run model-release upload <name> <version> [--discard-upload]
+                                                          PM only (D72): upload, detached (#482)
+    trillium-run upload-status <name> <version>           the detached upload, as check-status
 
 `check` starts on Trillium detached (setsid nohup), writes check.txt and check.exit there, and
 returns at once: a dropped connection no longer kills it. `check-status` exits with the check's own
@@ -34,6 +36,12 @@ with `--api-key-file` naming the config's MODEL_RELEASE_KEY_FILE, a file on Tril
 lead writes. Before running it checks there that the key file is a regular file owned by the user,
 not a symlink, mode 600 or 400, and that the zip is a plain file in MODEL_RELEASE_OUT; else exit 2.
 trillium-run never reads the key: it is never in argv, the environment, the output or the log.
+Then it starts the upload detached, like `check` (#482): output to <name>-<version>.upload.txt and
+the exit code to <name>-<version>.upload.exit in MODEL_RELEASE_OUT, so a dropped connection no
+longer leaves an upload running unseen; a second start while one runs is refused (exit 2).
+`upload-status <name> <version>` follows it with check-status's contract. `--discard-upload` (the
+PM only) deletes the one item the bundle's state file names, only once janus's sha256 of it is not
+the bundle's (tools/model-release/README.md).
 
 `collect` (D65 amended, 2026-12-25, #455) runs only when TRILLIUM_RUN_CALLER starts with "pm "; the
 launchers' own guards (ledger, one look, pins, the pred_fir list) still decide. 1-L's collect
@@ -95,6 +103,8 @@ PACKAGE_ENV = ("nnUNet_results", "nnUNet_preprocessed", "MODEL_RELEASE_OUT")
 MODEL_RELEASE_LEAD = {"tag"}
 # upload, the PM only (D72, #472): the caller label must start with this, as for collect.
 UPLOAD_CALLER = COLLECT_CALLER
+#: The one flag `model-release upload` takes through trillium-run (#482).
+UPLOAD_FLAGS = ("--discard-upload",)
 MODEL_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 # semver 2.0.0 without build metadata: src/modelrelease/spec.py's SEMVER_RE, the contract's.
 SEMVER_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -267,7 +277,7 @@ def _job_state(job):
         'if [ "$h" != "$(hostname)" ]; then state=elsewhere; '
         'info="started on $h at $since; this is $(hostname), so it cannot be checked from here"; '
         'elif [ "$p" -gt 0 ] && kill -0 "$p" 2>/dev/null && '
-        f'grep -qa {job}.exit "/proc/$p/cmdline"; then '
+        f'grep -qaF {job}.exit "/proc/$p/cmdline"; then '
         'state=running; info="running since $since, pid $p on $h"; '
         'else state=lost; '
         f'info="pid $p on $h (started $since) ended without writing {job}.exit: killed?"; '
@@ -277,15 +287,17 @@ def _job_state(job):
 _CHECK_STATE = _job_state("check")
 
 
-def _detached_check(cmd, out, job="check"):
+def _detached_check(cmd, out, job="check", status=None):
     """Start `cmd` on Trillium in its own session, detached from ssh, and return at once.
 
     Its output goes to <job>.txt and its exit code to <job>.exit (written last), so a dropped
-    connection no longer kills a check (or 1-F's collect) that outlives the connection (#439)."""
+    connection no longer kills a check (or 1-F's collect, or an upload) that outlives the
+    connection (#439, #482)."""
     o = shlex.quote(out)
     body = (f"{cmd} > {o}/{job}.txt 2>&1; "
             f"echo $? > {o}/{job}.exit.tmp && mv -f -- {o}/{job}.exit.tmp {o}/{job}.exit")
-    status = "check-status <launcher>" if job == "check" else f"{job}-status janus1f"
+    if status is None:
+        status = "check-status <launcher>" if job == "check" else f"{job}-status janus1f"
     return (f"o={o}; mkdir -p -- \"$o\" || exit 1; " + _job_state(job) +
             'case "$state" in running|elsewhere) '
             f'echo "trillium-run: REFUSE: a {job} is already running: $info" >&2; exit 2 ;; esac; '
@@ -297,8 +309,14 @@ def _detached_check(cmd, out, job="check"):
 
 
 def _check_status(name, conf, job="check"):
-    o = shlex.quote(remote_path(conf, CHECK_DIRS[name]))
-    return (f"o={o}; " + _job_state(job) + f'echo "{job} ({name}): $state: $info"; '
+    return _job_status(remote_path(conf, CHECK_DIRS[name]), name, job)
+
+
+def _job_status(out, label, job):
+    """The detached `job` in `out`: its state, the last 20 lines of <job>.txt, and its exit code
+    when done, 75 while running, else 1."""
+    o = shlex.quote(out)
+    return (f"o={o}; " + _job_state(job) + f'echo "{job} ({label}): $state: $info"; '
             f'if [ -f "$o/{job}.txt" ] && [ ! -L "$o/{job}.txt" ]; then '
             f'echo "--- last 20 lines of {job}.txt:"; tail -n 20 -- "$o/{job}.txt"; fi; '
             'case "$state" in done) exit "${code:-1}" ;; running|elsewhere) exit '
@@ -350,38 +368,67 @@ def _model_release_env(conf):
     return env
 
 
-def _model_release_upload(args, conf):
-    """D72 (#472): `model-release upload <name> <version>`, the PM only.
-
-    The remote command names the key file's path, never the key: trillium-run never reads it. On
-    Trillium it first refuses (exit 2) unless the key file is a regular file, no symlink, owned by
-    the user, mode 600 or 400, and the zip is a plain file inside MODEL_RELEASE_OUT."""
-    caller = os.environ.get("TRILLIUM_RUN_CALLER", "")
-    if not caller.startswith(UPLOAD_CALLER):
-        raise Refused("'model-release upload' runs only for the PM (TRILLIUM_RUN_CALLER "
-                      f"\"pm #<issue>\", D72), not '{caller or 'unlabelled'}'")
-    if len(args) != 3:
-        raise Refused("model-release upload takes: upload <name> <version>")
-    name, version = args[1], args[2]
+def _name_version(name, version):
     if not MODEL_NAME_RE.fullmatch(name):
         raise Refused(f"'{name}' is not a model name ([a-z][a-z0-9_-], at most 64)")
     if not SEMVER_RE.fullmatch(version):
         raise Refused(f"'{version}' is not a semver version (MAJOR.MINOR.PATCH[-pre])")
+
+
+def _release_out(conf):
+    """MODEL_RELEASE_OUT on Trillium, absolute."""
     env = _model_release_env(conf)
-    key_file, url = _model_release_upload_conf(conf)
-    if not key_file:
-        raise Refused("the config's [model_release] sets no MODEL_RELEASE_KEY_FILE; the lead "
-                      "creates the key file on Trillium and names it there (README)")
-    py = _model_release_python(conf) or "python3"
     repo = f"{conf['scratch']}/asclepius/repo"
     out = env.get("MODEL_RELEASE_OUT") or DEFAULT_RELEASE_OUT
     if not out.startswith("/"):
         out = f"{repo}/{out}"
     if ".." in out.split("/"):
         raise SystemExit("trillium-run: config [model_release] MODEL_RELEASE_OUT holds '..'")
+    return out.rstrip("/") or "/"
+
+
+def _upload_job(name, version):
+    """The detached upload's file stem in MODEL_RELEASE_OUT: <job>.txt, .exit, .pid (#482)."""
+    return f"{name}-{version}.upload"
+
+
+def _upload_status(args, conf):
+    if len(args) != 2:
+        raise Refused("upload-status takes: <name> <version>")
+    _name_version(*args)
+    return _job_status(_release_out(conf), " ".join(args), _upload_job(*args))
+
+
+def _model_release_upload(args, conf):
+    """D72 (#472): `model-release upload <name> <version> [--discard-upload]`, the PM only.
+
+    The remote command names the key file's path, never the key: trillium-run never reads it. On
+    Trillium it first refuses (exit 2) unless the key file is a regular file, no symlink, owned by
+    the user, mode 600 or 400, and the zip is a plain file inside MODEL_RELEASE_OUT. Then the
+    upload starts detached (#482), followed with `upload-status <name> <version>`."""
+    caller = os.environ.get("TRILLIUM_RUN_CALLER", "")
+    if not caller.startswith(UPLOAD_CALLER):
+        raise Refused("'model-release upload' runs only for the PM (TRILLIUM_RUN_CALLER "
+                      f"\"pm #<issue>\", D72), not '{caller or 'unlabelled'}'")
+    flags = args[3:]
+    if len(args) < 3 or len(flags) > 1 or any(f not in UPLOAD_FLAGS for f in flags):
+        raise Refused("model-release upload takes: upload <name> <version> [--discard-upload]")
+    name, version = args[1], args[2]
+    _name_version(name, version)
+    key_file, url = _model_release_upload_conf(conf)
+    if not key_file:
+        raise Refused("the config's [model_release] sets no MODEL_RELEASE_KEY_FILE; the lead "
+                      "creates the key file on Trillium and names it there (README)")
+    py = _model_release_python(conf) or "python3"
+    repo = f"{conf['scratch']}/asclepius/repo"
+    out = _release_out(conf)
     zip_name = f"{name}-{version}.zip"
-    cmd = [shlex.quote(py), "tools/model-release/model-release", "upload", '"$z"',
-           "--api-key-file", '"$k"'] + (["--api-url", shlex.quote(url)] if url else [])
+    # Run detached, in a fresh bash: it gets the paths themselves, not the outer shell's $z, $k.
+    cmd = [shlex.quote(py), "tools/model-release/model-release", "upload",
+           shlex.quote(f"{out}/{zip_name}"), "--api-key-file", shlex.quote(key_file)]
+    cmd += (["--api-url", shlex.quote(url)] if url else []) + list(flags)
+    job = _upload_job(name, version)
+    upload = (f"cd {shlex.quote(repo)} && unset {UPLOAD_KEY_ENV} && " + " ".join(cmd))
     refuse = 'echo "trillium-run: REFUSE: {}" >&2; exit 2'
     return (f"cd {shlex.quote(repo)} || exit 1; k={shlex.quote(key_file)}; "
             f"d={shlex.quote(out)}; z=\"$d\"/{shlex.quote(zip_name)}; "
@@ -396,13 +443,19 @@ def _model_release_upload(args, conf):
             'r=$(realpath -e -- "$z") && rd=$(realpath -e -- "$d") || exit 2; '
             'case "$r" in "$rd"/*) ;; *) '
             + refuse.format("$z resolves outside $d") + " ;; esac; "
-            f"unset {UPLOAD_KEY_ENV}; " + " ".join(cmd))
+            f"unset {UPLOAD_KEY_ENV}; "
+            + _detached_check(upload, out, job, f"upload-status {name} {version}"))
 
 
 def build(argv, conf):
     """argv (no shell string) -> the remote command. Raises Refused for anything not listed."""
     if argv and argv[0] == "model-release":
         return _model_release(argv[1:], conf)
+    if argv and argv[0] == "upload-status":
+        # As for model-release: the model name (janus0 is one) is not a data folder.
+        for word in argv[2:]:
+            _no_data(word)
+        return _upload_status(argv[1:], conf)
     for word in argv:
         _no_data(word)
     if not argv:

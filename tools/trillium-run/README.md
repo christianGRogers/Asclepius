@@ -87,11 +87,12 @@ inside **WSL**, and two small shims let agents call them from Windows.
 | `trillium-run result <name>` | one small result file from the list in `RESULTS` (`j1l/rule_t.sha256`, `janus1f/check.txt`, `janus1f/check.exit`, `janus1f/collect.txt`, `janus1f/collect.exit`, `janus1f/fitcheck-a1.json`, ...) |
 | `trillium-run git-pull` | `git pull --ff-only` of `$SCRATCH/asclepius/repo`, only on `dev`; prints the new HEAD |
 | `trillium-run model-release package <name>` | `python3 tools/model-release/model-release package <name>` in `$SCRATCH/asclepius/repo` (#447), with the config's `[model_release]` env, in the foreground (below) |
-| `trillium-run model-release upload <name> <version>` | **The PM only** (D72, #472): `model-release upload $MODEL_RELEASE_OUT/<name>-<version>.zip --api-key-file <MODEL_RELEASE_KEY_FILE> [--api-url <MODEL_RELEASE_API_URL>]` in `$SCRATCH/asclepius/repo`, after checking the key file and the zip on Trillium (below). The key never passes through trillium-run |
+| `trillium-run model-release upload <name> <version> [--discard-upload]` | **The PM only** (D72, #472): `model-release upload $MODEL_RELEASE_OUT/<name>-<version>.zip --api-key-file <MODEL_RELEASE_KEY_FILE> [--api-url <MODEL_RELEASE_API_URL>]` in `$SCRATCH/asclepius/repo`, after checking the key file and the zip on Trillium (below), **started detached** (#482). The key never passes through trillium-run |
+| `trillium-run upload-status <name> <version>` | the detached upload, as `check-status` does for the check: running, done (exit code), lost or none, then the last 20 lines of `<name>-<version>.upload.txt` (#482) |
 
 **Always refused** (exit 2): anything else; any argument naming a data folder (`icx4`, `janus0`, the sealed lists,
 `labels`, `imagesTr`, `nnUNet_raw`, `nnUNet_preprocessed`, `pred_fir`), except the model name of
-`model-release package` and `upload` (below); `model-release tag` (the *Model release* workflow tags);
+`model-release package`, `upload` and `upload-status` (below); `model-release tag` (the *Model release* workflow tags);
 `model-release upload` unless `TRILLIUM_RUN_CALLER` starts with `pm ` (D72); `s-train`,
 `s-look`, the 1-F identity check and every other one-time look (the lead runs those by hand); `collect` unless
 `TRILLIUM_RUN_CALLER` starts with `pm ` (D65 amended), and a 1-L `collect` without a well-formed sha256 or
@@ -209,7 +210,7 @@ has ruled releasable (D67, D69). It runs only when `TRILLIUM_RUN_CALLER` starts 
 anyone else it is refused before ssh. The PM then dispatches the *Model release* workflow to tag it.
 
 - `<name>` is a model name (as for `package`) and `<version>` a semver version (`MAJOR.MINOR.PATCH[-pre]`,
-  no `+build`), the contract's patterns. Nothing else is accepted, no flags.
+  no `+build`), the contract's patterns. The one flag accepted is `--discard-upload` (below).
 - The bundle is `$MODEL_RELEASE_OUT/<name>-<version>.zip` (`MODEL_RELEASE_OUT` unset: `model-release-out` in the
   repository, as `package`): it must be a plain file, no symlink, that resolves inside that folder.
 - The key file is the config's `MODEL_RELEASE_KEY_FILE` (an absolute path on Trillium, no `..`). Before running,
@@ -221,6 +222,36 @@ anyone else it is refused before ssh. The PM then dispatches the *Model release*
   as `--api-key-file`. `$MODEL_RELEASE_GIRDER_KEY` is unset before `upload` runs, so the key is in neither argv
   nor the environment, and `log.jsonl` records the command, with the path, never the key. `upload`'s own
   messages never contain it. The tests check this with a fake key.
+
+#### It runs detached, one at a time (#482)
+
+On 2026-12-26 the connection dropped at 55% of the Janus 1-L upload. trillium-run returned 3, but the upload
+kept running on Trillium; a second run after the new login uploaded into the same file at the same time, and
+the bytes on janus ended up interleaved from the two. So `upload` now runs like `check`:
+
+- after the checks above (in the foreground: a refusal still exits 2 at once), it starts `model-release upload`
+  in its own session (`setsid nohup`) and returns at once, exit 0: "<name>-<version>.upload started detached on
+  <node>, pid N". A dropped connection no longer touches it;
+- its output goes to `$MODEL_RELEASE_OUT/<name>-<version>.upload.txt`, its exit code to `<name>-<version>.upload.exit`
+  (written last), and `<name>-<version>.upload.pid` holds the node, pid and start time;
+- `trillium-run upload-status <name> <version>` prints `running`, `done` (`finished, exit N`), `lost`,
+  `elsewhere` or `none`, then the last 20 lines of the output. It exits with the upload's own code once it
+  finished, 75 while it runs (or runs on another login node), 1 for none or lost. Anyone may run it; it shows
+  progress and messages, never the key;
+- a second `upload` of the same bundle while one runs is refused (exit 2), here from the `.upload.pid` file, and
+  by `model-release upload` itself, which holds a lock on `<bundle>.upload.lock` for its whole run (exit 2: "an
+  upload of this bundle is still running on <host>, pid N, since T").
+
+The PM polls `upload-status` every few minutes and posts the output on the issue once it is `done`.
+
+#### A bad upload: `--discard-upload`
+
+If `upload-status` shows `model-release upload` refusing because janus's copy has another sha256 than the
+bundle (`tools/model-release/README.md`, "Recovering a bad upload"), the PM runs
+`trillium-run model-release upload <name> <version> --discard-upload` (detached too). It deletes only the item
+whose file the bundle's `.upload.json` names, and only after janus's sha256 of it is again found not to be the
+bundle's; a good copy, or an item the state file does not name, is never deleted. Then the PM runs the plain
+`upload` again, which uploads afresh.
 
 #### The lead creates the key file on Trillium (once)
 

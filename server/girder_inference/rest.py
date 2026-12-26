@@ -79,6 +79,7 @@ class InferenceResource(Resource):
         self.route('GET', ('models',), self.listModels)
         self.route('GET', ('models', ':name', ':version', 'download'), self.download)
         self.route('POST', ('models',), self.register)
+        self.route('GET', ('files', ':id', 'sha256'), self.fileSha256)
         self.route('PUT', ('models', ':name', ':version'), self.update)
         self.route('POST', ('users',), self.setUser)
 
@@ -195,6 +196,27 @@ class InferenceResource(Resource):
         logger.info('Inference Engine: %s registered %s@%s (sha256 %s)',
                     admin.get('login'), name, version, sha256)
         return releaseInfo(doc)
+
+    @access.user
+    @autoDescribeRoute(
+        Description('The sha256 of a stored file, read from the assetstore (Girder admins).')
+        .notes('For `model-release upload` (#482): before it reuses a file it uploaded '
+               'earlier, it checks that the bytes janus holds are its bundle. Reads the '
+               'whole file; nothing is stored or changed.')
+        .param('id', 'The Girder file id.', paramType='path')
+        .errorResponse('Not a Girder admin.', 403)
+        .errorResponse('No such file.', 404)
+    )
+    def fileSha256(self, id):
+        requireAdmin(self.getCurrentUser())
+        try:
+            file = File().load(id, force=True)
+        except Exception:
+            file = None
+        if file is None:
+            refuse(ERR_NO_FILE, f'No file {id}.', status=404)
+        return {'file_id': str(file['_id']), 'size': int(file.get('size') or 0),
+                'sha256': hashStoredFile(file)}
 
     @access.user
     @autoDescribeRoute(

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "girder-inference"
-version = "0.1.0"
+version = "0.2.0"
 description = "The Inference Engine model registry (D66): the inference-users group, released model bundles and their downloads, as a Girder 5 plugin separate from SegQueue14."
 requires-python = ">=3.10"
 license = { text = "MIT" }

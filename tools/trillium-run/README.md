@@ -196,6 +196,9 @@ in the foreground (packaging is a few minutes of hashing, well inside the connec
   identical entries: the 620 of D45, val the 10 lowest-id tuning cases), so no copy is needed.
   `models/janus1l.toml` names `fine_tuned_from = "janus0"` and `ja6_exception = "D69"` (D71); any JA6 case
   the guard lets through is listed in `janus1l-<version>.package.json`.
+  Dataset 718's `dataset.json` says `numTraining = 720` (the 620 plus the locked 100, predict only): the
+  TOML's `predict_only = "locked100"` makes `package` accept 620 + 100, refuse a ledger holding any locked
+  case, and record the list (count, ids sha256) in the package log (#480).
 - `model-release tag` is **always refused**: tagging runs in the *Model release* workflow. `model-release
   upload` is the PM's only (D72), below.
 

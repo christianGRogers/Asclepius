@@ -22,6 +22,11 @@ with the module, checked by ``manifest.checkUsable``) out of the child
 process and testable without nnU-Net. For the built-in ``argmax`` decoder it
 is a no-op that returns the worker's label path.
 
+On Slicer 5.8 (Python 3.9) the worker runs in the module's own Python 3.12 (D74):
+``requestFor(..., pythonExe=<its venv>, isolatedPython=True)``. The worker may use
+Python 3.10+; this module, and ``predict_worker``'s import-time code that
+``decodeOutputs`` uses in-process, stay 3.9-clean.
+
 ``StubRunner`` is the same runner with ``--stub``: same subprocess, same
 protocol, no torch. The widget uses it when ``INFERENCE_ENGINE_STUB_RUNNER=1``
 (``runnerFromEnvironment()``).
@@ -43,6 +48,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from . import decoders
 from . import predict_worker as _worker
+from . import standalone
 
 WORKER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "predict_worker.py")
 STUB_ENV = "INFERENCE_ENGINE_STUB_RUNNER"
@@ -80,7 +86,15 @@ class RunRequest:
     stubDelay: float = 0.0  # seconds the stub takes (tests, cancel)
     disableMirroring: bool = False  # faster, slightly less accurate (CPU)
     stepSize: float = 0.5
+    # How the worker combines folds (the decoder's ``foldEnsemble``): "nnunet" (nnU-Net's
+    # logit mean) or "softmax_mean" (one run per fold, softmax averaged as
+    # nnUNetv2_ensemble does; D69).
+    foldEnsemble: str = "nnunet"
+    float32Probabilities: bool = False
     extraEnv: Dict[str, str] = field(default_factory=dict)
+    # ``pythonExe`` is the module's own Python (D74, Slicer 5.8): the worker runs without
+    # Slicer's PYTHONHOME, PYTHONPATH and library paths (``standalone.workerEnv``).
+    isolatedPython: bool = False
 
 
 @dataclass
@@ -142,13 +156,17 @@ class Runner:
             cmd.append("--probabilities")
         if request.disableMirroring:
             cmd.append("--no-mirroring")
+        if request.foldEnsemble and request.foldEnsemble != "nnunet":
+            cmd += ["--fold-ensemble", request.foldEnsemble]
+        if request.float32Probabilities:
+            cmd.append("--float32-probabilities")
         if self.stub:
             cmd += ["--stub", "--stub-classes", str(max(1, int(request.stubClasses))),
                     "--stub-delay", str(float(request.stubDelay))]
         return cmd
 
     def buildEnv(self, request: RunRequest) -> Dict[str, str]:
-        env = dict(os.environ)
+        env = standalone.workerEnv() if request.isolatedPython else dict(os.environ)
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         # nnU-Net warns on import when these are unset; prediction does not use them.
@@ -355,10 +373,15 @@ def runnerFromEnvironment(env=None) -> Runner:
 
 
 def requestFor(inputPath: str, outputDir: str, cached, device: str,
-               pythonExe: Optional[str] = None) -> RunRequest:
-    """Build a RunRequest from a modelcache.CachedModel (duck typed: .modelFolder, .manifest)."""
+               pythonExe: Optional[str] = None, isolatedPython: bool = False) -> RunRequest:
+    """Build a RunRequest from a modelcache.CachedModel (duck typed: .modelFolder, .manifest).
+    ``pythonExe``/``isolatedPython``: the module's own Python on Slicer 5.8 (D74)."""
     m = cached.manifest
     decoder = decoders.get(m.decode)
+    try:
+        decoder.checkParams(getattr(m, "decode_params", None) or {})
+    except ValueError as exc:
+        raise RunError(str(exc)) from None
     labels = getattr(m, "labels", None) or {}
     try:
         stubClasses = max(int(k) for k in labels) if labels else 1
@@ -373,9 +396,15 @@ def requestFor(inputPath: str, outputDir: str, cached, device: str,
         device=device,
         needsProbabilities=bool(decoder.needsProbabilities),
         stubClasses=max(1, stubClasses),
+        # The decoder's run recipe (D69): how folds are combined, whether test-time
+        # mirroring runs, and the probabilities' precision.
+        disableMirroring=not getattr(decoder, "mirroring", True),
+        foldEnsemble=getattr(decoder, "foldEnsemble", "nnunet") or "nnunet",
+        float32Probabilities=bool(getattr(decoder, "float32Probabilities", False)),
     )
     if pythonExe:
         req.pythonExe = pythonExe
+    req.isolatedPython = bool(isolatedPython)
     return req
 
 

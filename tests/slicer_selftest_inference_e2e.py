@@ -17,14 +17,18 @@ by the fake Girder + inference server of ``tests/inference_fake.py``. Through
   run on a synthetic volume, loaded as a segmentation with the manifest's labels and
   colours on the input's grid.
 
-  - With ``INFERENCE_E2E_REAL_RUN=1`` (the Linux jobs) PyTorch (CPU) and the manifest's
-    nnU-Net are installed into Slicer with the module's own Set up plans
-    (``device.torchInstallPlan``, ``nnunetInstallPlan``), and nnU-Net really runs: the
-    labels must match the synthetic truth (Dice). Where Slicer's Python is older than
-    3.10 (Slicer 5.8), the module refuses to run models at all (D68): that expected
-    refusal is checked (no Set up is attempted), and the run falls back to the stub
-    runner.
-  - Otherwise (macOS) the stub runner (``INFERENCE_ENGINE_STUB_RUNNER=1``) runs in a real
+  - With ``INFERENCE_E2E_REAL_RUN=1`` PyTorch (CPU) and the manifest's nnU-Net are
+    installed with the module's own Set up plans (``logic.installPlans``), and nnU-Net
+    really runs: the labels must match the synthetic truth (Dice). Where Slicer's Python
+    is older than 3.10 (Slicer 5.8), or Slicer runs as Intel under Rosetta on an
+    Apple-silicon Mac (PyTorch for Intel Macs stops at 2.2, and a safe load needs 2.4),
+    Set up first installs the module's own Python 3.12
+    (D74, ``standalone.py``: pinned download, sha256, venv), PyTorch and nnU-Net go into
+    it, and the worker runs in it; a second Set up of it downloads nothing, and Remove
+    deletes it at the end. Elsewhere they go into Slicer's Python, as before.
+  - An Intel Mac cannot run models (PyTorch 2.2 is its last): the plain refusal is
+    checked, with no Set up, and the run falls back to the stub runner.
+  - Otherwise the stub runner (``INFERENCE_ENGINE_STUB_RUNNER=1``) runs in a real
     subprocess on the real cached model.
 * **Step 6:** the release is deprecated on the server; the module's list hides it unless
   "Show older models".
@@ -78,27 +82,42 @@ def _importModule():
     return module
 
 
+def _standalone():
+    from InferenceEngineLib import standalone
+
+    return standalone
+
+
 def _dice(a, b):
     a, b = a.astype(bool), b.astype(bool)
     return 2.0 * float((a & b).sum()) / max(1, int(a.sum() + b.sum()))
 
 
 def _setUp(logic, manifest):
-    """Install PyTorch (CPU) and the manifest's nnU-Net into Slicer with the module's own
-    plans. Returns ``(ok, detail)``."""
-    from InferenceEngineLib import device, runner
+    """Install PyTorch (CPU) and the manifest's nnU-Net with the module's own plans, after
+    the module's own Python where Slicer's is too old (D74). Returns ``(ok, detail)``."""
+    from InferenceEngineLib import device, standalone
 
     info = logic.detectDevice(refresh=True)
     say("  device before Set up:", info.summary() if info else None)
-    py = runner.defaultPythonExe()
     lines = []
-    plans = [device.torchInstallPlan(info, backend="cpu", usePyTorchUtils=False),
-             device.nnunetInstallPlan(manifest.nnunet_version, info)]
+    plans = [plan for plan in logic.installPlans(info, manifest, backend="cpu")
+             if plan.needed]
     started = time.time()
     try:
         for plan in plans:
             say("  Set up:", plan.description)
-            plan.run(py, lines.append)
+            if plan.kind == "standalone":
+                # As the panel does it: logic.installStandalone, then pip with its Python.
+                python = logic.installStandalone(lines.append)
+                say("  module's own Python:", python, "({:.0f} s)".format(
+                    time.time() - started))
+                continue
+            if plan.kind == "pytorchutils":
+                plan.kind = "pip"   # CI has no SlicerPyTorch; the pip route is the test
+            plan.run(logic.workerPython(), lines.append, env=logic.workerEnv())
+    except standalone.StandaloneError:
+        return False, "{} | {}".format(logic.standaloneFailure(), " | ".join(lines[-3:]))
     except device.InstallError as exc:
         why = [line for line in lines if "No matching distribution" in line
                or "Requires-Python" in line]
@@ -144,7 +163,8 @@ def run():
         check("an outsider is refused (not_an_inference_user)",
               refused == "not_an_inference_user" and not outsider.hasAccess, refused)
 
-        logic = module.InferenceEngineLogic(cacheRoot=os.path.join(tmp, "cache"))
+        logic = module.InferenceEngineLogic(cacheRoot=os.path.join(tmp, "cache"),
+                                            pythonRoot=os.path.join(tmp, "python"))
         logic.connect(server.url, "mona", "mona-pw")
         check("a member of inference-users logs in", logic.hasAccess)
         shown = logic.refreshModels(False)
@@ -165,27 +185,48 @@ def run():
 
         realRun = os.environ.get("INFERENCE_E2E_REAL_RUN") == "1"
         real = False
-        if realRun:
+        own = logic.usesStandalone()
+        os.environ[STUB_ENV] = "0"
+        intelMac = _standalone().intelMac()
+        if realRun and intelMac:
+            # PyTorch stopped at 2.2 for Intel Macs; loading a model safely needs 2.4. The
+            # module says so before any Set up, and the run falls back to the stub runner.
+            reason = logic.pythonBlockedReason()
+            check("expected refusal: an Intel Mac is told plainly that models cannot run, "
+                  "with no Set up; stub run instead",
+                  reason == _standalone().INTEL_MAC_TEXT
+                  and logic.missingForRun(cached.manifest) == reason, reason, show=True)
+        elif realRun:
             say("Real run requested.", INSTALL_TIMEOUT_NOTE)
-            if sys.version_info < (3, 10):
-                # D68: the module refuses plainly, before any pip, on a Slicer this old.
-                from InferenceEngineLib import device
-
-                os.environ[STUB_ENV] = "0"
-                reason = logic.pythonBlockedReason()
+            if own:
+                # D74: no "too old" refusal; Set up offers the module's own Python first.
                 missing = logic.missingForRun(cached.manifest)
-                refusal = (reason == device.pythonTooOldReason() and bool(reason)
-                           and "3.10 or newer" in reason
-                           and "Slicer ({} or newer)".format(device.CURRENT_SLICER) in reason
-                           and missing == reason)
-                check("expected refusal (D68): Slicer with Python {} is told it is too old "
-                      "to run models, with no Set up; stub run instead".format(
-                          sys.version.split()[0]), refusal, reason or missing, show=True)
-            else:
-                ok, detail = _setUp(logic, cached.manifest)
-                check("Set up installs PyTorch (CPU) and nnU-Net {} into Slicer".format(
-                    cached.manifest.nnunet_version), ok, detail, show=True)
-                real = ok
+                check("Slicer with Python {} (under Rosetta: {}) is not refused; Set up "
+                      "installs Python {} for models first (D74)".format(
+                          sys.version.split()[0], _standalone().runningUnderRosetta(),
+                          _standalone().PYTHON_VERSION),
+                      logic.usesStandalone() and logic.pythonBlockedReason() == ""
+                      and logic.standaloneMissing() and "Python 3.12" in missing,
+                      missing, show=True)
+            ok, detail = _setUp(logic, cached.manifest)
+            check("Set up installs PyTorch (CPU) and nnU-Net {} into {}".format(
+                cached.manifest.nnunet_version,
+                "the module's own Python" if own else "Slicer"), ok, detail, show=True)
+            real = ok
+            if ok and own:
+                python = logic.workerPython() or ""
+                check("  the worker's Python is the module's own, under its folder",
+                      os.path.normcase(os.path.abspath(python)).startswith(
+                          os.path.normcase(os.path.abspath(logic.pythonRoot))), python)
+                info = logic.detectDevice(refresh=True)
+                check("  and PyTorch and nnU-Net are found in it", info is not None
+                      and info.torchInstalled and info.nnunetVersion
+                      == cached.manifest.nnunet_version,
+                      info.summary() if info else None, show=True)
+                again = time.time()
+                logic.installStandalone(lambda line: None)
+                check("  a second Set up of it downloads nothing ({:.1f} s)".format(
+                    time.time() - again), time.time() - again < 30)
         os.environ[STUB_ENV] = "0" if real else "1"
         say("Run:", "real nnU-Net on the CPU" if real else "stub runner (no nnU-Net)")
 
@@ -220,6 +261,12 @@ def run():
         check("the image went nowhere: every request was a GET",
               all(r.get("method") == "GET" for r in server.requests),
               [(r.get("method"), r.get("path")) for r in server.requests])
+
+        if real and own:
+            logic.removeStandalone()
+            check("Remove deletes the module's own Python",
+                  not os.path.exists(logic.pythonRoot) and logic.workerPython() is None
+                  and logic.standaloneMissing(), logic.pythonRoot)
 
         # ---- Step 6: deprecation hides the model.
         bundle.status = "deprecated"

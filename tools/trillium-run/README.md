@@ -87,10 +87,12 @@ inside **WSL**, and two small shims let agents call them from Windows.
 | `trillium-run result <name>` | one small result file from the list in `RESULTS` (`j1l/rule_t.sha256`, `janus1f/check.txt`, `janus1f/check.exit`, `janus1f/collect.txt`, `janus1f/collect.exit`, `janus1f/fitcheck-a1.json`, ...) |
 | `trillium-run git-pull` | `git pull --ff-only` of `$SCRATCH/asclepius/repo`, only on `dev`; prints the new HEAD |
 | `trillium-run model-release package <name>` | `python3 tools/model-release/model-release package <name>` in `$SCRATCH/asclepius/repo` (#447), with the config's `[model_release]` env, in the foreground (below) |
+| `trillium-run model-release upload <name> <version>` | **The PM only** (D72, #472): `model-release upload $MODEL_RELEASE_OUT/<name>-<version>.zip --api-key-file <MODEL_RELEASE_KEY_FILE> [--api-url <MODEL_RELEASE_API_URL>]` in `$SCRATCH/asclepius/repo`, after checking the key file and the zip on Trillium (below). The key never passes through trillium-run |
 
 **Always refused** (exit 2): anything else; any argument naming a data folder (`icx4`, `janus0`, the sealed lists,
 `labels`, `imagesTr`, `nnUNet_raw`, `nnUNet_preprocessed`, `pred_fir`), except the model name of
-`model-release package` (below); `model-release upload` and `model-release tag` (the lead's); `s-train`,
+`model-release package` and `upload` (below); `model-release tag` (the *Model release* workflow tags);
+`model-release upload` unless `TRILLIUM_RUN_CALLER` starts with `pm ` (D72); `s-train`,
 `s-look`, the 1-F identity check and every other one-time look (the lead runs those by hand); `collect` unless
 `TRILLIUM_RUN_CALLER` starts with `pm ` (D65 amended), and a 1-L `collect` without a well-formed sha256 or
 a 1-F `collect` with any argument; a log or result that is a symlink,
@@ -123,18 +125,120 @@ in the foreground (packaging is a few minutes of hashing, well inside the connec
 - `<name>` is a model name (`[a-z][a-z0-9_-]`, at most 64 characters), the stem of `models/<name>.toml`. It is the
   one argument not checked for data-folder words, because a model may be named like one: `janus0` is the first.
   `model-release` and `package` themselves are still checked, and nothing else is accepted after the name.
-- The env comes from the config's `[model_release]` table, which accepts only `nnUNet_results`,
-  `nnUNet_preprocessed`, `MODEL_RELEASE_OUT` and `MODEL_RELEASE_PYTHON`. `MODEL_RELEASE_PYTHON`, if set, is the
-  interpreter used instead of `python3` and must be an absolute path:
+- The env comes from the config's `[model_release]` table, the one table for both `package` and `upload`. It
+  accepts only `nnUNet_results`, `nnUNet_preprocessed`, `MODEL_RELEASE_OUT` and `MODEL_RELEASE_PYTHON` (used by
+  `package`), and `MODEL_RELEASE_KEY_FILE` and `MODEL_RELEASE_API_URL` (used only by `upload`, the PM's, D72,
+  below). `MODEL_RELEASE_PYTHON`, if set, is the interpreter used instead of `python3` and must be an absolute
+  path:
 
   ```toml
   [model_release]
   nnUNet_results = "/scratch/<user>/janus0/nnunet_results"
+  nnUNet_preprocessed = "/scratch/<user>/janus0_ledger"
   MODEL_RELEASE_OUT = "/scratch/<user>/model-release"
   MODEL_RELEASE_PYTHON = "/scratch/<user>/venv/bin/python"
+  MODEL_RELEASE_KEY_FILE = "/home/<user>/.config/asclepius/janus-admin.key"   # upload only
+  # MODEL_RELEASE_API_URL = "https://janus.bradensbay.com/api/v1"           # upload only; the default
   ```
-- `model-release upload` and `model-release tag` are **always refused**: a model is released only on the lead's
-  word, and the lead runs those.
+- **Janus 0 (D71, #469).** Its `package` values in that table on Trillium (the key file lines are as above):
+
+  ```toml
+  [model_release]
+  nnUNet_results = "/scratch/croger/janus0/nnunet_results"        # what janus1l reads as $J0/nnunet_results
+  nnUNet_preprocessed = "/scratch/croger/janus0_ledger"           # holds Dataset715_ICX4/splits_final.json
+  MODEL_RELEASE_OUT = "/scratch/croger/model-release"
+  ```
+
+  `[ledger] splits` in `models/janus0.toml` is `Dataset715_ICX4/splits_final.json`, read relative to
+  `nnUNet_preprocessed`. `package` takes no `--splits` through `trillium-run`, so the ledger must be at
+  `$nnUNet_preprocessed/Dataset715_ICX4/splits_final.json`. The folder must be named `Dataset715_ICX4` (the
+  ledger-is-this-model's check), and the file must name exactly `numTraining` cases from Janus 0's own
+  `dataset.json` in the trainer folder (640: ImageCAS-X train 560 + val 80).
+
+  `$SCRATCH/janus0` is Step T's copy: `nnunet_results` and the files its `SHA256SUMS` lists. It holds no
+  `nnunet_preprocessed`. The icx4 run's `prepare.py` wrote the ledger as
+  `<workdir>/nnunet_preprocessed/Dataset715_ICX4/splits_final.json`. If that file still exists on Trillium,
+  copy it into the folder above. Whichever file you use, its sha256 must be
+  `6b40dc23adc4296bc9ec4c94317aeaf15b5669fc0b611747d04583a72c6895c8`.
+
+  If there is no copy, write the file the way `trillium/icx4/lib/prepare.py` does: one fold, the sorted
+  ImageCAS-X train and val. Write it from `trillium-results/icx14/results/splits.json`, which is in the
+  repository. `trillium-run` writes no files, so the lead runs this by hand on Trillium:
+
+  ```sh
+  mkdir -p /scratch/croger/janus0_ledger/Dataset715_ICX4
+  cd $SCRATCH/asclepius/repo && python3 -c "import json; d = json.load(open('trillium-results/icx14/results/splits.json')); \
+    json.dump([{'train': sorted(d['train']), 'val': sorted(d['val'])}], \
+    open('/scratch/croger/janus0_ledger/Dataset715_ICX4/splits_final.json', 'w'))"
+  sha256sum /scratch/croger/janus0_ledger/Dataset715_ICX4/splits_final.json   # 6b40dc23...6895c8
+  grep numTraining /scratch/croger/janus0/nnunet_results/Dataset715_ICX4/nnUNetTrainerICX4__nnUNetResEncUNetPlans_60G_iso05__3d_fullres/dataset.json   # 640
+  ```
+
+  `package` checks the count itself: 640 names against `numTraining`, and it refuses any other count. In this
+  repository, the release guard on that ledger refuses 160 of the 640 (the JA6 cases) without the exception.
+  With `ja6_exception = "D67"` all 640 pass, and the 160 are listed under `ja6_exception` in
+  `janus0-<version>.package.json`.
+
+- **Janus 1-L (D69, D73, #475).** Its `package` values in the same table are 1-L's Dataset 718 folders, from
+  `trillium/janus1l`'s config: the launcher works in `JANUS1L_WORK` (default `$SCRATCH/j1l`) and sets
+  `nnUNet_results` and `nnUNet_preprocessed` to `nnunet_results` and `nnunet_preprocessed` there
+  (`janus1l.prepare.paths`). With the default work folder:
+
+  ```toml
+  [model_release]
+  nnUNet_results = "/scratch/croger/j1l/nnunet_results"           # Dataset718_Janus1L/nnUNetTrainer_janus1l__...
+  nnUNet_preprocessed = "/scratch/croger/j1l/nnunet_preprocessed" # holds Dataset718_Janus1L/splits_final.json
+  MODEL_RELEASE_OUT = "/scratch/croger/model-release"
+  ```
+
+  The table holds one model's folders at a time: switch these two lines between Janus 0 and Janus 1-L before
+  each `package`. Its ledger is `Dataset718_Janus1L/splits_final.json`, written by `janus1l prepare` (two
+  identical entries: the 620 of D45, val the 10 lowest-id tuning cases), so no copy is needed.
+  `models/janus1l.toml` names `fine_tuned_from = "janus0"` and `ja6_exception = "D69"` (D71); any JA6 case
+  the guard lets through is listed in `janus1l-<version>.package.json`.
+- `model-release tag` is **always refused**: tagging runs in the *Model release* workflow. `model-release
+  upload` is the PM's only (D72), below.
+
+### `model-release upload` (the PM only, D72)
+
+`trillium-run model-release upload <name> <version>` uploads a bundle that `package` wrote, for a model the lead
+has ruled releasable (D67, D69). It runs only when `TRILLIUM_RUN_CALLER` starts with `pm ` (as `collect`); for
+anyone else it is refused before ssh. The PM then dispatches the *Model release* workflow to tag it.
+
+- `<name>` is a model name (as for `package`) and `<version>` a semver version (`MAJOR.MINOR.PATCH[-pre]`,
+  no `+build`), the contract's patterns. Nothing else is accepted, no flags.
+- The bundle is `$MODEL_RELEASE_OUT/<name>-<version>.zip` (`MODEL_RELEASE_OUT` unset: `model-release-out` in the
+  repository, as `package`): it must be a plain file, no symlink, that resolves inside that folder.
+- The key file is the config's `MODEL_RELEASE_KEY_FILE` (an absolute path on Trillium, no `..`). Before running,
+  trillium-run checks **on Trillium** that it is a regular file, not a symlink, owned by the user, and mode `600`
+  or `400`. Otherwise it refuses (exit 2) and nothing is uploaded.
+- `MODEL_RELEASE_API_URL`, if set, is passed as `--api-url` and must be `https://` (no login, query or fragment);
+  unset, `upload` uses its own default (janus).
+- **The key never appears anywhere.** trillium-run never reads the file: only its path is in the command, passed
+  as `--api-key-file`. `$MODEL_RELEASE_GIRDER_KEY` is unset before `upload` runs, so the key is in neither argv
+  nor the environment, and `log.jsonl` records the command, with the path, never the key. `upload`'s own
+  messages never contain it. The tests check this with a fake key.
+
+#### The lead creates the key file on Trillium (once)
+
+The key is a Girder **admin** API key from janus (in Girder: your account, *API keys*, create one). Only the lead
+writes the file, and the PM never sees, holds or asks for the key. Keep it out of every shell history: read it
+with `read -rs` (nothing echoed, nothing in the history) and write it with `printf`, a shell builtin, so it never
+appears in a process list either. In a Trillium login shell:
+
+```sh
+umask 077
+mkdir -p ~/.config/asclepius
+read -rs -p "Girder admin API key: " K; echo
+printf '%s\n' "$K" > ~/.config/asclepius/janus-admin.key
+unset K
+chmod 600 ~/.config/asclepius/janus-admin.key
+ls -l ~/.config/asclepius/janus-admin.key      # -rw------- <you>; never cat it
+```
+
+Then set `MODEL_RELEASE_KEY_FILE` to that path in the `[model_release]` table of the config on the lead's
+computer. To revoke, delete the API key in Girder and remove the file (`rm`); a replaced key is written the same
+way.
 
 ### Exit codes
 

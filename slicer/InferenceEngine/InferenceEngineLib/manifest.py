@@ -229,6 +229,8 @@ class Manifest:
     license: str
     model_card: str
     files: Dict[str, str]
+    #: The decoder's parameters (``decode_params``, optional; D69), e.g. ``{"t": 0.35}``.
+    decode_params: Dict[str, Any] = field(default_factory=dict)
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
@@ -292,6 +294,11 @@ def parseManifest(d: Any) -> Manifest:
     checkpoint = _text(d.get("checkpoint")) or "checkpoint_final.pth"
     if "/" in checkpoint or "\\" in checkpoint or checkpoint in (".", ".."):
         raise ManifestError("The checkpoint {!r} must be a file name.".format(checkpoint))
+    decodeParams = d.get("decode_params")
+    if decodeParams is None:
+        decodeParams = {}
+    if not isinstance(decodeParams, dict):
+        raise ManifestError("The model's decoder settings (decode_params) are not an object.")
     modelCard = _text(d.get("model_card")) or MODEL_CARD_PATH
     if modelCard != MODEL_CARD_PATH:
         raise ManifestError("The model card must be {}, not {!r}.".format(
@@ -320,6 +327,7 @@ def parseManifest(d: Any) -> Manifest:
         license=_text(d.get("license")),
         model_card=modelCard,
         files=_files(_require(d, "files")),
+        decode_params=dict(decodeParams),
         raw=dict(d),
     )
     _checkExactFiles(manifest)
@@ -341,8 +349,12 @@ def _checkExactFiles(m: Manifest) -> None:
                 ", ".join(extra[:3])))
 
 
-def checkUsable(m: Manifest, moduleVersion: str, knownDecoders: Iterable[str]) -> None:
-    """Refuse a model this module cannot run. Raises ``ManifestError``."""
+def checkUsable(m: Manifest, moduleVersion: str, knownDecoders: Iterable[str],
+                paramProblems=None) -> None:
+    """Refuse a model this module cannot run. Raises ``ManifestError``.
+
+    ``paramProblems(decode, decode_params)``, when given (``decoders.paramProblems``),
+    lists what is wrong with the manifest's decoder parameters; any problem refuses."""
     known = list(knownDecoders or [])
     if m.decode not in known:
         raise ManifestError(
@@ -353,6 +365,11 @@ def checkUsable(m: Manifest, moduleVersion: str, knownDecoders: Iterable[str]) -
             "{} {} needs Inference Engine {} or newer; this is {}. Update the module "
             "to use it.".format(m.displayTitle, m.version, m.min_module_version,
                                 moduleVersion))
+    if paramProblems is not None:
+        problems = list(paramProblems(m.decode, m.decode_params) or [])
+        if problems:
+            raise ManifestError("{} {} has decoder settings this module cannot use: {}."
+                                .format(m.displayTitle, m.version, "; ".join(problems)))
 
 
 @dataclass

@@ -193,7 +193,7 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu torch
           pip install "nnunetv2==2.8.1"
       - name: Launcher and trainer tests
-        run: pytest -q -rs --junitxml=junit-janus1l.xml tests/test_janus1l.py tests/test_finetune.py tests/test_ppinputs.py tests/test_inference_bundle_nnunet.py
+        run: pytest -q -rs --junitxml=junit-janus1l.xml tests/test_janus1l.py tests/test_finetune.py tests/test_ppinputs.py tests/test_inference_bundle_nnunet.py tests/test_inference_janus1l_nnunet.py
       - name: Fail if any of these skipped
         if: always()
         run: |

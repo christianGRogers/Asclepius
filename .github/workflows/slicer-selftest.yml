@@ -40,9 +40,10 @@
 # test (#448) inside Slicer 5.8.1 and the current release, on Linux, Apple
 # Silicon and Intel macOS: tests/slicer_selftest_inference_e2e.py, against the
 # installed module, with the REAL toy nnU-Net model that `inference-e2e-bundle`
-# trains (cached) and packages with model-release. On Linux the module's own
-# Set up installs PyTorch (CPU) and nnU-Net into Slicer and nnU-Net really runs;
-# on macOS the stub runner runs on the real cached model. It runs with the
+# trains (cached) and packages with model-release. On every runner the module's
+# own Set up installs PyTorch (CPU) and nnU-Net and nnU-Net really runs: into
+# Slicer's Python on the current release, and on Slicer 5.8.1 (Python 3.9) into
+# the module's own Python 3.12, which Set up downloads first (D74). It runs with the
 # Inference Engine suite (suite=inference or all).
 #
 # What only this job can catch (see tests/slicer_selftest.py):
@@ -675,7 +676,7 @@ jobs:
         runner: [ubuntu-24.04, macos-15, macos-15-intel]
         slicer: ["5.8.1", "release"]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       SLICER_VERSION: ${{ matrix.slicer }}
     steps:
@@ -726,9 +727,10 @@ jobs:
         env:
           INFERENCE_SELFTEST_OUT: ${{ github.workspace }}/selftest-inference-e2e.txt
           INFERENCE_E2E_BUNDLE: ${{ runner.temp }}/e2e-bundle/e2etoy-0.1.0.zip
-          # Real nnU-Net on Linux (installed into Slicer by the module's Set up); the stub
-          # runner on macOS.
-          INFERENCE_E2E_REAL_RUN: ${{ runner.os == 'Linux' && '1' || '0' }}
+          # Real nnU-Net everywhere (D74, #476): installed by the module's Set up, into
+          # Slicer's Python on the current release, into the module's own Python 3.12 on
+          # Slicer 5.8.1 (Python 3.9).
+          INFERENCE_E2E_REAL_RUN: "1"
         run: |
           MODULES="$HOME/InferenceEngine/lib/Slicer-5.8/qt-scripted-modules"
           export INFERENCE_SELFTEST_INSTALLED="$MODULES"

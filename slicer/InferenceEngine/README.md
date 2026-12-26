@@ -4,19 +4,19 @@ A 3D Slicer module that runs a released Bradensbay model on a CT, **on your own
 computer**. The CT never leaves the computer: the module downloads the model and
 runs it locally. It never uploads an image.
 
-The contract it follows is issue #444 (D66). The module is version 0.1.0.
+The contract it follows is issue #444 (D66). The module is version 0.3.0.
 
 ## Install
 
-**Use the current Slicer, 5.12** (from download.slicer.org). Running a model needs a
-Slicer whose Python is 3.10 or newer, because nnU-Net 2.8.1 needs it (D68). Slicer 5.12
-ships Python 3.12; Slicer 5.8 ships 3.9. On an older Slicer the module still opens, but
-says plainly that this Slicer is too old to run models and offers no **Set up**.
-SegQueue14 keeps its own minimum.
+**Slicer 5.8 or newer** (from download.slicer.org). Models run with nnU-Net 2.8.1,
+which needs Python 3.10 or newer. Slicer 5.12 ships Python 3.12 and uses its own. Slicer
+5.8 ships Python 3.9, so there **Set up** first downloads a separate Python 3.12 for the
+module (about 35 MB, D74) and runs models with it; the rest of the module still runs in
+Slicer's Python. See [CPU or GPU](#cpu-or-gpu).
 
 1. Download `InferenceEngine-<version>-Slicer-5.8.zip` from the newest
    `inference-v<version>` release on GitHub. On macOS, use `-macOS.zip`. The
-   file name says 5.8, the oldest Slicer the module opens in; install it in 5.12.
+   file name says 5.8, the oldest Slicer the module runs in; it works in 5.12 too.
 2. Unzip it, and in Slicer open **Edit > Application Settings > Modules**.
    Add the unzipped `qt-scripted-modules` folder to **Additional module paths**,
    then restart Slicer.
@@ -91,9 +91,23 @@ code. So, besides the sha256 checks, the module:
   - PyTorch through Slicer's PyTorch extension if you have it, otherwise pip
     with the CUDA or CPU wheel that matches your NVIDIA driver;
   - the exact nnU-Net v2 version the model names.
-- On a Slicer whose Python is older than 3.10 (Slicer 5.8), there is no **Set up**:
-  the device line says the Slicer is too old to run models and names the current
-  release. Install Slicer 5.12 and add the module to it.
+- **Slicer 5.8** (Python 3.9, too old for nnU-Net 2.8.1): **Set up** first installs a
+  Python 3.12 of the module's own (D74), then PyTorch and nnU-Net into it, and the
+  runs use it. That Python is python-build-standalone's CPython, pinned by release
+  and sha256 for Windows x64, macOS (Apple silicon, and Intel for completeness) and
+  Linux x86_64. The
+  download is checked against that sha256 before anything is unpacked; a file that
+  fails is deleted and never run. It lives in Slicer's cache folder under
+  `InferenceEngine/python`. An interrupted Set up continues where it stopped, and a
+  finished one is not repeated. **Remove the models' Python** (under the device
+  line) deletes that folder, with its PyTorch and nnU-Net; Set up installs it again.
+  On an Apple-silicon Mac it is the Apple-silicon Python, even though Slicer itself
+  runs as Intel there, and the same happens on Slicer 5.12 on an Apple-silicon Mac:
+  PyTorch for Slicer's Intel Python stops at 2.2. Elsewhere Slicer 5.12 needs none of
+  this: it uses its own Python.
+- **Intel Macs cannot run models.** Loading a model safely needs PyTorch 2.4 or newer
+  (see [Why the checkpoint is scanned](#why-the-checkpoint-is-scanned)), and PyTorch
+  stopped at 2.2 for Intel Macs. The device line says so and offers no **Set up**.
 - Setting up downloads about 2 GB and can take several minutes. Its output is
   under **Details**.
 - **macOS runs on the CPU**: PyTorch has no NVIDIA GPU support there.
@@ -113,6 +127,8 @@ code. So, besides the sha256 checks, the module:
 | This model's files are damaged or incomplete | A file failed its check (which one is under **Details**). For a new download, press **Run** to try again. For a downloaded model, delete it under **Downloaded models** first. If it happens again, tell the project lead. |
 | The model's checkpoint holds more than weights | The checkpoint failed the safety check and was not loaded. Tell the project lead. |
 | NVIDIA GPU requested, but ... running on the CPU | PyTorch cannot use the GPU, or it has too little memory for this model. Install the GPU build of PyTorch, or run on the CPU. |
+| Models cannot run on a Mac with an Intel processor | PyTorch has no version for Intel Macs that loads models safely. Use a Mac with Apple silicon, or a Windows or Linux computer. |
+| This Slicer's Python is 3.9, too old to run models, and setting up the module's own Python failed | Slicer 5.8 only. The message says which step failed. Check your internet connection and press **Set up** again: it continues where it stopped. If the downloaded Python failed its check, it was deleted; press **Set up** to download it again, and if that repeats, tell the project lead. Or install Slicer 5.12, which needs no separate Python. |
 | The run failed | Open **Details** for the last lines of nnU-Net's output. A run on the CPU can take many minutes, and a large CT needs plenty of memory. |
 
 ## For developers
@@ -120,12 +136,29 @@ code. So, besides the sha256 checks, the module:
 - **Tests:**
   - `pytest tests/test_inference_*.py` runs without Slicer, against a fake
     server and a tiny fake model (`tests/inference_fake.py`);
-  - `tests/slicer_selftest_inference.py` runs inside Slicer, in CI.
+  - `tests/slicer_selftest_inference.py` runs inside Slicer, in CI;
+  - `tests/slicer_selftest_inference_e2e.py` runs a real prediction inside Slicer
+    5.8.1 (through the module's own Python) and the current release, on Linux and
+    macOS, in CI.
 - **Library:** `InferenceEngineLib/`.
   - `client.py`, `savedlogin.py`, `manifest.py` and `modelcache.py` handle
     login, models and the cache.
   - `device.py`, `runner.py`, `predict_worker.py` and `decoders.py` handle the
     device and the run.
+  - `standalone.py` installs the module's own Python 3.12 on Slicer 5.8 (D74):
+    the pins (`PINS`), the resumable download, the sha256 check, the checked
+    unpack and the venv. To move to a newer python-build-standalone release, change
+    `PBS_RELEASE`, `PYTHON_VERSION` and the four sha256 from that release's
+    `SHA256SUMS`; `test_the_pins_match_the_release_checksums` checks them. The
+    worker (`predict_worker.py`) runs in that Python and may use 3.10+ code; every
+    other file still imports on 3.9.
+- **Decoders** (`decoders.py`): `argmax` (Janus 0) and, from 0.2.0, `fg_threshold`
+  (Janus 1-L, D69). `fg_threshold` reproduces the export 1-L was scored with: each
+  fold runs on its own with mirroring off, the folds' softmax outputs are averaged as
+  `nnUNetv2_ensemble` does, the probabilities stay float32, and a voxel is vessel
+  where the summed vessel probability is at least `decode_params.t`. Its class is the
+  most likely vessel. `tests/test_inference_janus1l.py` checks it against
+  `threshold_export.py` bit for bit. A 1-L run takes about twice as long as a Janus 0 run.
   - `updater.py` handles updates.
 - **Stub runner:** `INFERENCE_ENGINE_STUB_RUNNER=1` swaps nnU-Net for a stub
   run that uses the same subprocess path and needs no torch.

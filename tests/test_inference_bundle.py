@@ -81,12 +81,16 @@ def test_the_package_exports_what_the_plugin_and_module_use():
     for name in inference_bundle.__all__:
         assert hasattr(inference_bundle, name)
     assert inference_bundle.PROTOCOL_VERSION == 1
-    assert inference_bundle.KNOWN_DECODERS == ("argmax",)
+    assert inference_bundle.KNOWN_DECODERS == ("argmax", "fg_threshold")
+    assert inference_bundle.OPTIONAL_KEYS == ("decode_params",)
     assert inference_bundle.BUNDLE_MODEL_JSON == "model.json"
 
 
+REQUIRED_KEYS = tuple(k for k in mf.MANIFEST_KEYS if k not in mf.OPTIONAL_KEYS)
+
+
 def test_the_synth_manifest_has_exactly_the_contract_keys():
-    assert set(manifest()) == set(mf.MANIFEST_KEYS)
+    assert set(manifest()) == set(REQUIRED_KEYS)
     assert len(mf.MANIFEST_KEYS) == len(set(mf.MANIFEST_KEYS))
 
 
@@ -216,7 +220,7 @@ def test_a_manifest_that_is_not_an_object(not_an_object):
     assert mf.validate_manifest(not_an_object) == ["model.json is not a JSON object"]
 
 
-@pytest.mark.parametrize("key", mf.MANIFEST_KEYS)
+@pytest.mark.parametrize("key", REQUIRED_KEYS)
 def test_each_missing_key_is_named(key):
     m = valid_manifest()
     del m[key]
@@ -226,7 +230,7 @@ def test_each_missing_key_is_named(key):
 
 def test_an_empty_object_lists_every_key_once():
     errors = mf.validate_manifest({})
-    assert errors == ["model.json is missing: " + ", ".join(mf.MANIFEST_KEYS)]
+    assert errors == ["model.json is missing: " + ", ".join(REQUIRED_KEYS)]
 
 
 @pytest.mark.parametrize("key", ["notes", "status", "sha256", "Name", "entrypoint"])
@@ -422,6 +426,21 @@ def test_inputs_must_be_an_object(inputs):
 def test_an_unknown_decoder_is_refused(decode):
     errors = errors_for(decode=decode)
     assert len(errors) == 1 and errors[0].startswith("decode {!r} is not a decoder".format(decode))
+
+
+def test_decode_params_is_optional_and_checked():
+    """D69: decode_params is optional; argmax takes none, fg_threshold exactly {"t": 0<t<1}."""
+    assert errors_for(decode_params={}) == []
+    assert errors_for(decode_params={"t": 0.35}) == ["decode 'argmax' takes no decode_params"]
+    assert errors_for(decode="fg_threshold", decode_params={"t": 0.35}) == []
+    assert errors_for(decode="fg_threshold") == [
+        'decode "fg_threshold" needs decode_params {"t": <threshold>}']
+    for t in (0, 1, 1.5, -0.1, float("nan"), float("inf"), True, "0.35", None):
+        assert errors_for(decode="fg_threshold", decode_params={"t": t}) == [
+            "decode_params.t must be a number between 0 and 1"], t
+    assert errors_for(decode="fg_threshold", decode_params={"t": 0.35, "x": 1}) == [
+        "decode_params has keys fg_threshold does not take: 'x'"]
+    assert errors_for(decode_params=[1]) == ["decode_params must be an object"]
 
 
 @pytest.mark.parametrize("vram", [0, 4, 0.5, 24.0])

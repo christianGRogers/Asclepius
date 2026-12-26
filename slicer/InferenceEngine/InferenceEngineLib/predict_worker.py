@@ -21,8 +21,13 @@ runner as log text.
 Outputs in ``--output-dir``: ``labels.nii.gz`` (``labels.npy`` for a ``.npy``
 input) holding nnU-Net's raw label map in the input's geometry, and, with
 ``--probabilities``, ``probabilities.npz`` with arrays ``probabilities``
-(classes x spatial, float16) and ``axes``. Decoding is NOT done here; see
-``runner.decodeOutputs``.
+(classes x spatial, float16, or float32 with ``--float32-probabilities``) and
+``axes``. Decoding is NOT done here; see ``runner.decodeOutputs``.
+
+Folds: by default nnU-Net's predictor runs every fold and averages their
+logits. ``--fold-ensemble softmax_mean`` (D69, Janus 1-L) runs each fold on its
+own and averages the folds' softmax outputs exactly as ``nnUNetv2_ensemble``
+does (``softmaxMean``); the label map is then the argmax of that mean.
 
 ``--stub`` needs neither torch nor nnU-Net: it reads the input (SimpleITK,
 else nibabel, else a raw ``.npy``), writes a deterministic label map
@@ -133,12 +138,40 @@ def writeLabel(array, geometry, path):
     return path
 
 
-def writeProbabilities(probs, axes, path):
+def writeProbabilities(probs, axes, path, dtype="float16"):
     import numpy as np
 
-    np.savez_compressed(path, probabilities=np.asarray(probs).astype(np.float16),
+    np.savez_compressed(path, probabilities=np.asarray(probs).astype(np.dtype(dtype)),
                         axes=np.array(axes))
     return path
+
+
+def softmaxMean(perFold):
+    """The mean of the folds' probabilities, as nnU-Net 2.8.1's
+    ``ensembling.ensemble.average_probabilities`` computes it: the first as float32,
+    each next one added in place, then divided in place by the count. Same order and
+    dtype, so the same bits.
+
+    ``perFold`` may be a generator, so only one fold's probabilities are held beside
+    the running sum. The first array is summed into in place (as nnU-Net does with the
+    array it loaded), so pass arrays nothing else still needs.
+    """
+    import numpy as np
+
+    avg = None
+    count = 0
+    for probs in perFold:
+        count += 1
+        if avg is None:
+            avg = np.asarray(probs)
+            if avg.dtype != np.float32:
+                avg = avg.astype(np.float32)
+        else:
+            avg += probs
+    if avg is None:
+        raise ValueError("no fold probabilities to average")
+    avg /= count
+    return avg
 
 
 def readProbabilities(path, wantAxes=None):
@@ -189,8 +222,13 @@ def runStub(args):
         k = max(1, int(args.stub_classes))
         probs = np.stack([(labels == c) for c in range(k + 1)]).astype(np.float16)
         probPath = writeProbabilities(probs, axes, os.path.join(args.output_dir,
-                                                                PROBABILITIES_NAME))
+                                                                PROBABILITIES_NAME),
+                                      _probDtype(args))
     return labelPath, probPath, axes
+
+
+def _probDtype(args):
+    return "float32" if getattr(args, "float32_probabilities", False) else "float16"
 
 
 # ---------------------------------------------------------------- nnU-Net
@@ -368,33 +406,55 @@ def runNnunet(args):
     if hasattr(pfr, "tqdm"):
         pfr.tqdm = _ProgressTqdm
 
-    predictor = pfr.nnUNetPredictor(
-        tile_step_size=args.step_size,
-        use_gaussian=True,
-        use_mirroring=not args.no_mirroring,
-        perform_everything_on_device=(dev.type == "cuda"),
-        device=dev,
-        verbose=False,
-        verbose_preprocessing=False,
-        allow_tqdm=True,
-    )
-    message("Loading the model")
-    progress(0.08)
-    predictor.initialize_from_trained_model_folder(
-        args.model_folder, use_folds=folds, checkpoint_name=args.checkpoint)
+    def newPredictor(useFolds):
+        predictor = pfr.nnUNetPredictor(
+            tile_step_size=args.step_size,
+            use_gaussian=True,
+            use_mirroring=not args.no_mirroring,
+            perform_everything_on_device=(dev.type == "cuda"),
+            device=dev,
+            verbose=False,
+            verbose_preprocessing=False,
+            allow_tqdm=True,
+        )
+        predictor.initialize_from_trained_model_folder(
+            args.model_folder, use_folds=useFolds, checkpoint_name=args.checkpoint)
+        return predictor
 
     message("Reading the volume")
-    progress(0.15)
+    progress(0.08)
     io = SimpleITKIO()
     img, props = io.read_images([args.input])
+    where = "GPU" if dev.type == "cuda" else "CPU"
 
-    message("Segmenting on the %s" % ("GPU" if dev.type == "cuda" else "CPU"))
-    progress(0.2)
-    ret = predictor.predict_single_npy_array(img, props, None, None, bool(args.probabilities))
-    if args.probabilities:
-        seg, probs = ret
+    if args.fold_ensemble == "softmax_mean":
+        # D69: each fold alone (as nnUNetv2_predict -f N), then the mean of their
+        # softmax outputs (as nnUNetv2_ensemble), not nnU-Net's logit mean.
+        predictors = []
+
+        def foldProbabilities():
+            for i, fold in enumerate(folds):
+                message("Loading fold %s of the model" % fold)
+                predictor = newPredictor((fold,))
+                predictors[:] = [predictor]
+                message("Segmenting on the %s (fold %d of %d)" % (where, i + 1, len(folds)))
+                yield predictor.predict_single_npy_array(img, props, None, None, True)[1]
+
+        probs = softmaxMean(foldProbabilities())
+        seg = predictors[0].label_manager.convert_probabilities_to_segmentation(probs)
+        if not args.probabilities:
+            probs = None
     else:
-        seg, probs = ret, None
+        message("Loading the model")
+        predictor = newPredictor(folds)
+        message("Segmenting on the %s" % where)
+        progress(0.2)
+        ret = predictor.predict_single_npy_array(img, props, None, None,
+                                                 bool(args.probabilities))
+        if args.probabilities:
+            seg, probs = ret
+        else:
+            seg, probs = ret, None
 
     message("Writing the result")
     progress(0.93)
@@ -403,7 +463,8 @@ def runNnunet(args):
     probPath = None
     if probs is not None:
         probPath = writeProbabilities(probs, "zyx",
-                                      os.path.join(args.output_dir, PROBABILITIES_NAME))
+                                      os.path.join(args.output_dir, PROBABILITIES_NAME),
+                                      _probDtype(args))
     return labelPath, probPath, "zyx"
 
 
@@ -420,6 +481,11 @@ def buildParser():
     p.add_argument("--probabilities", action="store_true")
     p.add_argument("--no-mirroring", action="store_true")
     p.add_argument("--step-size", type=float, default=0.5)
+    p.add_argument("--fold-ensemble", choices=("nnunet", "softmax_mean"), default="nnunet",
+                   help="nnunet: nnU-Net's logit mean over folds; softmax_mean: one run per "
+                        "fold, softmax averaged as nnUNetv2_ensemble does (D69)")
+    p.add_argument("--float32-probabilities", action="store_true",
+                   help="write probabilities as float32 instead of float16")
     p.add_argument("--stub", action="store_true")
     p.add_argument("--stub-classes", type=int, default=1)
     p.add_argument("--stub-delay", type=float, default=0.0)

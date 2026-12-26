@@ -18,13 +18,15 @@ One file per model holds every decision about a release:
 - name and version (semver);
 - title and description;
 - labels and colours (`[r, g, b]`, integers 0 to 255, #445's validator);
-- `decode`, which must be a decoder built into the module (today only `argmax`);
+- `decode`, which must be a decoder built into the module: `argmax`, or `fg_threshold` (D69,
+  Janus 1-L) with its threshold in `[decode_params]` (`t = 0.35`) and `min_module_version` at
+  least `0.2.0`. `decode_params` goes into model.json only when the toml has it;
 - the license, `min_module_version` and `min_vram_gb`;
 - the `[model]` fields: nnU-Net version, dataset, trainer, plans, configuration and folds;
-- the `[ledger]` training splits;
+- the `[ledger]` training splits, and for Janus 0 and its fine-tunes the JA6 exception (`ja6_exception`, `fine_tuned_from`; D71, below);
 - the model card text, under `[card]`.
 
-Unknown keys are refused. See `models/janus0.toml`.
+Unknown keys are refused. See `models/janus0.toml` and `models/janus1l.toml`.
 
 **A new release means bumping `version` in a PR.** A version that already has its tag, or a bundle already in `--out`, is refused.
 
@@ -70,7 +72,17 @@ It refuses:
 - PLOS-Peng2016 and the annotator benchmark;
 - any name that maps to no case.
 
-It doesn't refuse the ImageCAS-X val 80 or the open test cases. **The ledger must be this model's:** it must sit in a folder named `[model] dataset`, and it must name exactly `numTraining` cases (from the trainer folder's `dataset.json`). So a pass on some other model's ledger can't let a sealed case through. A missing or empty ledger is a refusal, and every refusal names the case and the reason. The pins it checked go into `<name>-<version>.package.json`. Open questions are on #447: JA6 and Janus 0, and the full quality-0 list.
+**The JA6 exception (D71).** The lead ruled Janus 0 and its fine-tunes releasable (D67, D69), though all 160 JA6 cases are in Janus 0's ledger. A model's TOML may name the exception with its decision number:
+
+```toml
+[ledger]
+ja6_exception = "D67"          # one of D67, D69, D71
+fine_tuned_from = "janus0"     # only for a model fine-tuned from Janus 0 (janus1l)
+```
+
+The guard accepts it only for `janus0` and for a model whose `fine_tuned_from` is `janus0`. Any other model naming it is refused, as is a decision number outside D67, D69 and D71. It lets through JA6 cases and nothing else: a case also in the A14 sealed 100 or quality-0 stays refused, and so do D27, TotalSegmentator twins, PLOS and the benchmark, for every model. The exception and every JA6 case it let through are listed under `ja6_exception` in `<name>-<version>.package.json`.
+
+It doesn't refuse the ImageCAS-X val 80 or the open test cases. **The ledger must be this model's:** it must sit in a folder named `[model] dataset`, and it must name exactly `numTraining` cases (from the trainer folder's `dataset.json`). So a pass on some other model's ledger can't let a sealed case through. A missing or empty ledger is a refusal, and every refusal names the case and the reason. The pins it checked go into `<name>-<version>.package.json`. The open question on #447 is the full quality-0 list.
 
 ### On Trillium, through `trillium-run`
 
@@ -80,7 +92,8 @@ Agents package with `trillium-run model-release package <name>` (`tools/trillium
 - `MODEL_RELEASE_OUT`;
 - `MODEL_RELEASE_PYTHON`, a Python with numpy, e.g. the icx14 venv's.
 
-Agents then post the printed sha256 on the issue. `upload` and `tag` are refused there: they are the lead's.
+Agents then post the printed sha256 on the issue. `tag` is refused there (the workflow tags), and `upload`
+runs there for the PM only, with the lead's key file (D72, #472; `tools/trillium-run/README.md`).
 
 Where the weights are:
 - Janus 0: `$SCRATCH/janus0`;

@@ -12,8 +12,10 @@ writes, in ``--out``:
 
 Refuses: a toml that breaks the contract or has no license; a missing fold, checkpoint or trainer
 file; a checkpoint the shared pickle scan refuses; a training
-ledger that is missing, names a refused case, or is not this model's (its dataset folder, and
-its case count against ``dataset.json``'s ``numTraining``); TOML ``labels`` that differ from the
+ledger that is missing, names a refused case (D71: a JA6 case only with the JA6 exception, for
+janus0 and models fine-tuned from it; the cases it let through go in the package log), or is
+not this model's (its dataset folder, and its case count against ``dataset.json``'s
+``numTraining``); TOML ``labels`` that differ from the
 model's own ``dataset.json`` (D68, the same match the server and the module check); a version
 that already exists (its git tag, or a bundle already in ``--out``). Each file is read once,
 hashed as it is written. The zip is written to a ``.partial`` file and renamed only once it
@@ -60,7 +62,8 @@ def model_card(conf: Dict[str, Any], released_at: str) -> str:
         labels=labels, nnunet_version=m["nnunet_version"], configuration=m["configuration"],
         dataset=m["dataset"], trainer=m["trainer"], plans=m["plans"],
         folds=", ".join(str(f) for f in m["folds"]), checkpoint=m["checkpoint"],
-        decode=conf["decode"], modality=conf["inputs"]["modality"],
+        decode=spec.decode_text(conf["decode"], conf.get("decode_params")),
+        modality=conf["inputs"]["modality"],
         spacing_note=conf["inputs"]["spacing_note"],
         min_module_version=conf["min_module_version"], min_vram_gb=conf["min_vram_gb"],
         training_data=card.get("training_data", "See the training ledger."),
@@ -279,10 +282,19 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
 
     ledger = Path(splits) if splits else release_guard.ledger_path(conf["ledger"]["splits"])
     names = release_guard.read_ledger(ledger)
-    checked = release_guard.refuse_trained_on_sealed(names, root=repo)
+    exception = release_guard.ja6_exception(conf, root=repo)
+    checked = release_guard.refuse_trained_on_sealed(names, root=repo, ja6_exception=exception,
+                                                     model=name)
     check_ledger_is_this_models(conf, ledger, names, sources)
     check_labels_match(conf, sources)
-    log(f"release guard: {checked['identifiers']} training identifiers in {ledger}, none refused")
+    if exception:
+        log(f"release guard: JA6 exception {exception} (D71) let through "
+            f"{checked['ja6_exception']['count']} JA6 case(s); listed in the package log")
+        log(f"release guard: {checked['identifiers']} training identifiers in {ledger}, none "
+            "refused besides those")
+    else:
+        log(f"release guard: {checked['identifiers']} training identifiers in {ledger}, none "
+            "refused")
     scan_checkpoints(sources, log=log)
 
     out.mkdir(parents=True, exist_ok=True)
@@ -310,6 +322,7 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
     record = {"bundle": bundle.name, "sha256": digest, "size_bytes": size, "tag": tag,
               "ledger": str(ledger), "results": str(results),
               "sources": {k: str(v) for k, v in sources.items()}, "guard": checked,
+              "ja6_exception": checked["ja6_exception"],
               "packaged_at": now_utc()}
     (out / f"{name}-{version}.package.json").write_text(json.dumps(record, indent=2) + "\n",
                                                         encoding="utf-8")

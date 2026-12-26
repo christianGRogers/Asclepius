@@ -179,8 +179,23 @@ in the foreground (packaging is a few minutes of hashing, well inside the connec
   With `ja6_exception = "D67"` all 640 pass, and the 160 are listed under `ja6_exception` in
   `janus0-<version>.package.json`.
 
-  Janus 1-L reads its own ledger (`Dataset718_Janus1L/splits_final.json`, written by its `prepare`). Packaging
-  it needs `nnUNet_results` and `nnUNet_preprocessed` set to 1-L's folders in the same table.
+- **Janus 1-L (D69, D73, #475).** Its `package` values in the same table are 1-L's Dataset 718 folders, from
+  `trillium/janus1l`'s config: the launcher works in `JANUS1L_WORK` (default `$SCRATCH/j1l`) and sets
+  `nnUNet_results` and `nnUNet_preprocessed` to `nnunet_results` and `nnunet_preprocessed` there
+  (`janus1l.prepare.paths`). With the default work folder:
+
+  ```toml
+  [model_release]
+  nnUNet_results = "/scratch/croger/j1l/nnunet_results"           # Dataset718_Janus1L/nnUNetTrainer_janus1l__...
+  nnUNet_preprocessed = "/scratch/croger/j1l/nnunet_preprocessed" # holds Dataset718_Janus1L/splits_final.json
+  MODEL_RELEASE_OUT = "/scratch/croger/model-release"
+  ```
+
+  The table holds one model's folders at a time: switch these two lines between Janus 0 and Janus 1-L before
+  each `package`. Its ledger is `Dataset718_Janus1L/splits_final.json`, written by `janus1l prepare` (two
+  identical entries: the 620 of D45, val the 10 lowest-id tuning cases), so no copy is needed.
+  `models/janus1l.toml` names `fine_tuned_from = "janus0"` and `ja6_exception = "D69"` (D71); any JA6 case
+  the guard lets through is listed in `janus1l-<version>.package.json`.
 - `model-release tag` is **always refused**: tagging runs in the *Model release* workflow. `model-release
   upload` is the PM's only (D72), below.
 

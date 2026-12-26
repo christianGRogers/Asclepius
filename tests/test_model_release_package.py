@@ -312,15 +312,15 @@ def _manifest_1l():
     return spec.manifest_from_toml(conf, files, RELEASED)
 
 
-def test_janus1l_toml_is_d69s_model_and_unreleasable_until_licensed():
-    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35, module 0.2.0, no license yet."""
+def test_janus1l_toml_is_d69s_model():
+    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35, module 0.2.0; D71's license (D73)."""
     conf = spec.load_toml(REPO / "models" / "janus1l.toml")
     assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
     assert conf["model"]["folds"] == [0, 1] and conf["model"]["nnunet_version"] == "2.8.1"
     assert conf["model"]["dataset"] == "Dataset718_Janus1L"
     assert conf["model"]["trainer"] == "nnUNetTrainer_janus1l"
     assert conf["decode"] == "fg_threshold" and conf["decode_params"] == {"t": 0.35}
-    assert conf["min_module_version"] == "0.2.0" and conf["license"] == ""
+    assert conf["min_module_version"] == "0.2.0" and conf["license"] == D71_LICENSE
     man = _manifest_1l()
     assert man["decode_params"] == {"t": 0.35} and list(man) == list(spec.MANIFEST_KEYS)
     assert sorted(f for f in man["files"] if f.endswith(".pth")) == [
@@ -332,6 +332,25 @@ def test_janus1l_toml_is_d69s_model_and_unreleasable_until_licensed():
     assert "`fg_threshold (t = 0.35)`" in card
     assert "A tree-F1 gain over Janus 0 was not shown" in card
     assert "+0.0092" in card and "non-inferior" in card
+
+
+def test_janus1l_toml_names_the_ja6_exception_as_a_fine_tune_of_janus0():
+    """D73 (#475): janus1l.toml loads, its JA6 exception (D69, fine-tuned from janus0) is
+    accepted, and a ledger holding an A14 sealed case is still refused for it."""
+    conf = spec.load_toml(REPO / "models" / "janus1l.toml")
+    assert conf["ledger"]["fine_tuned_from"] == "janus0"
+    assert conf["ledger"]["ja6_exception"] == "D69"
+    decision = release_guard.ja6_exception(conf)
+    assert decision == "D69"
+    assert "JA6" in conf["card"]["training_data"]
+    ja6 = _ja6_cases()
+    log = release_guard.refuse_trained_on_sealed(OPEN + ja6, ja6_exception=decision,
+                                                 model="janus1l")
+    assert log["ja6_exception"]["cases"] == sorted(ja6)
+    with pytest.raises(release_guard.TrainedOnSealedError, match="A14 sealed") as e:
+        release_guard.refuse_trained_on_sealed(OPEN + ja6 + ["c0002"], ja6_exception=decision,
+                                               model="janus1l")
+    assert "1 of" in str(e.value) and "JA6" not in str(e.value)
 
 
 def test_janus0s_model_json_has_no_decode_params():

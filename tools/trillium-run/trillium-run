@@ -18,14 +18,22 @@ Agents call this; they never call ssh. It uses only a master connection the lead
     trillium-run result <name>                            one small result file (see RESULTS)
     trillium-run git-pull                                 the repository on Trillium, dev, --ff-only
     trillium-run model-release package <name>             package a model as a #444 bundle (#447)
+    trillium-run model-release upload <name> <version>    PM only (D72): upload the packaged bundle
 
 `check` starts on Trillium detached (setsid nohup), writes check.txt and check.exit there, and
 returns at once: a dropped connection no longer kills it. `check-status` exits with the check's own
 code once it finished, 75 while it runs, 1 if none was started or it ended without an exit code.
 
 `model-release package` runs in the foreground (a few minutes of hashing), with the env of the
-config's [model_release] table. `model-release upload` and `tag` are always refused: releasing a
-model is the lead's.
+config's [model_release] table. `model-release tag` is always refused: the Model release workflow
+tags.
+
+`model-release upload <name> <version>` (D72, #472) runs only when TRILLIUM_RUN_CALLER starts with
+"pm ", for a model the lead ruled releasable. It uploads $MODEL_RELEASE_OUT/<name>-<version>.zip
+with `--api-key-file` naming the config's MODEL_RELEASE_KEY_FILE, a file on Trillium that only the
+lead writes. Before running it checks there that the key file is a regular file owned by the user,
+not a symlink, mode 600 or 400, and that the zip is a plain file in MODEL_RELEASE_OUT; else exit 2.
+trillium-run never reads the key: it is never in argv, the environment, the output or the log.
 
 `collect` (D65 amended, 2026-12-25, #455) runs only when TRILLIUM_RUN_CALLER starts with "pm "; the
 launchers' own guards (ledger, one look, pins, the pred_fir list) still decide. 1-L's collect
@@ -78,11 +86,24 @@ ENV_NAMES = {
     "janus1f": ("J1F_CLUSTER", "JANUS0_COMPILE", "J1F_SCORER_SHA256", "J1F_GATES_SHA256",
                 "J1F_FIR_LOOKS", "J1F_ICX", "J1F_LAYOUT", "J1F_CASES", "JANUS0", "J1F_WORK"),
 }
-# model-release (#447): only `package`. The name is a model name (janus0 is one), not a data folder.
+# model-release (#447): `package`, and `upload` for the PM (D72). The name is a model name (janus0
+# is one), not a data folder.
 MODEL_RELEASE_ENV = ("nnUNet_results", "nnUNet_preprocessed", "MODEL_RELEASE_OUT",
-                     "MODEL_RELEASE_PYTHON")
-MODEL_RELEASE_LEAD = {"upload", "tag"}
+                     "MODEL_RELEASE_PYTHON", "MODEL_RELEASE_KEY_FILE", "MODEL_RELEASE_API_URL")
+# The names `package` gets as env. The key file's path and the API URL go to `upload` as flags only.
+PACKAGE_ENV = ("nnUNet_results", "nnUNet_preprocessed", "MODEL_RELEASE_OUT")
+MODEL_RELEASE_LEAD = {"tag"}
+# upload, the PM only (D72, #472): the caller label must start with this, as for collect.
+UPLOAD_CALLER = COLLECT_CALLER
 MODEL_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+# semver 2.0.0 without build metadata: src/modelrelease/spec.py's SEMVER_RE, the contract's.
+SEMVER_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+                       r"(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?")
+# What `model-release package` writes to when MODEL_RELEASE_OUT is unset, relative to the repo.
+DEFAULT_RELEASE_OUT = "model-release-out"
+# The env name `model-release upload` reads a key from; unset on Trillium before upload runs.
+UPLOAD_KEY_ENV = "MODEL_RELEASE_GIRDER_KEY"
+HTTPS_URL_RE = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 LOG_DIRS = {"j1l": "j1l/logs", "janus1f": "janus1f/logs"}
 CHECK_DIRS = {"janus1l": "j1l", "janus1f": "janus1f"}  # where each launcher's detached check writes
 # "janus1f/..." paths below are under the config's J1F_WORK when it sets one (janus1f's $W), else
@@ -142,16 +163,35 @@ def load_config(path):
     if work is not None and (not work.startswith("/") or ".." in work.split("/")):
         raise SystemExit(f"trillium-run: {path}: J1F_WORK must be an absolute path, without '..'")
     _model_release_python(conf, path)
+    _model_release_upload_conf(conf, path)
     return conf
+
+
+def _absolute(path):
+    return path.startswith("/") and ".." not in path.split("/")
 
 
 def _model_release_python(conf, where="config"):
     """[model_release] MODEL_RELEASE_PYTHON, if set: an absolute path, without '..'."""
     py = conf.get("model_release", {}).get("MODEL_RELEASE_PYTHON")
-    if py is not None and (not py.startswith("/") or ".." in py.split("/")):
+    if py is not None and not _absolute(py):
         raise SystemExit(f"trillium-run: {where}: MODEL_RELEASE_PYTHON must be an absolute path, "
                          "without '..'")
     return py
+
+
+def _model_release_upload_conf(conf, where="config"):
+    """[model_release] MODEL_RELEASE_KEY_FILE (absolute, no '..') and MODEL_RELEASE_API_URL
+    (https only), if set. Returns them (None when unset)."""
+    table = conf.get("model_release", {})
+    key_file, url = table.get("MODEL_RELEASE_KEY_FILE"), table.get("MODEL_RELEASE_API_URL")
+    if key_file is not None and (not _absolute(key_file) or key_file.endswith("/")):
+        raise SystemExit(f"trillium-run: {where}: MODEL_RELEASE_KEY_FILE must be an absolute path "
+                         "to a file, without '..'")
+    if url is not None and not HTTPS_URL_RE.fullmatch(url):
+        raise SystemExit(f"trillium-run: {where}: MODEL_RELEASE_API_URL must be an https URL "
+                         "(no login, query or fragment)")
+    return key_file, url
 
 
 def remote_path(conf, rel):
@@ -277,29 +317,86 @@ def _contained(rel, base_rel, conf, action):
 
 
 def _model_release(args, conf):
-    """`model-release package <name>` in the repository on Trillium; upload and tag never."""
+    """`model-release package <name>` in the repository on Trillium; `upload <name> <version>` for
+    the PM (D72); tag never."""
     if args and args[0] in MODEL_RELEASE_LEAD:
-        raise Refused(f"'model-release {args[0]}' is the lead's: a model is released only on the "
-                      "lead's word, and the lead runs upload and tag")
+        raise Refused(f"'model-release {args[0]}' is not run through trillium-run: the Model "
+                      "release workflow tags")
     # Every word but the model name is still checked for data folders.
     for i, word in enumerate(args):
-        if not (i == 1 and args[0] == "package"):
+        if not (i == 1 and args[0] in ("package", "upload")):
             _no_data(word)
+    if args and args[0] == "upload":
+        return _model_release_upload(args, conf)
     if len(args) != 2 or args[0] != "package":
-        raise Refused("model-release takes only: package <name>")
+        raise Refused("model-release takes only: package <name>, or upload <name> <version>")
     name = args[1]
     if not MODEL_NAME_RE.fullmatch(name):
         raise Refused(f"'{name}' is not a model name ([a-z][a-z0-9_-], at most 64)")
+    env = _model_release_env(conf)
+    py = _model_release_python(conf) or "python3"
+    parts = [f"{k}={shlex.quote(env[k])}" for k in PACKAGE_ENV if k in env]
+    parts += [shlex.quote(py), "tools/model-release/model-release", "package", name]
+    repo = shlex.quote(f"{conf['scratch']}/asclepius/repo")
+    return f"cd {repo} && " + " ".join(parts)
+
+
+def _model_release_env(conf):
     env = conf.get("model_release", {})
     unknown = sorted(set(env) - set(MODEL_RELEASE_ENV))
     if unknown:
         raise SystemExit("trillium-run: config [model_release] has unknown names: "
                          + ", ".join(unknown))
+    return env
+
+
+def _model_release_upload(args, conf):
+    """D72 (#472): `model-release upload <name> <version>`, the PM only.
+
+    The remote command names the key file's path, never the key: trillium-run never reads it. On
+    Trillium it first refuses (exit 2) unless the key file is a regular file, no symlink, owned by
+    the user, mode 600 or 400, and the zip is a plain file inside MODEL_RELEASE_OUT."""
+    caller = os.environ.get("TRILLIUM_RUN_CALLER", "")
+    if not caller.startswith(UPLOAD_CALLER):
+        raise Refused("'model-release upload' runs only for the PM (TRILLIUM_RUN_CALLER "
+                      f"\"pm #<issue>\", D72), not '{caller or 'unlabelled'}'")
+    if len(args) != 3:
+        raise Refused("model-release upload takes: upload <name> <version>")
+    name, version = args[1], args[2]
+    if not MODEL_NAME_RE.fullmatch(name):
+        raise Refused(f"'{name}' is not a model name ([a-z][a-z0-9_-], at most 64)")
+    if not SEMVER_RE.fullmatch(version):
+        raise Refused(f"'{version}' is not a semver version (MAJOR.MINOR.PATCH[-pre])")
+    env = _model_release_env(conf)
+    key_file, url = _model_release_upload_conf(conf)
+    if not key_file:
+        raise Refused("the config's [model_release] sets no MODEL_RELEASE_KEY_FILE; the lead "
+                      "creates the key file on Trillium and names it there (README)")
     py = _model_release_python(conf) or "python3"
-    parts = [f"{k}={shlex.quote(env[k])}" for k in MODEL_RELEASE_ENV[:3] if k in env]
-    parts += [shlex.quote(py), "tools/model-release/model-release", "package", name]
-    repo = shlex.quote(f"{conf['scratch']}/asclepius/repo")
-    return f"cd {repo} && " + " ".join(parts)
+    repo = f"{conf['scratch']}/asclepius/repo"
+    out = env.get("MODEL_RELEASE_OUT") or DEFAULT_RELEASE_OUT
+    if not out.startswith("/"):
+        out = f"{repo}/{out}"
+    if ".." in out.split("/"):
+        raise SystemExit("trillium-run: config [model_release] MODEL_RELEASE_OUT holds '..'")
+    zip_name = f"{name}-{version}.zip"
+    cmd = [shlex.quote(py), "tools/model-release/model-release", "upload", '"$z"',
+           "--api-key-file", '"$k"'] + (["--api-url", shlex.quote(url)] if url else [])
+    refuse = 'echo "trillium-run: REFUSE: {}" >&2; exit 2'
+    return (f"cd {shlex.quote(repo)} || exit 1; k={shlex.quote(key_file)}; "
+            f"d={shlex.quote(out)}; z=\"$d\"/{shlex.quote(zip_name)}; "
+            'if [ -L "$k" ] || [ ! -f "$k" ]; then '
+            + refuse.format("the key file $k is not a regular file (or is a symlink)") + "; fi; "
+            'if [ ! -O "$k" ]; then '
+            + refuse.format("the key file $k is not owned by $(id -un)") + "; fi; "
+            'm=$(stat -c %a -- "$k") || exit 2; case "$m" in 600|400) ;; *) '
+            + refuse.format("the key file $k has mode $m; it must be 600 or 400") + " ;; esac; "
+            'if [ -L "$z" ] || [ ! -f "$z" ]; then '
+            + refuse.format("$z is not a packaged bundle (no plain file there)") + "; fi; "
+            'r=$(realpath -e -- "$z") && rd=$(realpath -e -- "$d") || exit 2; '
+            'case "$r" in "$rd"/*) ;; *) '
+            + refuse.format("$z resolves outside $d") + " ;; esac; "
+            f"unset {UPLOAD_KEY_ENV}; " + " ".join(cmd))
 
 
 def build(argv, conf):

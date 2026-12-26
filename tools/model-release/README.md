@@ -80,7 +80,8 @@ Agents package with `trillium-run model-release package <name>` (`tools/trillium
 - `MODEL_RELEASE_OUT`;
 - `MODEL_RELEASE_PYTHON`, a Python with numpy, e.g. the icx14 venv's.
 
-Agents then post the printed sha256 on the issue. `upload` and `tag` are refused there: they are the lead's.
+Agents then post the printed sha256 on the issue. `tag` is refused there (the workflow tags), and `upload`
+runs there for the PM only, with the lead's key file (D72, #472; `tools/trillium-run/README.md`).
 
 Where the weights are:
 - Janus 0: `$SCRATCH/janus0`;

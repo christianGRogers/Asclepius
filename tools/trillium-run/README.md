@@ -87,10 +87,12 @@ inside **WSL**, and two small shims let agents call them from Windows.
 | `trillium-run result <name>` | one small result file from the list in `RESULTS` (`j1l/rule_t.sha256`, `janus1f/check.txt`, `janus1f/check.exit`, `janus1f/collect.txt`, `janus1f/collect.exit`, `janus1f/fitcheck-a1.json`, ...) |
 | `trillium-run git-pull` | `git pull --ff-only` of `$SCRATCH/asclepius/repo`, only on `dev`; prints the new HEAD |
 | `trillium-run model-release package <name>` | `python3 tools/model-release/model-release package <name>` in `$SCRATCH/asclepius/repo` (#447), with the config's `[model_release]` env, in the foreground (below) |
+| `trillium-run model-release upload <name> <version>` | **The PM only** (D72, #472): `model-release upload $MODEL_RELEASE_OUT/<name>-<version>.zip --api-key-file <MODEL_RELEASE_KEY_FILE> [--api-url <MODEL_RELEASE_API_URL>]` in `$SCRATCH/asclepius/repo`, after checking the key file and the zip on Trillium (below). The key never passes through trillium-run |
 
 **Always refused** (exit 2): anything else; any argument naming a data folder (`icx4`, `janus0`, the sealed lists,
 `labels`, `imagesTr`, `nnUNet_raw`, `nnUNet_preprocessed`, `pred_fir`), except the model name of
-`model-release package` (below); `model-release upload` and `model-release tag` (the lead's); `s-train`,
+`model-release package` and `upload` (below); `model-release tag` (the *Model release* workflow tags);
+`model-release upload` unless `TRILLIUM_RUN_CALLER` starts with `pm ` (D72); `s-train`,
 `s-look`, the 1-F identity check and every other one-time look (the lead runs those by hand); `collect` unless
 `TRILLIUM_RUN_CALLER` starts with `pm ` (D65 amended), and a 1-L `collect` without a well-formed sha256 or
 a 1-F `collect` with any argument; a log or result that is a symlink,
@@ -133,8 +135,56 @@ in the foreground (packaging is a few minutes of hashing, well inside the connec
   MODEL_RELEASE_OUT = "/scratch/<user>/model-release"
   MODEL_RELEASE_PYTHON = "/scratch/<user>/venv/bin/python"
   ```
-- `model-release upload` and `model-release tag` are **always refused**: a model is released only on the lead's
-  word, and the lead runs those.
+- `model-release tag` is **always refused**: tagging runs in the *Model release* workflow. `model-release
+  upload` is the PM's only (D72), below.
+
+### `model-release upload` (the PM only, D72)
+
+`trillium-run model-release upload <name> <version>` uploads a bundle that `package` wrote, for a model the lead
+has ruled releasable (D67, D69). It runs only when `TRILLIUM_RUN_CALLER` starts with `pm ` (as `collect`); for
+anyone else it is refused before ssh. The PM then dispatches the *Model release* workflow to tag it.
+
+- `<name>` is a model name (as for `package`) and `<version>` a semver version (`MAJOR.MINOR.PATCH[-pre]`,
+  no `+build`), the contract's patterns. Nothing else is accepted, no flags.
+- The bundle is `$MODEL_RELEASE_OUT/<name>-<version>.zip` (`MODEL_RELEASE_OUT` unset: `model-release-out` in the
+  repository, as `package`): it must be a plain file, no symlink, that resolves inside that folder.
+- The key file is the config's `MODEL_RELEASE_KEY_FILE` (an absolute path on Trillium, no `..`). Before running,
+  trillium-run checks **on Trillium** that it is a regular file, not a symlink, owned by the user, and mode `600`
+  or `400`. Otherwise it refuses (exit 2) and nothing is uploaded.
+- `MODEL_RELEASE_API_URL`, if set, is passed as `--api-url` and must be `https://` (no login, query or fragment);
+  unset, `upload` uses its own default (janus).
+- **The key never appears anywhere.** trillium-run never reads the file: only its path is in the command, passed
+  as `--api-key-file`. `$MODEL_RELEASE_GIRDER_KEY` is unset before `upload` runs, so the key is in neither argv
+  nor the environment, and `log.jsonl` records the command, with the path, never the key. `upload`'s own
+  messages never contain it. The tests check this with a fake key.
+
+```toml
+[model_release]
+MODEL_RELEASE_OUT = "/scratch/<user>/model-release"
+MODEL_RELEASE_KEY_FILE = "/home/<user>/.config/asclepius/janus-admin.key"
+# MODEL_RELEASE_API_URL = "https://janus.bradensbay.com/api/v1"   # the default
+```
+
+#### The lead creates the key file on Trillium (once)
+
+The key is a Girder **admin** API key from janus (in Girder: your account, *API keys*, create one). Only the lead
+writes the file, and the PM never sees, holds or asks for the key. Keep it out of every shell history: read it
+with `read -rs` (nothing echoed, nothing in the history) and write it with `printf`, a shell builtin, so it never
+appears in a process list either. In a Trillium login shell:
+
+```sh
+umask 077
+mkdir -p ~/.config/asclepius
+read -rs -p "Girder admin API key: " K; echo
+printf '%s\n' "$K" > ~/.config/asclepius/janus-admin.key
+unset K
+chmod 600 ~/.config/asclepius/janus-admin.key
+ls -l ~/.config/asclepius/janus-admin.key      # -rw------- <you>; never cat it
+```
+
+Then set `MODEL_RELEASE_KEY_FILE` to that path in the `[model_release]` table of the config on the lead's
+computer. To revoke, delete the API key in Girder and remove the file (`rm`); a replaced key is written the same
+way.
 
 ### Exit codes
 

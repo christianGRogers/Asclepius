@@ -1,12 +1,11 @@
 # Janus 0: the first Inference Engine candidate (#447). Writing this file releases nothing:
-# every release is on the lead's word (#444). `model-release package janus0` refuses while
-# `license` is empty, and the license is the lead's call.
+# every release is on the lead's word (#444). The license is D71's text (the lead may overrule it).
 name = "janus0"
 version = "0.1.0"
 title = "Janus 0: coronary arteries by territory"
 description = "Segments the coronary arteries on a CT angiogram into four territories: left main, LAD, LCx and RCA."
 decode = "argmax"
-license = ""
+license = "Research use only, not for clinical use. Shared only with approved Inference Engine users (D70). Trained on ImageCAS data; use is subject to the ImageCAS dataset terms."
 min_module_version = "0.1.0"
 min_vram_gb = 8
 
@@ -43,9 +42,13 @@ spacing_note = "Coronary CT angiography; resampled to 0.5 mm isotropic internall
 # release guard (modelrelease.guard) before anything is packaged. Relative to $nnUNet_preprocessed
 # when not absolute.
 splits = "Dataset715_ICX4/splits_final.json"
+# D71: Janus 0 trained on the 160 Janus-M (JA6) cases, and the lead ruled it releasable (D67). The
+# guard lets JA6 cases through for janus0 and models fine-tuned from it, and nothing else; the
+# cases let through are listed in janus0-<version>.package.json.
+ja6_exception = "D67"
 
 [card]
 intended_use = "Research use: labelling assistance for coronary artery territories on CCTA. Not for diagnosis."
-training_data = "ImageCAS-X training cases (Dataset 715), labels collapsed to four territories (D25). No sealed, quality-0 or TotalSegmentator twin case."
+training_data = "ImageCAS-X training cases (Dataset 715), labels collapsed to four territories (D25). No A14 sealed, quality-0 or TotalSegmentator twin case. It includes the 160 Janus-M (JA6) cases, released by D67 and D71."
 limitations = "Trained on one public dataset; not validated on other scanners or populations."
 evaluation = "See the Janus 0 notes in the project vault."

@@ -65,7 +65,9 @@ TOML_KEYS = {"name", "version", "title", "description", "decode", "license",
              "ledger", "card"}
 TOML_MODEL_KEYS = {"nnunet_version", "dataset", "trainer", "plans", "configuration", "folds",
                    "checkpoint"}
-TOML_LEDGER_KEYS = {"splits"}
+TOML_LEDGER_KEYS = {"splits", "ja6_exception", "fine_tuned_from"}
+#: ``[ledger] ja6_exception``: a decision number (D71: the decision that allowed it).
+DECISION_RE = re.compile(r"D[1-9]\d*")
 TOML_CARD_KEYS = {"intended_use", "training_data", "limitations", "evaluation"}
 
 
@@ -204,6 +206,12 @@ def load_toml(path) -> Dict[str, Any]:
     _need(isinstance(ledger, dict), f"{where}: missing [ledger] (the training ledger is required)")
     _no_unknown(ledger, TOML_LEDGER_KEYS, f"{where} [ledger]")
     _str(ledger, "splits", f"{where} [ledger]")
+    # D71: whether the exception applies is the release guard's to decide (modelrelease.guard
+    # .ja6_exception); here only the form is checked.
+    if "ja6_exception" in ledger:
+        _str(ledger, "ja6_exception", f"{where} [ledger]", DECISION_RE)
+    if "fine_tuned_from" in ledger:
+        _str(ledger, "fine_tuned_from", f"{where} [ledger]", NAME_RE)
     card = conf.get("card", {})
     _need(isinstance(card, dict), f"{where}: [card] must be a table")
     _no_unknown(card, TOML_CARD_KEYS, f"{where} [card]")

@@ -267,12 +267,12 @@ def test_model_release_other_data_words_still_refused(env):
         tr.build(["model-release", "package", "janus0", "icx4"], env["conf"])
 
 
-@pytest.mark.parametrize("argv", [
-    ["model-release", "upload", "janus0", "0.1.0"], ["model-release", "tag", "janus0", "0.1.0"],
-    ["model-release", "upload"], ["model-release", "tag"],
-])
-def test_model_release_upload_and_tag_are_the_leads(env, argv):
-    with pytest.raises(tr.Refused, match="the lead's"):
+@pytest.mark.parametrize("argv", [["model-release", "tag", "janus0", "0.1.0"],
+                                  ["model-release", "tag"]])
+@pytest.mark.parametrize("caller", ["pytest", "pm #472"])
+def test_model_release_tag_is_always_refused(env, argv, caller, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", caller)
+    with pytest.raises(tr.Refused, match="workflow tags"):
         tr.build(argv, env["conf"])
 
 
@@ -310,6 +310,189 @@ def test_model_release_package_runs_in_the_foreground(env):
     assert r.returncode == 0, r.stderr
     assert "packaged ['package', 'janus0']" in r.stdout
     assert log_lines(env)[-1]["argv"] == ["model-release", "package", "janus0"]
+
+
+# ---- model-release upload, the PM only (D72, #472) ----
+
+FAKE_KEY = "FAKEKEY-0123456789abcdefSECRET"
+UPLOAD_CONF = {"MODEL_RELEASE_OUT": "/s/out", "MODEL_RELEASE_KEY_FILE": "/home/u/.janus-key",
+               "MODEL_RELEASE_PYTHON": "/opt/venv/bin/python"}
+
+
+def _upload_conf(env, **table):
+    return dict(env["conf"], model_release=dict(UPLOAD_CONF, **table))
+
+
+def test_model_release_upload_builds_the_remote_command(env, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #472")
+    remote = tr.build(["model-release", "upload", "janus0", "0.1.0"],
+                      _upload_conf(env, MODEL_RELEASE_API_URL="https://janus.example/api/v1"))
+    assert remote.startswith("cd {}/asclepius/repo || exit 1; k=/home/u/.janus-key; "
+                             "d=/s/out; z=\"$d\"/janus0-0.1.0.zip; ".format(env["scratch"]))
+    assert remote.endswith("unset MODEL_RELEASE_GIRDER_KEY; /opt/venv/bin/python "
+                           "tools/model-release/model-release upload \"$z\" --api-key-file \"$k\" "
+                           "--api-url https://janus.example/api/v1")
+    assert 'm=$(stat -c %a -- "$k")' in remote and "600|400" in remote and '[ ! -O "$k" ]' in remote
+    # No API URL configured: upload's own default.
+    plain = tr.build(["model-release", "upload", "janus0", "1.2.3-rc.1"], _upload_conf(env))
+    assert "--api-url" not in plain and "janus0-1.2.3-rc.1.zip" in plain
+
+
+def test_model_release_package_env_never_gets_the_upload_names(env):
+    remote = tr.build(["model-release", "package", "janus0"],
+                      _upload_conf(env, MODEL_RELEASE_API_URL="https://janus.example/api/v1"))
+    assert "janus-key" not in remote and "KEY_FILE" not in remote and "janus.example" not in remote
+
+
+@pytest.mark.parametrize("caller", ["pytest", "swe #472", "research #1", "pm", "lead", "PM #472"])
+def test_model_release_upload_refused_for_non_pm(env, caller, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", caller)
+    with pytest.raises(tr.Refused, match="only for the PM"):
+        tr.build(["model-release", "upload", "janus0", "0.1.0"], _upload_conf(env))
+
+
+@pytest.mark.parametrize("args", [
+    [], ["janus0"], ["janus0", "0.1.0", "x"], ["Janus0", "0.1.0"], ["../x", "0.1.0"],
+    ["janus0", "1.0"], ["janus0", "v1.0.0"], ["janus0", "01.0.0"], ["janus0", "1.0.0+b1"],
+    ["janus0", "1.0.0;id"], ["janus0", "0.1.0-sealed"], ["janus0", "0.1.0", "--api-key-file"],
+])
+def test_model_release_upload_bad_arguments_refused(env, args, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #472")
+    with pytest.raises(tr.Refused):
+        tr.build(["model-release", "upload", *args], _upload_conf(env))
+
+
+def test_model_release_upload_needs_a_key_file_in_the_config(env, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #472")
+    with pytest.raises(tr.Refused, match="MODEL_RELEASE_KEY_FILE"):
+        tr.build(["model-release", "upload", "janus0", "0.1.0"], env["conf"])
+
+
+@pytest.mark.parametrize("name,value", [
+    ("MODEL_RELEASE_KEY_FILE", "key.txt"), ("MODEL_RELEASE_KEY_FILE", "/home/u/../k"),
+    ("MODEL_RELEASE_KEY_FILE", "/home/u/"),
+    ("MODEL_RELEASE_API_URL", "http://janus.example/api/v1"),
+    ("MODEL_RELEASE_API_URL", "https://u:p@janus.example/api/v1"),
+    ("MODEL_RELEASE_API_URL", "https://janus.example/api/v1?x=1"),
+    ("MODEL_RELEASE_API_URL", "ftp://janus.example"), ("MODEL_RELEASE_API_URL", "https://"),
+])
+def test_model_release_upload_config_validated(env, tmp_path, name, value, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #472")
+    with pytest.raises(SystemExit, match=name):
+        tr.build(["model-release", "upload", "janus0", "0.1.0"], _upload_conf(env, **{name: value}))
+    f = tmp_path / "c.toml"
+    f.write_text('host = "t"\ncontrol_path = "c"\nscratch = "/s"\n\n[model_release]\n'
+                 '{} = "{}"\n'.format(name, value))
+    with pytest.raises(SystemExit):
+        tr.load_config(f)
+
+
+@pytest.fixture
+def upload(env, tmp_path):
+    """A key file (mode 600) holding FAKE_KEY, a packaged zip, and a config naming both."""
+    key, out = tmp_path / "keys/janus-admin.key", tmp_path / "release-out"
+    key.parent.mkdir()
+    out.mkdir()
+    key.write_text(FAKE_KEY + "\n")
+    key.chmod(0o600)
+    (out / "janus0-0.1.0.zip").write_bytes(b"PK not really a zip")
+    conf = env["home"] / ".config/trillium-run/config.toml"
+    conf.write_text(conf.read_text() + '\n[model_release]\nMODEL_RELEASE_OUT = "{}"\n'
+                    'MODEL_RELEASE_KEY_FILE = "{}"\nMODEL_RELEASE_PYTHON = "{}"\n'
+                    'MODEL_RELEASE_API_URL = "https://janus.example/api/v1"\n'
+                    .format(out, key, sys.executable))
+    return {"key": key, "out": out, "zip": out / "janus0-0.1.0.zip"}
+
+
+def _fake_model_release(env):
+    tool = env["scratch"] / "asclepius/repo/tools/model-release"
+    tool.mkdir(parents=True)
+    (tool / "model-release").write_text(
+        "import os, sys\n"
+        "print('uploading', sys.argv[1:])\n"
+        "key = open(sys.argv[sys.argv.index('--api-key-file') + 1]).read().strip()\n"
+        "print('key in env:', any(key in v for v in os.environ.values()))\n"
+        "print('key in argv:', any(key in a for a in sys.argv))\n")
+
+
+def _assert_no_key(env, r):
+    assert FAKE_KEY not in r.stdout and FAKE_KEY not in r.stderr
+    log = (env["home"] / ".local/state/trillium-run/log.jsonl").read_text()
+    assert FAKE_KEY not in log
+    assert FAKE_KEY not in env["ssh_log"].read_text()
+
+
+def test_model_release_upload_end_to_end_for_pm(env, upload):
+    _fake_model_release(env)
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472",
+            MODEL_RELEASE_GIRDER_KEY=FAKE_KEY)
+    assert r.returncode == 0, r.stderr
+    assert "uploading ['upload', '{}', '--api-key-file', '{}', '--api-url', " \
+           "'https://janus.example/api/v1']".format(upload["zip"], upload["key"]) in r.stdout
+    assert "key in env: False" in r.stdout and "key in argv: False" in r.stdout
+    rec = log_lines(env)[-1]
+    assert rec["argv"] == ["model-release", "upload", "janus0", "0.1.0"] and rec["exit"] == 0
+    assert rec["caller"] == "pm #472"
+    _assert_no_key(env, r)
+
+
+def test_model_release_upload_with_the_real_tool_never_shows_the_key(env, upload):
+    """The real `model-release upload` reads the fake key, then refuses the fake zip."""
+    (env["scratch"] / "asclepius").mkdir()
+    (env["scratch"] / "asclepius/repo").symlink_to(ROOT)
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472")
+    assert r.returncode != 0 and "model-release upload: cannot read" in r.stdout, r.stdout
+    assert "trillium-run: REFUSE" not in r.stdout + r.stderr
+    _assert_no_key(env, r)
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o700, 0o660])
+def test_model_release_upload_refuses_a_loose_key_file(env, upload, mode):
+    _fake_model_release(env)
+    upload["key"].chmod(mode)
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472")
+    assert r.returncode == 2 and "must be 600 or 400" in r.stdout
+    assert "uploading" not in r.stdout
+    _assert_no_key(env, r)
+
+
+def test_model_release_upload_accepts_mode_400(env, upload):
+    _fake_model_release(env)
+    upload["key"].chmod(0o400)
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472")
+    assert r.returncode == 0, r.stderr
+    _assert_no_key(env, r)
+
+
+def test_model_release_upload_refuses_a_symlinked_or_missing_key_file(env, upload, tmp_path):
+    _fake_model_release(env)
+    real = tmp_path / "real.key"
+    upload["key"].rename(real)
+    upload["key"].symlink_to(real)
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472")
+    assert r.returncode == 2 and "not a regular file" in r.stdout
+    upload["key"].unlink()
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472")
+    assert r.returncode == 2 and "not a regular file" in r.stdout
+    assert "uploading" not in r.stdout
+
+
+def test_model_release_upload_refuses_a_zip_not_packaged_in_out(env, upload, tmp_path):
+    _fake_model_release(env)
+    r = run(env, "model-release", "upload", "janus0", "9.9.9", TRILLIUM_RUN_CALLER="pm #472")
+    assert r.returncode == 2 and "not a packaged bundle" in r.stdout
+    elsewhere = tmp_path / "elsewhere.zip"
+    upload["zip"].rename(elsewhere)
+    upload["zip"].symlink_to(elsewhere)
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #472")
+    assert r.returncode == 2 and "not a packaged bundle" in r.stdout
+    assert "uploading" not in r.stdout
+
+
+def test_model_release_upload_refusal_for_non_pm_never_calls_ssh(env, upload):
+    r = run(env, "model-release", "upload", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="swe #472")
+    assert r.returncode == 2 and "only for the PM" in r.stderr
+    assert not env["ssh_log"].exists()
 
 
 # ---- end to end through the fake ssh ----

@@ -1,7 +1,7 @@
 # Janus 1-L: the adopted model of track 1-L (#302, look C, verdict "adopted"; D69). Writing this
-# file releases nothing: packaging (on Trillium), upload, registration and the tag are the lead's
-# (#444, D69). `model-release package janus1l` refuses while `license` is empty, and the license
-# is the lead's call (the ImageCAS license question is still open, D69).
+# file releases nothing: registration and the tag are the lead's (#444, D69). Packaging runs on
+# Trillium (`trillium-run model-release package janus1l`) and the PM uploads the bundle with the
+# lead's key file (D72). The license is D71's text, unchanged (D73).
 #
 # It runs in the module as it was scored on #302 (D69): the two fine-tuned networks (folds 0
 # and 1), each run on its own with test-time mirroring off (`--disable_tta`), the mean of their
@@ -14,7 +14,7 @@ version = "0.1.0"
 title = "Janus 1-L: coronary arteries by territory"
 description = "Segments the coronary arteries on a CT angiogram into four territories: left main, LAD, LCx and RCA. An ensemble of two fine-tunes of Janus 0, exported at foreground threshold 0.35."
 decode = "fg_threshold"
-license = ""
+license = "Research use only, not for clinical use. Shared only with approved Inference Engine users (D70). Trained on ImageCAS data; use is subject to the ImageCAS dataset terms."
 min_module_version = "0.2.0"
 min_vram_gb = 8
 
@@ -55,9 +55,14 @@ spacing_note = "Coronary CT angiography; resampled to 0.5 mm isotropic internall
 # locked 100 sit in the dataset for prediction only and are in no fold. Relative to
 # $nnUNet_preprocessed when not absolute.
 splits = "Dataset718_Janus1L/splits_final.json"
+# D71: Janus 1-L is fine-tuned from Janus 0, so its JA6 exception follows Janus 0's (D69 ruled
+# it releasable). The guard lets JA6 cases through and nothing else; the cases let through are
+# listed in janus1l-<version>.package.json.
+fine_tuned_from = "janus0"
+ja6_exception = "D69"
 
 [card]
 intended_use = "Research use: labelling assistance for coronary artery territories on CCTA. Not for diagnosis."
-training_data = "Janus 0 fine-tuned twice on the 620 ImageCAS-X training cases of D45 (Dataset 718), labels collapsed to four territories (D25). No sealed, quality-0, locked-validation or TotalSegmentator twin case was trained on."
+training_data = "Janus 0 fine-tuned twice on the 620 ImageCAS-X training cases of D45 (Dataset 718), labels collapsed to four territories (D25). No A14 sealed, quality-0, locked-validation or TotalSegmentator twin case. Through Janus 0 it includes the 160 Janus-M (JA6) cases, released by D67, D69 and D71."
 limitations = "A tree-F1 gain over Janus 0 was not shown: tree-F1 is only non-inferior (margin 0.02). The gain is in lumen width (Dice). Scored on one public dataset (the locked 100 ImageCAS-X validation cases); not validated on other scanners or populations. The locked 100 resolve a tree-F1 difference of about 0.014 to 0.017 (80 % power). Runs two networks, so it takes about twice as long as Janus 0."
 evaluation = "Look C on the locked 100 ImageCAS-X validation cases (#302, gate.py, verdict adopted), against Janus 0 at argmax. Whole-tree Dice: +0.0092, 95 % CI [+0.0077, +0.0107] (better). Tree-F1: +0.0031, 95 % CI lower bound -0.0010 (non-inferior at margin 0.02; no gain shown). The class, recall and false-positive guards passed."

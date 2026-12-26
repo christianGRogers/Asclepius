@@ -55,6 +55,10 @@ spacing_note = "Coronary CT angiography; resampled to 0.5 mm isotropic internall
 # locked 100 sit in the dataset for prediction only and are in no fold. Relative to
 # $nnUNet_preprocessed when not absolute.
 splits = "Dataset718_Janus1L/splits_final.json"
+# #480: dataset.json says numTraining = 720, the 620 plus the locked 100 held for prediction only.
+# Packaging accepts that count only with the pinned locked 100 named here (janus1f.split.load()'s,
+# ids sha256 bbd9c687...), none of them in the ledger; the package log records it.
+predict_only = "locked100"
 # D71: Janus 1-L is fine-tuned from Janus 0, so its JA6 exception follows Janus 0's (D69 ruled
 # it releasable). The guard lets JA6 cases through and nothing else; the cases let through are
 # listed in janus1l-<version>.package.json.

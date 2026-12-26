@@ -618,8 +618,8 @@ def standaloneInstallPlan(root: Optional[str] = None) -> InstallPlan:
     from . import standalone
 
     return InstallPlan(
-        "Install Python %s for models (about %d MB): this Slicer's Python is too old for "
-        "nnU-Net." % (standalone.PYTHON_VERSION, standalone.DOWNLOAD_MB),
+        "Install Python %s for models (about %d MB): %s." % (
+            standalone.PYTHON_VERSION, standalone.DOWNLOAD_MB, standalone.whyText()),
         kind="standalone", root=root)
 
 

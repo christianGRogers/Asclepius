@@ -49,6 +49,12 @@ def test_which_slicers_run_models_in_the_modules_own_python(version, rosetta, wa
     assert standalone.wanted(version, rosetta=lambda: rosetta) is want
 
 
+def test_the_set_up_text_says_why_this_slicer_needs_it():
+    assert standalone.whyText((3, 9, 10)) == "this Slicer's Python is too old for nnU-Net"
+    rosetta = standalone.whyText((3, 12, 10))
+    assert "Apple-silicon Mac" in rosetta and "too old for nnU-Net" not in rosetta
+
+
 def test_an_intel_mac_is_told_plainly_that_models_cannot_run():
     """PyTorch stopped at 2.2 for Intel Macs; the worker needs 2.4 to load a model safely."""
     assert standalone.intelMac("darwin", "macos-x86_64")

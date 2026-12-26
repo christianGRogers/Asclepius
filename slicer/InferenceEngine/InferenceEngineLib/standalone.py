@@ -126,6 +126,14 @@ def wanted(versionInfo: Optional[Sequence[int]] = None,
     return needsStandalone(versionInfo) or (rosetta or runningUnderRosetta)()
 
 
+def whyText(versionInfo: Optional[Sequence[int]] = None) -> str:
+    """Why models need the module's own Python here, for the Set up text."""
+    if needsStandalone(versionInfo):
+        return "this Slicer's Python is too old for nnU-Net"
+    return ("this Slicer runs as Intel on an Apple-silicon Mac, where PyTorch for it is too "
+            "old to load models safely")
+
+
 #: PyTorch 2.2 is the last with Intel-Mac wheels; the worker needs 2.4 (weights-only
 #: loading with an allowlist, #444 PM decision 2), so models cannot run on Intel Macs.
 INTEL_MAC_TEXT = ("Models cannot run on a Mac with an Intel processor: loading a model "

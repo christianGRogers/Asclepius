@@ -481,8 +481,7 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         if self.standaloneMissing():
             return self.standaloneFailure() or (
                 "Install Python {} for models, PyTorch and nnU-Net first (under Device): "
-                "this Slicer's Python is too old for nnU-Net.".format(
-                    standalone.PYTHON_VERSION))
+                "{}.".format(standalone.PYTHON_VERSION, standalone.whyText()))
         info = self.deviceInfo
         if info is None:
             return "Checking this computer first. Try again in a moment."

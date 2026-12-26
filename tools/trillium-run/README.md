@@ -133,6 +133,47 @@ in the foreground (packaging is a few minutes of hashing, well inside the connec
   MODEL_RELEASE_OUT = "/scratch/<user>/model-release"
   MODEL_RELEASE_PYTHON = "/scratch/<user>/venv/bin/python"
   ```
+- **Janus 0 (D71, #469).** Its `[model_release]` values on Trillium:
+
+  ```toml
+  [model_release]
+  nnUNet_results = "/scratch/croger/janus0/nnunet_results"        # what janus1l reads as $J0/nnunet_results
+  nnUNet_preprocessed = "/scratch/croger/janus0_ledger"           # holds Dataset715_ICX4/splits_final.json
+  MODEL_RELEASE_OUT = "/scratch/croger/model-release"
+  ```
+
+  `[ledger] splits` in `models/janus0.toml` is `Dataset715_ICX4/splits_final.json`, read relative to
+  `nnUNet_preprocessed`. `package` takes no `--splits` through `trillium-run`, so the ledger must be at
+  `$nnUNet_preprocessed/Dataset715_ICX4/splits_final.json`. The folder must be named `Dataset715_ICX4` (the
+  ledger-is-this-model's check), and the file must name exactly `numTraining` cases from Janus 0's own
+  `dataset.json` in the trainer folder (640: ImageCAS-X train 560 + val 80).
+
+  `$SCRATCH/janus0` is Step T's copy: `nnunet_results` and the files its `SHA256SUMS` lists. It holds no
+  `nnunet_preprocessed`. The icx4 run's `prepare.py` wrote the ledger as
+  `<workdir>/nnunet_preprocessed/Dataset715_ICX4/splits_final.json`. If that file still exists on Trillium,
+  copy it into the folder above. Whichever file you use, its sha256 must be
+  `6b40dc23adc4296bc9ec4c94317aeaf15b5669fc0b611747d04583a72c6895c8`.
+
+  If there is no copy, write the file the way `trillium/icx4/lib/prepare.py` does: one fold, the sorted
+  ImageCAS-X train and val. Write it from `trillium-results/icx14/results/splits.json`, which is in the
+  repository. `trillium-run` writes no files, so the lead runs this by hand on Trillium:
+
+  ```sh
+  mkdir -p /scratch/croger/janus0_ledger/Dataset715_ICX4
+  cd $SCRATCH/asclepius/repo && python3 -c "import json; d = json.load(open('trillium-results/icx14/results/splits.json')); \
+    json.dump([{'train': sorted(d['train']), 'val': sorted(d['val'])}], \
+    open('/scratch/croger/janus0_ledger/Dataset715_ICX4/splits_final.json', 'w'))"
+  sha256sum /scratch/croger/janus0_ledger/Dataset715_ICX4/splits_final.json   # 6b40dc23...6895c8
+  grep numTraining /scratch/croger/janus0/nnunet_results/Dataset715_ICX4/nnUNetTrainerICX4__nnUNetResEncUNetPlans_60G_iso05__3d_fullres/dataset.json   # 640
+  ```
+
+  `package` checks the count itself: 640 names against `numTraining`, and it refuses any other count. In this
+  repository, the release guard on that ledger refuses 160 of the 640 (the JA6 cases) without the exception.
+  With `ja6_exception = "D67"` all 640 pass, and the 160 are listed under `ja6_exception` in
+  `janus0-<version>.package.json`.
+
+  Janus 1-L reads its own ledger (`Dataset718_Janus1L/splits_final.json`, written by its `prepare`). Packaging
+  it needs `nnUNet_results` and `nnUNet_preprocessed` set to 1-L's folders in the same table.
 - `model-release upload` and `model-release tag` are **always refused**: a model is released only on the lead's
   word, and the lead runs those.
 

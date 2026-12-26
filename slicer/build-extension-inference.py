@@ -11,7 +11,7 @@ Additional module paths" route on any Slicer)::
 
     InferenceEngine/
       lib/Slicer-5.8/qt-scripted-modules/InferenceEngine.py
-      lib/Slicer-5.8/qt-scripted-modules/InferenceEngineLib/...   <- incl. updater.py
+      lib/Slicer-5.8/qt-scripted-modules/InferenceEngineLib/...   <- incl. updater.py, standalone.py
       lib/Slicer-5.8/qt-scripted-modules/inference_bundle/...     <- vendored
       lib/Slicer-5.8/qt-scripted-modules/Resources/...
       lib/Slicer-5.8/qt-scripted-modules/README.md
@@ -208,6 +208,7 @@ REQUIRED = (
     "InferenceEngineLib/device.py",
     "InferenceEngineLib/runner.py",
     "InferenceEngineLib/predict_worker.py",
+    "InferenceEngineLib/standalone.py",
     "InferenceEngineLib/updater.py",
     "inference_bundle/pickle_scan.py",
     "inference_bundle/labels.py",

@@ -17,7 +17,9 @@ Shown in Slicer as **Inference Engine**. The contract it follows is #444 (D66):
   lists and deletes local copies.
 * **Device**: Auto, NVIDIA GPU or CPU (``device.py``). PyTorch and nnU-Net v2 are
   installed on request, pinned to the manifest's ``nnunet_version``. macOS runs on
-  the CPU, and says so.
+  the CPU, and says so. On a Slicer whose Python is older than 3.10 (Slicer 5.8),
+  Set up first installs the module's own Python 3.12 (``standalone.py``, D74), and
+  PyTorch, nnU-Net and the run use that; "Remove the models' Python" deletes it.
 * **Run** writes the chosen volume to a temporary NIfTI file and runs nnU-Net in a
   separate process (``runner.py``), polled by a timer, so Slicer never freezes.
   Progress is shown inline, with Cancel. The result is decoded by the manifest's
@@ -31,6 +33,7 @@ fails if one appears.
 
 import json
 import os
+import platform
 import shutil
 import socket
 import sys
@@ -80,9 +83,10 @@ decoders, _DECODERS_ERROR = _optionalLib("decoders")
 device, _DEVICE_ERROR = _optionalLib("device")
 runner, _RUNNER_ERROR = _optionalLib("runner")
 updater, _UPDATER_ERROR = _optionalLib("updater")
+standalone, _STANDALONE_ERROR = _optionalLib("standalone")
 
 #: The module's release. The release tag is ``inference-v`` + this.
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 HELP_URL = "https://github.com/christianGRogers/Asclepius/tree/main/slicer/InferenceEngine"
 
@@ -138,6 +142,16 @@ def defaultCacheRoot():
     return modelcache.defaultRoot(base)
 
 
+def defaultPythonRoot():
+    """The module's own Python (D74): ``<Slicer cache>/InferenceEngine/python``."""
+    base = None
+    try:
+        base = str(slicer.app.cachePath) or None
+    except Exception:
+        base = None
+    return standalone.defaultRoot(base) if standalone is not None else ""
+
+
 def stubRunnerOn():
     """``INFERENCE_ENGINE_STUB_RUNNER=1``: the self-test's runner, no torch needed."""
     return str(os.environ.get("INFERENCE_ENGINE_STUB_RUNNER", "")).strip().lower() in (
@@ -180,7 +194,7 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         segmentationNode = logic.finishRun()        # decode + loadResult
     """
 
-    def __init__(self, cacheRoot=None):
+    def __init__(self, cacheRoot=None, pythonRoot=None):
         ScriptedLoadableModuleLogic.__init__(self)
         self.client = None
         self.user = None
@@ -191,6 +205,10 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         self.entries = []
         self.problems = []
         self.cache = modelcache.ModelCache(cacheRoot or defaultCacheRoot())
+        #: The module's own Python 3.12 for Slicer 5.8 (D74), and why installing it
+        #: last failed (a ``StandaloneError``), if it did.
+        self.pythonRoot = pythonRoot or defaultPythonRoot()
+        self.standaloneError = None
         self.deviceInfo = None
         self.runner = None
         #: The run in progress: ``{workDir, volumeNode, cached, device, startedAt}``.
@@ -326,13 +344,103 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
 
     # ----------------------------------------------------------------- device
 
+    def usesStandalone(self):
+        """This Slicer's Python is too old for nnU-Net, so models run in the module's own
+        Python 3.12 (D74). False on Python 3.10 or newer: nothing changes there."""
+        return standalone is not None and standalone.needsStandalone()
+
+    def workerPython(self):
+        """The interpreter PyTorch, nnU-Net and the worker use: Slicer's on Python 3.10+,
+        else the module's own once Set up has made it, else None."""
+        if not self.usesStandalone():
+            return runner.defaultPythonExe() if runner is not None else sys.executable
+        return standalone.readyPython(self.pythonRoot)
+
+    def workerEnv(self):
+        """The environment for ``workerPython()``'s children: None (inherit) for Slicer's
+        Python, ``standalone.workerEnv()`` for the module's own."""
+        return standalone.workerEnv() if self.usesStandalone() else None
+
+    def standaloneMissing(self):
+        """Set up must install the module's own Python before anything else."""
+        return self.usesStandalone() and self.workerPython() is None
+
+    def hasStandalone(self):
+        """Something of the module's own Python is on disk (Remove can delete it)."""
+        if standalone is None or not self.pythonRoot:
+            return False
+        return os.path.isdir(self.pythonRoot) and bool(os.listdir(self.pythonRoot))
+
+    def installStandalone(self, log=None):
+        """Install the module's own Python (``standalone.install``); blocking, so call it
+        from a worker thread. Returns its interpreter; records a failure for the panel."""
+        self.standaloneError = None
+        try:
+            return standalone.install(self.pythonRoot, log)
+        except standalone.StandaloneError as exc:
+            self.standaloneError = exc
+            raise
+        finally:
+            self.deviceInfo = None
+
+    def removeStandalone(self):
+        """Delete the module's own Python (D74 Remove)."""
+        if standalone is not None and self.pythonRoot:
+            standalone.remove(self.pythonRoot)
+        self.standaloneError = None
+        self.deviceInfo = None
+
+    def standaloneFailure(self):
+        """The panel's text for the last failed install of the module's Python, or ""."""
+        if self.standaloneError is None or standalone is None:
+            return ""
+        return standalone.failureReason(self.standaloneError)
+
     def detectDevice(self, refresh=False):
-        """This computer's PyTorch, CUDA and nnU-Net (``device.detect``), cached."""
+        """This computer's PyTorch, CUDA and nnU-Net (``device.detect``), cached. On
+        Slicer 5.8 torch is probed in the module's own Python, or not at all before Set
+        up has installed it (D74)."""
         if device is None:
             return None
         if self.deviceInfo is None or refresh:
-            self.deviceInfo = device.detect()
+            if self.usesStandalone():
+                python = self.workerPython()
+                self.deviceInfo = device.detect(pythonExe=python, probeTorch=bool(python),
+                                                env=self.workerEnv())
+            else:
+                self.deviceInfo = device.detect()
         return self.deviceInfo
+
+    def workerMachine(self):
+        """The CPU architecture of the Python that runs models ("arm64" for the module's
+        own Python on an Apple-silicon Mac, even under an x86_64 Slicer), or None."""
+        if self.usesStandalone():
+            key = standalone.platformKey()
+            return key.split("-", 1)[1] if key else None
+        return None
+
+    def installPlans(self, info, manifest, backend=None):
+        """What Set up runs, in order, needed or not: the module's own Python (Slicer 5.8
+        only, D74), PyTorch, nnU-Net."""
+        plans = []
+        own = self.usesStandalone()
+        if own and self.standaloneMissing():
+            plans.append(device.standaloneInstallPlan(self.pythonRoot))
+        machine = self.workerMachine()
+        try:
+            plans.append(device.torchInstallPlan(
+                info, backend=backend, machine=machine,
+                # SlicerPyTorch installs into Slicer's own Python only.
+                usePyTorchUtils=False if own else None))
+        except Exception:
+            pass
+        if manifest is not None and manifest.nnunet_version:
+            try:
+                plans.append(device.nnunetInstallPlan(manifest.nnunet_version, info,
+                                                      machine=machine))
+            except Exception:
+                pass
+        return plans
 
     def chooseDevice(self, choice, manifest=None, detect=True):
         """``("cuda"|"cpu", note)`` for the menu's choice and the model's needs.
@@ -347,11 +455,23 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         return device.chooseDevice(choice or "auto", info, minVram)
 
     def pythonBlockedReason(self):
-        """Text when this Slicer's Python is too old to run models (D68), else "".
-        The self-test's stub runner needs no nnU-Net, so it is never blocked."""
+        """Text when this Slicer cannot run models at all, else "". The self-test's stub
+        runner needs no nnU-Net, so it is never blocked.
+
+        D74: on Python 3.9 models run in the module's own Python, so this is only the
+        fallback: where this computer has no such Python (``standalone.platformKey()``
+        None), what failed and the fix; where ``standalone.py`` did not load, D68's
+        ``device.pythonTooOldReason()``. A failed download is not a block: Set up stays
+        offered (it resumes), and ``standaloneFailure()`` says what failed."""
         if stubRunnerOn() or device is None:
             return ""
-        return device.pythonTooOldReason()
+        if standalone is None:
+            return device.pythonTooOldReason()
+        if standalone.needsStandalone() and standalone.platformKey() is None:
+            return standalone.failureReason(standalone.StandaloneError(
+                "this computer ({} {}) is not one it supports".format(
+                    sys.platform, platform.machine()), "platform"))
+        return ""
 
     def missingForRun(self, manifest):
         """What must be installed before a real run, as plain text, or "". Uses what
@@ -363,6 +483,11 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         tooOld = self.pythonBlockedReason()
         if tooOld:
             return tooOld
+        if self.standaloneMissing():
+            return self.standaloneFailure() or (
+                "Install Python {} for models, PyTorch and nnU-Net first (under Device): "
+                "this Slicer's Python is too old for nnU-Net.".format(
+                    standalone.PYTHON_VERSION))
         info = self.deviceInfo
         if info is None:
             return "Checking this computer first. Try again in a moment."
@@ -400,9 +525,15 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
             os.makedirs(inputDir)
             inputPath = os.path.join(inputDir, "case_0000.nii.gz")
             writeVolume(volumeNode, inputPath)
-            request = runner.requestFor(inputPath, os.path.join(workDir, "output"), cached,
-                                        device)
             job = runner.runnerFromEnvironment()
+            python, isolated = None, False
+            if not job.stub and self.usesStandalone():
+                # Slicer 5.8: nnU-Net runs in the module's own Python 3.12 (D74).
+                python, isolated = self.workerPython(), True
+                if python is None:
+                    raise RuntimeError(self.missingForRun(cached.manifest))
+            request = runner.requestFor(inputPath, os.path.join(workDir, "output"), cached,
+                                        device, pythonExe=python, isolatedPython=isolated)
             job.start(request)
         except BaseException:
             shutil.rmtree(workDir, ignore_errors=True)
@@ -600,6 +731,10 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self._installProcess = None
         self._installQueue = []
         self._lastInstallProcess = None
+        #: Slicer 5.8 (D74): installing the module's own Python (a ``_Job``), and the
+        #: environment pip runs in (None: Slicer's own).
+        self._installStandaloneJob = None
+        self._installEnv = None
         self.pollTimer = None
 
     # ------------------------------------------------------------------ setup
@@ -1342,6 +1477,13 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.workLayout.addWidget(self.deviceCombo)
         self.deviceNote = _caption("Checking this computer...")
         self.workLayout.addWidget(self.deviceNote)
+        #: Slicer 5.8 only (D74): delete the module's own Python 3.12.
+        self.removePythonButton = _link(qt.QPushButton("Remove the models' Python"))
+        self.removePythonButton.setToolTip(
+            "Deletes the Python 3.12 this module installed for models, with its PyTorch "
+            "and nnU-Net. Set up installs it again.")
+        self.removePythonButton.clicked.connect(self.onRemovePython)
+        self.workLayout.addWidget(self.removePythonButton)
         #: What "Set up" would install for the selected model (``InstallPlan``s).
         self._setupPlans = []
 
@@ -1401,28 +1543,27 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         _chosen, note = self.logic.chooseDevice(self._deviceChoice(), manifest, detect=False)
         if not note and manifest is not None:
             note = device.vramText(info, manifest.min_vram_gb)
-        # One line; what is missing is the Set up button's to say.
-        self.deviceNote.setText(_escape(note or info.summary()))
+        failure = self.logic.standaloneFailure()
+        if failure:
+            # D74: the module's own Python did not install. Say what failed and the fix;
+            # Set up stays offered, and resumes.
+            self.deviceNote.setText("<span style='color:{}'>{}</span>".format(
+                _themeColours()["warn"], _escape(failure)))
+        else:
+            # One line; what is missing is the Set up button's to say.
+            self.deviceNote.setText(_escape(note or info.summary()))
         self.deviceNote.setToolTip(info.summary())
         self._setupPlans = [plan for plan in self._installPlans(info, manifest)
                             if plan is not None and plan.needed]
         self.setupButton.setToolTip(self._setupDescription())
 
     def _installPlans(self, info, manifest):
-        torchPlan = nnunetPlan = None
-        try:
-            torchPlan = device.torchInstallPlan(info)
-        except Exception:
-            torchPlan = None
-        if manifest is not None and manifest.nnunet_version:
-            try:
-                nnunetPlan = device.nnunetInstallPlan(manifest.nnunet_version, info)
-            except Exception:
-                nnunetPlan = None
-        return torchPlan, nnunetPlan
+        return self.logic.installPlans(info, manifest)
 
     def _setupDescription(self):
         names = []
+        if self.logic.standaloneMissing():
+            names.append("Python {} for models".format(standalone.PYTHON_VERSION))
         info = self.logic.deviceInfo
         if info is not None and not info.torchInstalled:
             names.append("PyTorch")
@@ -1434,17 +1575,35 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         return "Installs {}. About 2 GB, several minutes.".format(" and ".join(names))
 
     def onSetup(self):
-        """Install PyTorch and nnU-Net, in that order, with one confirmation."""
+        """Install the module's own Python (Slicer 5.8 only), PyTorch and nnU-Net, in that
+        order, with one confirmation."""
         if not self._setupPlans or self._busyWithWork():
             return
         self._runInstall(list(self._setupPlans), self._setupDescription())
+
+    def onRemovePython(self):
+        """Delete the module's own Python 3.12 (D74), after a confirmation."""
+        if self._busyWithWork() or not self.logic.hasStandalone():
+            return
+        if not slicer.util.confirmOkCancelDisplay(
+                "Remove the Python {} this module installed for models, with its PyTorch "
+                "and nnU-Net?\n\nSet up installs it again.".format(
+                    standalone.PYTHON_VERSION)):
+            return
+        with _busy():
+            self.logic.removeStandalone()
+        self.runStatus.setText("Removed the models' Python.")
+        self._startDeviceDetection(refresh=True)
+        self._updateEnabled()
 
     def _runInstall(self, plans, description):
         """Run install plans in order, with their output in Details.
 
         A pip plan runs its command lines one after another in a ``qt.QProcess``,
         so Slicer stays responsive; only the PyTorch extension's installer
-        (``kind == "pytorchutils"``) runs in-process, under a wait cursor."""
+        (``kind == "pytorchutils"``) runs in-process, under a wait cursor. The module's
+        own Python (``kind == "standalone"``, Slicer 5.8, D74) installs first, on a
+        worker thread; the pip plans then run with its interpreter and environment."""
         plans = [plan for plan in plans if plan.needed]
         if not plans or self._installProcess is not None:
             self._updateDevice()
@@ -1456,7 +1615,37 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self._setDetailsVisible(True)
         self._showProgress("Setting up. This can take several minutes...")
         self.cancelButton.setVisible(False)
-        pythonExe = runner.defaultPythonExe() if runner is not None else sys.executable
+        own = [plan for plan in plans if plan.kind == "standalone"]
+        if own:
+            self._installStandaloneThen([plan for plan in plans if plan.kind != "standalone"])
+            return
+        self._runPipPlans(plans)
+
+    def _installStandaloneThen(self, plans):
+        """Install the module's own Python on a worker thread, then ``plans`` with it."""
+        lines = []
+        logic = self.logic
+
+        def work(job):
+            return logic.installStandalone(lines.append)
+
+        def then(job):
+            for line in lines:
+                self.logView.appendPlainText(str(line))
+            if job.error is not None:
+                self.logView.appendPlainText(str(job.error))
+                self._installFinished(False)
+                return
+            self._runPipPlans(plans)
+
+        self._installQueue = []
+        self._installStandaloneJob = self._startBackground(work, then)
+
+    def _runPipPlans(self, plans):
+        pythonExe = self.logic.workerPython()
+        if pythonExe is None:
+            pythonExe = runner.defaultPythonExe() if runner is not None else sys.executable
+        self._installEnv = self.logic.workerEnv()
         queue = []
         for plan in plans:
             if plan.kind == "pytorchutils":
@@ -1466,7 +1655,7 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
 
                 try:
                     with _busy():
-                        plan.run(pythonExe, log)
+                        plan.run(pythonExe, log, env=self._installEnv)
                 except Exception as exc:
                     log(str(exc))
                     self._installFinished(False)
@@ -1484,6 +1673,12 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.logView.appendPlainText("$ " + " ".join(command))
         process = qt.QProcess()
         process.setProcessChannelMode(qt.QProcess.MergedChannels)
+        if self._installEnv is not None:
+            # The module's own Python (D74): without Slicer's PYTHONHOME and PYTHONPATH.
+            environment = qt.QProcessEnvironment()
+            for key, value in self._installEnv.items():
+                environment.insert(key, value)
+            process.setProcessEnvironment(environment)
         process.readyReadStandardOutput.connect(self._onInstallOutput)
         process.finished.connect(self._onInstallCommandFinished)
         self._installProcess = process
@@ -1518,9 +1713,11 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
 
     def _installFinished(self, ok):
         self._installProcess = None
+        self._installStandaloneJob = None
         self._hideProgress()
+        failure = self.logic.standaloneFailure()
         self.runStatus.setText("Set up. You can run models now." if ok
-                               else "Setting up failed. See Details.")
+                               else failure or "Setting up failed. See Details.")
         self.logic.deviceInfo = None
         self._startDeviceDetection(refresh=True)
         self._updateEnabled()
@@ -1574,6 +1771,7 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
 
     def _busyWithWork(self):
         return (self._job is not None or self._installProcess is not None
+                or self._installStandaloneJob is not None
                 or any(busy for _job, _then, busy in self._bgJobs)
                 or (self.logic is not None and self.logic.runner is not None))
 
@@ -1907,6 +2105,9 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
                       and bool(self._setupPlans))
         self.setupButton.setVisible(needsSetup)
         self.setupButton.setEnabled(not busy)
+        self.removePythonButton.setVisible(access and self.logic.usesStandalone()
+                                           and self.logic.hasStandalone())
+        self.removePythonButton.setEnabled(not busy)
         self.runButton.setVisible(not needsSetup)
         self.runButton.setEnabled(access and usable and hasVolume and not busy and not blocked
                                   and runner is not None and self._deviceReady())

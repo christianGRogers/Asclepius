@@ -227,6 +227,11 @@ jobs:
           pick a model, choose CPU or NVIDIA GPU, and press Run. See the
           module's README for troubleshooting.
 
+          **Slicer 5.8 or newer.** On Slicer 5.8 the first **Set up** also
+          downloads a separate Python 3.12 for running models (about 35 MB,
+          checked against a pinned sha256), because Slicer 5.8's own Python is
+          too old for nnU-Net.
+
           ---
           MD
           gh release create "$TAG" dist/*.zip \

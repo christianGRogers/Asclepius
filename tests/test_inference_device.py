@@ -193,7 +193,8 @@ def test_torch_plan_cpu_and_replace_cpu_build():
 
 
 def test_torch_plan_macos():
-    plan = device.torchInstallPlan(info(platform="macos"), usePyTorchUtils=False)
+    plan = device.torchInstallPlan(info(platform="macos"), usePyTorchUtils=False,
+                                   machine="arm64")
     assert plan.args == ["install", "torch"] and "macOS runs on the CPU" in plan.description
     done = device.torchInstallPlan(info(platform="macos", torchInstalled=True,
                                         torchVersion="2.5"), usePyTorchUtils=False)
@@ -282,3 +283,65 @@ def test_slicer_58s_python_39_is_refused_plainly():
 def test_this_python_is_checked_by_default():
 
     assert (device.pythonTooOldReason() == "") == (sys.version_info[:2] >= (3, 10))
+
+
+# ------------------------------------------------- D74: Intel Macs, the module's Python
+
+
+def test_an_intel_mac_gets_the_last_torch_with_x86_64_wheels_and_numpy_1():
+    """PyTorch stopped publishing x86_64 macOS wheels at 2.2, built against NumPy 1; nnU-Net
+    2.8.1's ``intel-macos`` extra pins the same."""
+    mac = info(platform="macos")
+    plan = device.torchInstallPlan(mac, usePyTorchUtils=False, machine="x86_64")
+    assert plan.args == ["install", "torch<2.3", "numpy<2"]
+    nn = device.nnunetInstallPlan("2.8.1", mac, machine="x86_64")
+    assert nn.args == ["install", "nnunetv2[intel-macos]==2.8.1"]
+    assert device.nnunetInstallPlan("2.8.1", mac, machine="arm64").args == [
+        "install", "nnunetv2==2.8.1"]
+    # nnU-Net before 2.8 has no such extra; Linux and Windows never get it.
+    assert device.nnunetInstallPlan("2.5.1", mac, machine="x86_64").args == [
+        "install", "nnunetv2==2.5.1"]
+    assert device.nnunetInstallPlan("2.8.1", info(), machine="x86_64").args == [
+        "install", "nnunetv2==2.8.1"]
+    assert not device.isIntelMac(info(platform="windows"), "x86_64")
+
+
+def test_the_standalone_plan_runs_before_pip_and_has_no_command_lines(monkeypatch, tmp_path):
+    from InferenceEngineLib import standalone
+
+    plan = device.standaloneInstallPlan(str(tmp_path))
+    assert plan.kind == "standalone" and plan.needed and plan.root == str(tmp_path)
+    assert "Python 3.12" in plan.description and plan.commandLines("python") == []
+    seen = []
+    monkeypatch.setattr(standalone, "install", lambda root, log: seen.append(root) or "py")
+    assert plan.run(log=lambda s: None) == "py" and seen == [str(tmp_path)]
+
+    def fail(root, log):
+        raise standalone.StandaloneError("no network", "download")
+
+    monkeypatch.setattr(standalone, "install", fail)
+    with pytest.raises(device.InstallError, match="no network"):
+        plan.run()
+
+
+def test_detect_without_the_modules_python_probes_no_torch():
+    """D74: before Set up has installed the module's Python there is nothing to probe torch
+    in; torch and nnU-Net read as missing, and the summary says what is."""
+    run = fakeRun(probe={"torchInstalled": True, "torchVersion": "2.5"})
+    got = device.detect(runCmd=run, sysPlatform="linux", probeTorch=False)
+    assert got.standaloneMissing and not got.torchInstalled and got.nnunetVersion is None
+    assert not [c for c in run.calls if c[0] != "nvidia-smi"]
+    assert got.summary().startswith("Python 3.12 for models not installed")
+
+
+def test_pip_runs_with_the_environment_it_is_given():
+    seen = []
+
+    def runner(cmd, log, env=None):
+        seen.append((cmd, env))
+        return 0
+
+    plan = device.nnunetInstallPlan("2.8.1")
+    plan.run("/venv/bin/python", runner=runner, env={"A": "1"})
+    assert seen == [(["/venv/bin/python", "-m", "pip", "install", "nnunetv2==2.8.1"],
+                     {"A": "1"})]

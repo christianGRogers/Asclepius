@@ -40,6 +40,24 @@ def test_this_python_is_checked_by_default():
     assert standalone.needsStandalone() == (sys.version_info[:2] < (3, 10))
 
 
+@pytest.mark.parametrize("version,rosetta,want", [
+    ((3, 9, 10), False, True),     # Slicer 5.8
+    ((3, 12, 10), False, False),   # Slicer 5.12 native: its own Python, as before
+    ((3, 12, 10), True, True),     # Slicer 5.12 (x86_64) on Apple silicon: torch 2.2 only
+])
+def test_which_slicers_run_models_in_the_modules_own_python(version, rosetta, want):
+    assert standalone.wanted(version, rosetta=lambda: rosetta) is want
+
+
+def test_an_intel_mac_is_told_plainly_that_models_cannot_run():
+    """PyTorch stopped at 2.2 for Intel Macs; the worker needs 2.4 to load a model safely."""
+    assert standalone.intelMac("darwin", "macos-x86_64")
+    assert not standalone.intelMac("darwin", "macos-arm64")   # Rosetta lands here
+    assert not standalone.intelMac("linux", "linux-x86_64")
+    text = standalone.INTEL_MAC_TEXT
+    assert "Intel processor" in text and "2.4 or newer" in text and "Apple silicon" in text
+
+
 @pytest.mark.parametrize("plat,machine,rosetta,key", [
     ("linux", "x86_64", False, "linux-x86_64"),
     ("linux", "aarch64", False, None),          # no pin: the module offers none
@@ -370,6 +388,11 @@ def test_the_failure_text_names_the_failure_and_the_fix():
     assert ".." not in text and "\u2014" not in text
     plat = standalone.failureReason(standalone.StandaloneError("no pin", "platform"), (3, 9))
     assert "Set up again" not in plat and "5.12 or newer" in plat
+    rosetta = standalone.failureReason(
+        standalone.StandaloneError("Downloading Python failed: timed out.", "download"),
+        (3, 12, 10))
+    assert "Apple-silicon Mac" in rosetta and "too old" not in rosetta
+    assert "press Set up again" in rosetta
 
 
 # ------------------------------------------------------------------ the real pins

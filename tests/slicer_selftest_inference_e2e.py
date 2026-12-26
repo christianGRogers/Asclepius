@@ -20,10 +20,14 @@ by the fake Girder + inference server of ``tests/inference_fake.py``. Through
   - With ``INFERENCE_E2E_REAL_RUN=1`` PyTorch (CPU) and the manifest's nnU-Net are
     installed with the module's own Set up plans (``logic.installPlans``), and nnU-Net
     really runs: the labels must match the synthetic truth (Dice). Where Slicer's Python
-    is older than 3.10 (Slicer 5.8), Set up first installs the module's own Python 3.12
+    is older than 3.10 (Slicer 5.8), or Slicer runs as Intel under Rosetta on an
+    Apple-silicon Mac (PyTorch for Intel Macs stops at 2.2, and a safe load needs 2.4),
+    Set up first installs the module's own Python 3.12
     (D74, ``standalone.py``: pinned download, sha256, venv), PyTorch and nnU-Net go into
     it, and the worker runs in it; a second Set up of it downloads nothing, and Remove
     deletes it at the end. Elsewhere they go into Slicer's Python, as before.
+  - An Intel Mac cannot run models (PyTorch 2.2 is its last): the plain refusal is
+    checked, with no Set up, and the run falls back to the stub runner.
   - Otherwise the stub runner (``INFERENCE_ENGINE_STUB_RUNNER=1``) runs in a real
     subprocess on the real cached model.
 * **Step 6:** the release is deprecated on the server; the module's list hides it unless
@@ -181,16 +185,26 @@ def run():
 
         realRun = os.environ.get("INFERENCE_E2E_REAL_RUN") == "1"
         real = False
-        own = sys.version_info < (3, 10)
-        if realRun:
+        own = logic.usesStandalone()
+        os.environ[STUB_ENV] = "0"
+        intelMac = _standalone().intelMac()
+        if realRun and intelMac:
+            # PyTorch stopped at 2.2 for Intel Macs; loading a model safely needs 2.4. The
+            # module says so before any Set up, and the run falls back to the stub runner.
+            reason = logic.pythonBlockedReason()
+            check("expected refusal: an Intel Mac is told plainly that models cannot run, "
+                  "with no Set up; stub run instead",
+                  reason == _standalone().INTEL_MAC_TEXT
+                  and logic.missingForRun(cached.manifest) == reason, reason, show=True)
+        elif realRun:
             say("Real run requested.", INSTALL_TIMEOUT_NOTE)
-            os.environ[STUB_ENV] = "0"
             if own:
                 # D74: no "too old" refusal; Set up offers the module's own Python first.
                 missing = logic.missingForRun(cached.manifest)
-                check("Slicer with Python {} is not refused; Set up installs Python {} for "
-                      "models first (D74)".format(sys.version.split()[0],
-                                                  _standalone().PYTHON_VERSION),
+                check("Slicer with Python {} (under Rosetta: {}) is not refused; Set up "
+                      "installs Python {} for models first (D74)".format(
+                          sys.version.split()[0], _standalone().runningUnderRosetta(),
+                          _standalone().PYTHON_VERSION),
                       logic.usesStandalone() and logic.pythonBlockedReason() == ""
                       and logic.standaloneMissing() and "Python 3.12" in missing,
                       missing, show=True)

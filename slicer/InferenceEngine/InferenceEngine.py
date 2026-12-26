@@ -345,9 +345,11 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
     # ----------------------------------------------------------------- device
 
     def usesStandalone(self):
-        """This Slicer's Python is too old for nnU-Net, so models run in the module's own
-        Python 3.12 (D74). False on Python 3.10 or newer: nothing changes there."""
-        return standalone is not None and standalone.needsStandalone()
+        """Models run in the module's own Python 3.12: this Slicer's Python is too old for
+        nnU-Net (D74), or Slicer runs as Intel on an Apple-silicon Mac, where PyTorch for
+        its Python is too old to load models safely (``standalone.wanted``). False
+        elsewhere: nothing changes there."""
+        return standalone is not None and standalone.wanted()
 
     def workerPython(self):
         """The interpreter PyTorch, nnU-Net and the worker use: Slicer's on Python 3.10+,
@@ -411,14 +413,6 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
                 self.deviceInfo = device.detect()
         return self.deviceInfo
 
-    def workerMachine(self):
-        """The CPU architecture of the Python that runs models ("arm64" for the module's
-        own Python on an Apple-silicon Mac, even under an x86_64 Slicer), or None."""
-        if self.usesStandalone():
-            key = standalone.platformKey()
-            return key.split("-", 1)[1] if key else None
-        return None
-
     def installPlans(self, info, manifest, backend=None):
         """What Set up runs, in order, needed or not: the module's own Python (Slicer 5.8
         only, D74), PyTorch, nnU-Net."""
@@ -426,18 +420,16 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         own = self.usesStandalone()
         if own and self.standaloneMissing():
             plans.append(device.standaloneInstallPlan(self.pythonRoot))
-        machine = self.workerMachine()
         try:
             plans.append(device.torchInstallPlan(
-                info, backend=backend, machine=machine,
+                info, backend=backend,
                 # SlicerPyTorch installs into Slicer's own Python only.
                 usePyTorchUtils=False if own else None))
         except Exception:
             pass
         if manifest is not None and manifest.nnunet_version:
             try:
-                plans.append(device.nnunetInstallPlan(manifest.nnunet_version, info,
-                                                      machine=machine))
+                plans.append(device.nnunetInstallPlan(manifest.nnunet_version, info))
             except Exception:
                 pass
         return plans
@@ -462,12 +454,15 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
         fallback: where this computer has no such Python (``standalone.platformKey()``
         None), what failed and the fix; where ``standalone.py`` did not load, D68's
         ``device.pythonTooOldReason()``. A failed download is not a block: Set up stays
-        offered (it resumes), and ``standaloneFailure()`` says what failed."""
+        offered (it resumes), and ``standaloneFailure()`` says what failed. An Intel Mac
+        cannot run models at all (``standalone.INTEL_MAC_TEXT``)."""
         if stubRunnerOn() or device is None:
             return ""
         if standalone is None:
             return device.pythonTooOldReason()
-        if standalone.needsStandalone() and standalone.platformKey() is None:
+        if standalone.intelMac():
+            return standalone.INTEL_MAC_TEXT
+        if standalone.wanted() and standalone.platformKey() is None:
             return standalone.failureReason(standalone.StandaloneError(
                 "this computer ({} {}) is not one it supports".format(
                     sys.platform, platform.machine()), "platform"))

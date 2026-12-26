@@ -21,9 +21,8 @@ light-the-torch, which picks the wheel index from the driver the same way the
 table below does. Without it, the plan runs pip with the PyTorch wheel index
 ``https://download.pytorch.org/whl/<cuXXX|cpu>`` chosen from the driver.
 
-macOS: PyTorch has no CUDA there, so the module runs on the CPU, and says so. On an
-Intel Mac PyTorch stopped at 2.2, built against NumPy 1: the plans pin ``torch<2.3`` and
-``numpy<2`` and install nnU-Net's ``intel-macos`` extra, which pins the same.
+macOS: PyTorch has no CUDA there, so the module runs on the CPU, and says so. Intel
+Macs cannot run models at all (``standalone.INTEL_MAC_TEXT``): PyTorch stopped at 2.2 there.
 
 On a Slicer whose Python is older than 3.10 (Slicer 5.8), the probe, the plans and the
 worker use the module's own Python 3.12 (``standalone.py``, D74): ``detect(pythonExe=...,
@@ -34,7 +33,6 @@ No slicer, qt or numpy import at module level.
 
 import json
 import os
-import platform as _platform
 import re
 import subprocess
 import sys
@@ -533,24 +531,9 @@ def pyTorchUtilsAvailable() -> bool:
         return False
 
 
-def isIntelMac(info: DeviceInfo, machine: Optional[str] = None) -> bool:
-    """The Python that runs models is an x86_64 one on macOS. ``machine``: that Python's
-    (the module's own Python on Slicer 5.8 can be arm64 under an x86_64 Slicer)."""
-    if info.platform != "macos":
-        return False
-    m = (machine if machine is not None else _platform.machine() or "").lower()
-    return m in ("x86_64", "amd64", "i386")
-
-
-#: Intel Mac: the last PyTorch with x86_64 macOS wheels, and the NumPy it was built for.
-INTEL_MAC_TORCH = "<2.3"
-INTEL_MAC_NUMPY = "numpy<2"
-
-
 def torchInstallPlan(info: DeviceInfo, backend: Optional[str] = None,
                      usePyTorchUtils: Optional[bool] = None,
-                     torchRequirement: Optional[str] = None,
-                     machine: Optional[str] = None) -> InstallPlan:
+                     torchRequirement: Optional[str] = None) -> InstallPlan:
     """Plan to install (or switch to) the right PyTorch build.
 
     ``backend``: force "cpu" or "cuXXX"; default picks ``info.cudaWheelTag``
@@ -567,13 +550,8 @@ def torchInstallPlan(info: DeviceInfo, backend: Optional[str] = None,
         if info.torchInstalled and not info.torchError:
             return InstallPlan("PyTorch %s is installed. %s" % (info.torchVersion, MACOS_NOTE),
                                kind="none", needed=False)
-        args = ["install", req]
-        if isIntelMac(info, machine):
-            if not torchRequirement:
-                args = ["install", "torch" + INTEL_MAC_TORCH]
-            args.append(INTEL_MAC_NUMPY)
         return InstallPlan("Install PyTorch (CPU). " + MACOS_NOTE,
-                           args=args, backend=None, torchRequirement=torchRequirement)
+                           args=["install", req], backend=None, torchRequirement=torchRequirement)
 
     want = backend or info.cudaWheelTag or "cpu"
     if info.torchInstalled and not info.torchError:
@@ -645,13 +623,11 @@ def standaloneInstallPlan(root: Optional[str] = None) -> InstallPlan:
         kind="standalone", root=root)
 
 
-def nnunetInstallPlan(version: Optional[str], info: Optional[DeviceInfo] = None,
-                      machine: Optional[str] = None) -> InstallPlan:
+def nnunetInstallPlan(version: Optional[str], info: Optional[DeviceInfo] = None) -> InstallPlan:
     """Plan to install nnU-Net v2 pinned to ``version`` (the manifest's nnunet_version).
 
     Install PyTorch first: nnunetv2 depends on torch, and pip would otherwise
-    pull a default torch build (CPU-only on Windows). On an Intel Mac with nnU-Net 2.8 or
-    newer, its ``intel-macos`` extra (``torch<2.3``, ``numpy<2``).
+    pull a default torch build (CPU-only on Windows).
     """
     if not version:
         raise ValueError("the model does not name an nnU-Net version")
@@ -663,9 +639,5 @@ def nnunetInstallPlan(version: Optional[str], info: Optional[DeviceInfo] = None,
     verb = "Install"
     if info is not None and info.nnunetVersion:
         verb = "Replace nnU-Net %s with" % info.nnunetVersion
-    package = "nnunetv2"
-    if info is not None and isIntelMac(info, machine) and \
-            parseVersionTuple(version)[:2] >= (2, 8):
-        package = "nnunetv2[intel-macos]"
     return InstallPlan("%s nnU-Net %s." % (verb, version),
-                       args=["install", "%s==%s" % (package, version)])
+                       args=["install", "nnunetv2==%s" % version])

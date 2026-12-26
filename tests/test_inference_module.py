@@ -421,7 +421,10 @@ def test_on_slicer_58_models_run_in_the_modules_own_python():
     start = _segment(logic, "startRun")
     assert "pythonExe=python, isolatedPython=isolated" in start and "not job.stub" in start
     assert "self.standaloneMissing()" in _segment(logic, "missingForRun")
-    assert "standalone.needsStandalone()" in _segment(logic, "usesStandalone")
+    assert "standalone.wanted()" in _segment(logic, "usesStandalone")
+    blocked = _segment(logic, "pythonBlockedReason")
+    assert blocked.index("standalone.intelMac()") < blocked.index("standalone.wanted()")
+    assert "standalone.INTEL_MAC_TEXT" in blocked
     assert "standalone.remove(self.pythonRoot)" in _segment(logic, "removeStandalone")
     widget = "InferenceEngineWidget"
     run = _segment(widget, "_runInstall")

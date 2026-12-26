@@ -111,6 +111,36 @@ def needsStandalone(versionInfo: Optional[Sequence[int]] = None) -> bool:
 _ROSETTA: List[bool] = []
 
 
+def runningUnderRosetta() -> bool:
+    """This process (Slicer) is x86_64 on an Apple-silicon Mac. Slicer 5.8 to 5.12 for
+    macOS are x86_64 only."""
+    return sys.platform == "darwin" and _translatedByRosetta()
+
+
+def wanted(versionInfo: Optional[Sequence[int]] = None,
+           rosetta: Optional[Callable[[], bool]] = None) -> bool:
+    """Models run in the module's own Python: Slicer's is older than ``MIN_PYTHON`` (D74),
+    or Slicer runs under Rosetta, where PyTorch for its x86_64 Python stops at 2.2, too
+    old to load a model safely (2.4 is needed; ``predict_worker.restrictTorchLoad``),
+    while the Apple-silicon Python gets the current one."""
+    return needsStandalone(versionInfo) or (rosetta or runningUnderRosetta)()
+
+
+#: PyTorch 2.2 is the last with Intel-Mac wheels; the worker needs 2.4 (weights-only
+#: loading with an allowlist, #444 PM decision 2), so models cannot run on Intel Macs.
+INTEL_MAC_TEXT = ("Models cannot run on a Mac with an Intel processor: loading a model "
+                  "safely needs PyTorch 2.4 or newer, and PyTorch stopped at 2.2 for Intel "
+                  "Macs. Use a Mac with Apple silicon, or a Windows or Linux computer.")
+
+
+def intelMac(sysPlatform: Optional[str] = None, key: Optional[str] = None) -> bool:
+    """This is an Intel Mac (not an Apple-silicon one running Intel Slicer)."""
+    p = sysPlatform if sysPlatform is not None else sys.platform
+    if p != "darwin":
+        return False
+    return (key if key is not None else platformKey()) == "macos-x86_64"
+
+
 def _translatedByRosetta() -> bool:
     """An x86_64 process on an Apple-silicon Mac (Slicer 5.8 is x86_64 only). Asked once
     per process: the panel asks often, from the UI thread."""
@@ -553,6 +583,13 @@ def failureReason(error: object, versionInfo: Optional[Sequence[int]] = None) ->
     what to do. This replaces D68's "too old" refusal, which is now only this fallback."""
     have = tuple(int(x) for x in tuple(versionInfo or sys.version_info)[:2])
     step = getattr(error, "step", "")
+    if have >= MIN_PYTHON:
+        # Python 3.10+: only an Intel Slicer under Rosetta uses the module's own Python.
+        what = str(error).strip().rstrip(".") or type(error).__name__
+        return ("This Slicer runs as Intel on an Apple-silicon Mac, so models run in the "
+                "module's own Apple-silicon Python {}, and setting it up failed: {}. "
+                "Check the internet connection and press Set up again (it resumes)."
+                .format(PYTHON_VERSION, what))
     if step == "platform":
         fix = ("Install the current Slicer (5.12 or newer) from download.slicer.org, "
                "which runs models with its own Python.")

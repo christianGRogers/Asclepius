@@ -94,16 +94,20 @@ code. So, besides the sha256 checks, the module:
 - **Slicer 5.8** (Python 3.9, too old for nnU-Net 2.8.1): **Set up** first installs a
   Python 3.12 of the module's own (D74), then PyTorch and nnU-Net into it, and the
   runs use it. That Python is python-build-standalone's CPython, pinned by release
-  and sha256 for Windows x64, macOS (Apple silicon and Intel) and Linux x86_64. The
+  and sha256 for Windows x64, macOS (Apple silicon, and Intel for completeness) and
+  Linux x86_64. The
   download is checked against that sha256 before anything is unpacked; a file that
   fails is deleted and never run. It lives in Slicer's cache folder under
   `InferenceEngine/python`. An interrupted Set up continues where it stopped, and a
   finished one is not repeated. **Remove the models' Python** (under the device
   line) deletes that folder, with its PyTorch and nnU-Net; Set up installs it again.
-  On an Apple-silicon Mac it is the Apple-silicon Python, even though Slicer 5.8
-  itself runs as Intel. Slicer 5.12 needs none of this: it uses its own Python.
-- On an Intel Mac, PyTorch stops at 2.2 there, so Set up installs that (with
-  NumPy 1) and nnU-Net's Intel-Mac variant.
+  On an Apple-silicon Mac it is the Apple-silicon Python, even though Slicer itself
+  runs as Intel there, and the same happens on Slicer 5.12 on an Apple-silicon Mac:
+  PyTorch for Slicer's Intel Python stops at 2.2. Elsewhere Slicer 5.12 needs none of
+  this: it uses its own Python.
+- **Intel Macs cannot run models.** Loading a model safely needs PyTorch 2.4 or newer
+  (see [Why the checkpoint is scanned](#why-the-checkpoint-is-scanned)), and PyTorch
+  stopped at 2.2 for Intel Macs. The device line says so and offers no **Set up**.
 - Setting up downloads about 2 GB and can take several minutes. Its output is
   under **Details**.
 - **macOS runs on the CPU**: PyTorch has no NVIDIA GPU support there.
@@ -123,6 +127,7 @@ code. So, besides the sha256 checks, the module:
 | This model's files are damaged or incomplete | A file failed its check (which one is under **Details**). For a new download, press **Run** to try again. For a downloaded model, delete it under **Downloaded models** first. If it happens again, tell the project lead. |
 | The model's checkpoint holds more than weights | The checkpoint failed the safety check and was not loaded. Tell the project lead. |
 | NVIDIA GPU requested, but ... running on the CPU | PyTorch cannot use the GPU, or it has too little memory for this model. Install the GPU build of PyTorch, or run on the CPU. |
+| Models cannot run on a Mac with an Intel processor | PyTorch has no version for Intel Macs that loads models safely. Use a Mac with Apple silicon, or a Windows or Linux computer. |
 | This Slicer's Python is 3.9, too old to run models, and setting up the module's own Python failed | Slicer 5.8 only. The message says which step failed. Check your internet connection and press **Set up** again: it continues where it stopped. If the downloaded Python failed its check, it was deleted; press **Set up** to download it again, and if that repeats, tell the project lead. Or install Slicer 5.12, which needs no separate Python. |
 | The run failed | Open **Details** for the last lines of nnU-Net's output. A run on the CPU can take many minutes, and a large CT needs plenty of memory. |
 

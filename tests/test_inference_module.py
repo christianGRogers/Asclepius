@@ -83,11 +83,11 @@ def _module_names(tree):
 # ------------------------------------------------------------------ structure
 
 
-def test_the_module_parses_and_is_version_0_2_0():
+def test_the_module_parses_and_is_version_0_3_0():
     tree = _tree()
     versions = [n.value.value for n in tree.body if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "__version__" for t in n.targets)]
-    assert versions == ["0.2.0"]
+    assert versions == ["0.3.0"]
 
 
 def test_its_title_is_inference_engine():
@@ -315,7 +315,7 @@ def test_a_damaged_model_is_explained_plainly_with_the_detail_in_details():
 def test_pip_installs_run_in_a_qprocess():
     source = _source()
     assert "qt.QProcess()" in source and "plan.commandLines(" in source
-    install = ast.get_source_segment(_source(), _methods("InferenceEngineWidget")["_runInstall"])
+    install = ast.get_source_segment(_source(), _methods("InferenceEngineWidget")["_runPipPlans"])
     assert 'plan.kind == "pytorchutils"' in install
 
 
@@ -386,10 +386,11 @@ def test_every_python_file_is_python_3_9(path):
                     "{}:{} uses X | Y in an annotation".format(path.name, node.lineno))
 
 
-def test_an_old_slicer_is_refused_plainly_and_offered_no_set_up():
-    """D68 (#461): on a Slicer whose Python is older than 3.10 the panel shows
-    ``device.pythonTooOldReason()`` where the device line is, offers no Set up, and Run stays
-    off; the self-test's stub runner is exempt."""
+def test_a_slicer_that_cannot_run_models_is_refused_plainly_and_offered_no_set_up():
+    """D68 (#461), D74 (#476): where this Slicer cannot run models at all (no module Python
+    for this computer, or ``standalone.py`` did not load: then D68's
+    ``device.pythonTooOldReason()``) the panel says so where the device line is, offers no
+    Set up, and Run stays off; the self-test's stub runner is exempt."""
     reason = _segment("InferenceEngineLogic", "pythonBlockedReason")
     assert "stubRunnerOn()" in reason and "device.pythonTooOldReason()" in reason
     update = _segment("InferenceEngineWidget", "_updateDevice")
@@ -403,3 +404,36 @@ def test_an_old_slicer_is_refused_plainly_and_offered_no_set_up():
     assert "self.pythonBlockedReason()" in _segment("InferenceEngineLogic", "missingForRun")
     detect = _segment("InferenceEngineWidget", "_startDeviceDetection")
     assert detect.index("pythonBlockedReason()") < detect.index("_Job(")
+
+
+# ------------------------------------------------- D74: the module's own Python
+
+
+def test_on_slicer_58_models_run_in_the_modules_own_python():
+    """D74 (#476): below Python 3.10 Set up installs the module's Python first, torch is
+    probed in it, pip and the worker run with it and its cleaned environment."""
+    logic = "InferenceEngineLogic"
+    plans = _segment(logic, "installPlans")
+    assert plans.index("device.standaloneInstallPlan(") < plans.index("device.torchInstallPlan(")
+    assert "usePyTorchUtils=False if own" in plans
+    detect = _segment(logic, "detectDevice")
+    assert "probeTorch=bool(python)" in detect and "env=self.workerEnv()" in detect
+    start = _segment(logic, "startRun")
+    assert "pythonExe=python, isolatedPython=isolated" in start and "not job.stub" in start
+    assert "self.standaloneMissing()" in _segment(logic, "missingForRun")
+    assert "standalone.wanted()" in _segment(logic, "usesStandalone")
+    blocked = _segment(logic, "pythonBlockedReason")
+    assert blocked.index("standalone.intelMac()") < blocked.index("standalone.wanted()")
+    assert "standalone.INTEL_MAC_TEXT" in blocked
+    assert "standalone.remove(self.pythonRoot)" in _segment(logic, "removeStandalone")
+    widget = "InferenceEngineWidget"
+    run = _segment(widget, "_runInstall")
+    assert 'plan.kind == "standalone"' in run and "self._installStandaloneThen(" in run
+    # Installing it is a download and an unpack: off the UI thread.
+    assert "self._startBackground(work, then)" in _segment(widget, "_installStandaloneThen")
+    pip = _segment(widget, "_runPipPlans")
+    assert "self.logic.workerPython()" in pip and "self.logic.workerEnv()" in pip
+    assert "setProcessEnvironment" in _segment(widget, "_nextInstallCommand")
+    assert "self.logic.standaloneFailure()" in _segment(widget, "_updateDevice")
+    assert "self.removePythonButton.setVisible(" in _segment(widget, "_updateEnabled")
+    assert "confirmOkCancelDisplay" in _segment(widget, "onRemovePython")

@@ -282,3 +282,47 @@ def test_slicer_58s_python_39_is_refused_plainly():
 def test_this_python_is_checked_by_default():
 
     assert (device.pythonTooOldReason() == "") == (sys.version_info[:2] >= (3, 10))
+
+
+# ------------------------------------------------- D74: the module's Python
+
+
+def test_the_standalone_plan_runs_before_pip_and_has_no_command_lines(monkeypatch, tmp_path):
+    from InferenceEngineLib import standalone
+
+    plan = device.standaloneInstallPlan(str(tmp_path))
+    assert plan.kind == "standalone" and plan.needed and plan.root == str(tmp_path)
+    assert "Python 3.12" in plan.description and plan.commandLines("python") == []
+    seen = []
+    monkeypatch.setattr(standalone, "install", lambda root, log: seen.append(root) or "py")
+    assert plan.run(log=lambda s: None) == "py" and seen == [str(tmp_path)]
+
+    def fail(root, log):
+        raise standalone.StandaloneError("no network", "download")
+
+    monkeypatch.setattr(standalone, "install", fail)
+    with pytest.raises(device.InstallError, match="no network"):
+        plan.run()
+
+
+def test_detect_without_the_modules_python_probes_no_torch():
+    """D74: before Set up has installed the module's Python there is nothing to probe torch
+    in; torch and nnU-Net read as missing, and the summary says what is."""
+    run = fakeRun(probe={"torchInstalled": True, "torchVersion": "2.5"})
+    got = device.detect(runCmd=run, sysPlatform="linux", probeTorch=False)
+    assert got.standaloneMissing and not got.torchInstalled and got.nnunetVersion is None
+    assert not [c for c in run.calls if c[0] != "nvidia-smi"]
+    assert got.summary().startswith("Python 3.12 for models not installed")
+
+
+def test_pip_runs_with_the_environment_it_is_given():
+    seen = []
+
+    def runner(cmd, log, env=None):
+        seen.append((cmd, env))
+        return 0
+
+    plan = device.nnunetInstallPlan("2.8.1")
+    plan.run("/venv/bin/python", runner=runner, env={"A": "1"})
+    assert seen == [(["/venv/bin/python", "-m", "pip", "install", "nnunetv2==2.8.1"],
+                     {"A": "1"})]

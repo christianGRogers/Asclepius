@@ -113,6 +113,10 @@ class FakeGirder:
         self.me_admin = None
         #: Where register moves an item (Models/<name>/<version>/ on the real server).
         self.models_folder = self.new_id()
+        #: Whether janus has ``GET inference/files/<id>/sha256`` (girder_inference 0.2.0, #482).
+        self.hash_route = True
+        #: Close the connection mid-body on the next error answer (#482's IncompleteRead).
+        self.truncate_error_body = False
 
     @staticmethod
     def new_id():
@@ -154,6 +158,18 @@ def _handler(fake):
         def _err(self, status, message, **extra):
             body = {"message": message, "type": "rest"}
             body.update(extra)
+            if fake.truncate_error_body:
+                fake.truncate_error_body = False
+                raw = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw) + 100))
+                self.end_headers()
+                self.wfile.write(raw[:5])
+                self.wfile.flush()
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return None
             self._send(status, body)
 
         def _body(self):
@@ -165,6 +181,9 @@ def _handler(fake):
 
         def do_POST(self):
             self._route("POST")
+
+        def do_DELETE(self):
+            self._route("DELETE")
 
         def _route(self, method):
             u = urlsplit(self.path)
@@ -221,7 +240,30 @@ def _handler(fake):
                 return self._send(200, list(fake.registry.values()))
             if route == "inference/models" and method == "POST":
                 return self._register(json.loads(body.decode()))
-            return self._err(404, "No such route " + route)
+            parts = route.split("/")
+            if (fake.hash_route and method == "GET" and len(parts) == 4
+                    and parts[:2] == ["inference", "files"] and parts[3] == "sha256"):
+                f = fake.files.get(parts[2])
+                if f is None:
+                    return self._err(404, "No file", code="no_such_file")
+                return self._send(200, {"file_id": parts[2], "size": f["size"],
+                                        "sha256": hashlib.sha256(f["data"]).hexdigest()})
+            if method == "GET" and len(parts) == 3 and parts[0] == "file" \
+                    and parts[2] == "download":
+                f = fake.files[parts[1]]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(f["size"]))
+                self.end_headers()
+                self.wfile.write(f["data"])
+                return None
+            if method == "DELETE" and len(parts) == 2 and parts[0] == "item":
+                fake.items.pop(parts[1])
+                for fid in [k for k, v in fake.files.items() if v["itemId"] == parts[1]]:
+                    del fake.files[fid]
+                return self._send(200, {"message": "Deleted item"})
+            # Girder's own answer for an unknown route: 400, no code.
+            return self._err(400, 'No matching route for "{} {}"'.format(method, route))
 
         def _chunk(self, q, data):
             assert self.headers.get("Content-Type") == "application/octet-stream"
@@ -777,3 +819,165 @@ def test_409_in_450s_shape_with_same_sha_counts_as_registered(fake, bundle, caps
     code, out, err = run_upload(fake, bundle, capsys)
     assert code == 0, err
     assert "already registered" in err and json.loads(out)["sha256"] == sha
+
+
+# ------------------------------------------------------------ #482: one uploader, proven bytes
+
+
+def _corrupt_uploaded(fake):
+    """The interleaved bytes of #482: same size, different content."""
+    f = uploaded_file(fake)[1]
+    data = bytearray(f["data"])
+    data[len(data) // 2] ^= 0xFF
+    f["data"] = bytes(data)
+    return f
+
+
+def _uploaded_but_corrupt(fake, bundle, capsys):
+    assert run_upload(fake, bundle, capsys, "--no-register")[0] == 0
+    return _corrupt_uploaded(fake)
+
+
+def test_a_second_upload_while_one_runs_exits_2_and_names_the_holder(fake, bundle, capsys):
+    with upload.UploadLock(bundle):
+        code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 2
+    assert "an upload of this bundle is still running on " + socket.gethostname() in err
+    assert f"pid {os.getpid()}, since " in err
+    assert fake.requests == []          # nothing touched janus
+    # Released when the first run ends: the next run goes ahead.
+    assert run_upload(fake, bundle, capsys)[0] == 0
+    assert bundle.with_name(BUNDLE + upload.LOCK_SUFFIX).read_text() == ""
+
+
+def test_the_lock_is_held_for_the_whole_run(fake, bundle, capsys, monkeypatch):
+    seen = []
+    real = upload.Girder.send_chunk
+
+    def chunk(self, *a, **kw):
+        with pytest.raises(upload.UploadError) as info:
+            with upload.UploadLock(bundle):
+                pass
+        seen.append(info.value.exit_code)
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(upload.Girder, "send_chunk", chunk)
+    assert run_upload(fake, bundle, capsys)[0] == 0
+    assert seen and set(seen) == {2}
+
+
+def test_a_state_file_naming_a_corrupt_copy_is_refused(fake, bundle, capsys):
+    _uploaded_but_corrupt(fake, bundle, capsys)
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 2
+    assert "not this bundle's " + spec.sha256_file(bundle) in err
+    assert "--discard-upload" in err and "Recovering a bad upload" in err
+    assert fake.registry == {}
+    assert _posts(fake, "inference/models") == 0
+    assert bundle.with_name(BUNDLE + upload.STATE_SUFFIX).exists()   # kept for discard
+
+
+def test_discard_upload_deletes_only_the_bad_item_then_a_rerun_uploads(fake, bundle, capsys):
+    bad = _uploaded_but_corrupt(fake, bundle, capsys)
+    other = fake.put_item(fake.private_id, "unrelated.zip", b"x" * 10)
+    code, _, err = run_upload(fake, bundle, capsys, "--discard-upload")
+    assert code == 0, err
+    assert "deleted item " + bad["itemId"] in err
+    assert bad["_id"] not in fake.files and bad["itemId"] not in fake.items
+    assert other in fake.files
+    assert not bundle.with_name(BUNDLE + upload.STATE_SUFFIX).exists()
+    assert fake.registry == {}
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 0, err
+    assert fake.registry[(NAME, VERSION)]["sha256"] == spec.sha256_file(bundle)
+
+
+def test_discard_upload_keeps_a_good_copy(fake, bundle, capsys):
+    assert run_upload(fake, bundle, capsys, "--no-register")[0] == 0
+    files = dict(fake.files)
+    code, _, err = run_upload(fake, bundle, capsys, "--discard-upload")
+    assert code == 2 and "nothing was deleted" in err
+    assert fake.files == files
+    assert not any(m == "DELETE" for m, _, _ in fake.requests)
+
+
+def test_discard_upload_without_a_state_file_deletes_nothing(fake, bundle, capsys):
+    code, _, err = run_upload(fake, bundle, capsys, "--discard-upload")
+    assert code == 2 and "nothing was deleted" in err
+    assert not any(m == "DELETE" for m, _, _ in fake.requests)
+
+
+def test_discard_upload_never_touches_an_item_it_cannot_prove(fake, bundle, capsys):
+    fake.put_item(fake.private_id, BUNDLE, b"y" * bundle.stat().st_size)
+    code, _, err = run_upload(fake, bundle, capsys, "--discard-upload")
+    assert code == 2 and "Remove it in Girder first" in err
+    assert not any(m == "DELETE" for m, _, _ in fake.requests)
+
+
+def test_without_the_hash_route_a_reuse_downloads_and_hashes(fake, bundle, capsys):
+    fake.hash_route = False
+    _uploaded_but_corrupt(fake, bundle, capsys)
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 2 and "not this bundle's" in err
+    assert "downloading the file to hash it" in err
+    assert fake.registry == {}
+
+
+def test_without_the_hash_route_a_good_reuse_registers(fake, bundle, capsys):
+    fake.hash_route = False
+    assert run_upload(fake, bundle, capsys, "--no-register")[0] == 0
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 0, err
+    assert any(r.endswith("/download") for _, r, _ in fake.requests)
+    assert (NAME, VERSION) in fake.registry
+
+
+def test_a_fresh_upload_is_hashed_on_janus_before_registering(fake, bundle, capsys,
+                                                              monkeypatch):
+    real = fake.put_item
+
+    def put_corrupt(folder_id, name, data):
+        data = bytearray(data)
+        data[0] ^= 0xFF
+        return real(folder_id, name, data)
+
+    monkeypatch.setattr(fake, "put_item", put_corrupt)
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 2 and "not this bundle's" in err
+    assert _posts(fake, "inference/models") == 0
+
+
+def test_a_fresh_upload_without_the_hash_route_still_registers(fake, bundle, capsys):
+    fake.hash_route = False
+    code, _, err = run_upload(fake, bundle, capsys)
+    assert code == 0, err
+    assert "janus cannot hash the file yet" in err
+    assert not any(r.endswith("/download") for _, r, _ in fake.requests)
+
+
+def test_a_truncated_error_body_reports_the_http_status(fake):
+    g = upload.Girder(fake.url, KEY)
+    g.login()
+    fake.truncate_error_body = True
+    with pytest.raises(upload.HTTPFailure) as info:
+        g.call("GET", "no/such/route")
+    assert info.value.status == 400
+    assert "(HTTP 400)" in str(info.value)
+
+
+def test_a_truncated_error_body_on_a_chunk_does_not_crash_the_upload(fake, bundle, capsys,
+                                                                     monkeypatch):
+    real = upload.Girder.send_chunk
+    calls = []
+
+    def chunk(self, upload_id, offset, data):
+        calls.append(offset)
+        if len(calls) == 2:
+            fake.truncate_error_body = True
+            return real(self, upload_id, offset + 1, data)   # a 400 from the fake
+        return real(self, upload_id, offset, data)
+
+    monkeypatch.setattr(upload.Girder, "send_chunk", chunk)
+    code, _, err = run_upload(fake, bundle, capsys, "--chunk-size", str(128 * 1024))
+    assert "IncompleteRead" not in err and "Traceback" not in err
+    assert code == 1 and "(HTTP 400)" in err

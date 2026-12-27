@@ -489,3 +489,18 @@ def test_plugin_mounts_beside_segqueue14_names(world):
     names = {C.USER_GROUP, C.COLLECTION_NAME, C.MODEL_COLLECTION, C.DOWNLOAD_COLLECTION}
     assert not any(n.startswith(("segqueue", "janusm")) for n in names)
     assert C.COLLECTION_NAME != "SegQueue"
+
+
+def test_file_sha256_is_admin_only_and_hashes_the_stored_bytes(world):
+    """#482: ``model-release upload`` checks the bytes janus holds before reusing a file."""
+    api = _api()
+    data = synth.bundle()
+    _as(world.admin)
+    f = _upload(world, data, "hashme.zip")
+    got = api.fileSha256(id=str(f["_id"]))
+    assert got == {"file_id": str(f["_id"]), "size": len(data),
+                   "sha256": hashlib.sha256(data).hexdigest()}
+    assert _code(_refusal(api.fileSha256, id="0" * 24)) == "no_such_file"
+    _as(_reload(world.people["mona"]))
+    exc = _refusal(api.fileSha256, id=str(f["_id"]))
+    assert exc.code == 403 and _code(exc) == "not_an_inference_admin"

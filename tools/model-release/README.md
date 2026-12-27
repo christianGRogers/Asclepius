@@ -114,9 +114,45 @@ tools/model-release/model-release upload $SCRATCH/model-release/janus0-0.1.0.zip
 
 **The key** comes from `--api-key-file` or `$MODEL_RELEASE_GIRDER_KEY`, exactly one of the two. It is never printed, logged or written down, and never goes in the repository. Create it in Girder as an admin, and keep the file at mode 600.
 
+**One uploader at a time** (#482). The whole run holds an exclusive, non-blocking `flock` on `<bundle>.upload.lock`
+beside the bundle. A second run of the same bundle while one holds it exits 2 with "an upload of this bundle is
+still running on <host>, pid N, since T" and touches nothing. The lock goes with the process, so a killed run
+leaves none behind; the file itself stays (empty when no one holds it). Two uploaders at once interleave their
+chunks into one file on janus, which is how the Janus 1-L upload of 2026-12-26 was corrupted. On Trillium,
+`trillium-run` also runs the upload detached, so a dropped connection no longer leaves one running unseen
+(`tools/trillium-run/README.md`).
+
 **Resumable.** The upload id is kept in `<bundle>.upload.json` beside the bundle; it holds no key. Run the same command again after a dropped connection and it continues from Girder's offset. A multi-GB bundle at 768 KiB is a few thousand chunks.
 
 **Only a proven file is reused.** Once the last chunk is in, `<bundle>.upload.json` holds the finished `file_id` next to the bundle's sha256. It is removed only after registering succeeds, so `--no-register` or a failed register can be followed by the same command. A file already in the upload folder is reused only when that state file names it with this sha256. Any other item with the bundle's name is refused ("remove it in Girder first"), even one of the same size: two packagings of one version differ only in `released_at`, so their sizes match, and a registration is permanent.
+
+**The state file alone is never trusted** (#482). Before reusing the file the state names, `upload` asks janus
+for its own sha256 of the stored bytes, `GET inference/files/<file id>/sha256` (admin only, girder_inference
+0.2.0). On a server without that route it downloads the file and hashes it here instead (the same size again,
+over the network). Only if that equals the bundle's sha256 is the file registered. If it differs, it refuses
+(exit 2) with both hashes and the recovery below; nothing is registered. After a fresh upload it checks the
+same way when janus has the route, and otherwise says so and relies on registering, which re-checks every
+member of the zip against `model.json` (that is what caught the corrupt Janus 1-L file).
+
+**An error answer cut short** (a chunk's 400 whose body the server closes early) is reported with its HTTP
+status, never as an `IncompleteRead` traceback.
+
+#### Recovering a bad upload
+
+When `upload` says janus's copy "has sha256 …, not this bundle's …", the file in the admin's `Private` folder is
+not the bundle and must go before the bundle is uploaded again. Two ways:
+
+1. **`--discard-upload`** (the PM, through `trillium-run model-release upload <name> <version> --discard-upload`;
+   or whoever runs `upload` directly). It deletes only the item whose one file `<bundle>.upload.json` names,
+   only after it hashes that file on janus again and finds it is not the bundle, then removes the state file.
+   A good copy is never deleted ("it is good, so nothing was deleted"), and neither is any item the state file
+   does not name. Then run the plain `upload` again: it uploads afresh.
+2. **By hand (the lead).** In Girder, as the admin whose key uploads: open your `Private` folder, find the item
+   `<name>-<version>.zip` (its file id is the one in the message), and delete it. Then remove the state file
+   beside the bundle, `$MODEL_RELEASE_OUT/<name>-<version>.zip.upload.json` on Trillium (agents never delete
+   files there). Then the PM re-runs `trillium-run model-release upload <name> <version>`.
+
+Neither touches a registered release: a release is never edited or deleted.
 
 **Girder's chunk minimum.** If janus still has Girder's default `core.upload_minimum_chunk_size` of 5 MiB, every chunk is refused. The tool then says so and stops. The fix is the lead's one-time `deploy/segqueue14-deploy.sh upload-chunks --apply` (`server/girder_segqueue14/DEPLOY.md`).
 
@@ -145,5 +181,7 @@ Locally, `model-release tag <name> <version>` is a dry run. It prints what the w
 - packaging a tiny fake model;
 - the sha256 checks and every refusal;
 - the upload against a fake Girder, including resume, 413 halving and the chunk-minimum message;
+- the lock, the server-side hash check (and its download fallback), `--discard-upload`, and an error body cut
+  short (#482);
 - registering;
 - the tag dry run.

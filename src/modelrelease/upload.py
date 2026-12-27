@@ -23,6 +23,12 @@ success leaves no second copy in Private; with another sha256 it refuses before 
 
 If the shared validator ``inference_bundle`` (#445) is importable, its ``check_bundle`` runs too.
 
+One uploader at a time (#482): the whole run holds an exclusive, non-blocking lock on
+``<bundle>.upload.lock`` beside the bundle; a second run exits 2 naming the holder. A file the
+state names is reused only after janus's own sha256 of it (``GET inference/files/<id>/sha256``,
+or a download hashed here on a server without that route) equals the bundle's. If it differs,
+the run refuses; ``--discard-upload`` then deletes that one item and the state file.
+
 Standard library only, Python 3.9+.
 """
 
@@ -34,6 +40,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -45,6 +52,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import spec
+
+try:
+    import fcntl  # type: ignore
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore
+    import msvcrt  # type: ignore
 
 try:  # #445's shared validator; not on every branch yet.
     from inference_bundle import check_bundle as _shared_check_bundle  # type: ignore
@@ -63,6 +76,10 @@ CHUNK_FLOOR_BYTES = 64 * 1024
 RETRY_DELAYS: Tuple[float, ...] = (1.0, 2.0, 5.0, 10.0)
 TIMEOUT = 120
 STATE_SUFFIX = ".upload.json"
+LOCK_SUFFIX = ".upload.lock"
+#: Seconds for janus to hash a stored file (GET inference/files/<id>/sha256): several GB.
+HASH_TIMEOUT = 1800
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
 MIME_TYPE = "application/zip"
 #: Girder's own text for a chunk under ``core.upload_minimum_chunk_size``.
 GIRDER_CHUNK_TOO_SMALL = "Chunk is smaller than the minimum size"
@@ -77,6 +94,17 @@ CHUNK_MINIMUM_MESSAGE = (
     "`bash deploy/segqueue14-deploy.sh upload-chunks` (a dry run, then `upload-chunks --apply`; "
     "see server/girder_segqueue14/DEPLOY.md, \"Girder's minimum upload chunk size\"), then run "
     "this command again; it resumes.")
+LOCKED_MESSAGE = (
+    "an upload of this bundle is still running on {holder}. Two uploaders at once interleave "
+    "their chunks and leave a corrupt file on janus (#482). Wait for it (on Trillium: "
+    "`trillium-run upload-status <name> <version>`); nothing was done.")
+MISMATCH_MESSAGE = (
+    "janus's copy of {bundle} (file {file_id}) has sha256 {got}, not this bundle's {want}: the "
+    "bytes on janus are not this bundle (two uploaders at once can do that, #482). Nothing was "
+    "registered, and nothing will be from that file. To recover, run this command again with "
+    "--discard-upload (the PM, through `trillium-run model-release upload <name> <version> "
+    "--discard-upload`), or the lead deletes that item in Girder and removes {state}; then run "
+    "this command again (tools/model-release/README.md, \"Recovering a bad upload\").")
 TOO_LARGE_MESSAGE = (
     "the server's proxy refused even a {floor} KiB chunk (HTTP 413). Its request-size limit "
     "needs raising; run this command again afterwards to resume.")
@@ -113,6 +141,69 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+# ------------------------------------------------------------------------ one uploader
+
+
+class UploadLock:
+    """An exclusive, non-blocking lock on ``<bundle>.upload.lock`` for a whole run (#482).
+
+    The file holds ``<host> <pid> <epoch>`` of the holder while it runs, so a second run can say
+    who has it. The file is left in place (removing a lock file races with the next locker);
+    the lock itself goes with the process, so a killed run never leaves a stale one."""
+
+    def __init__(self, bundle_path):
+        p = Path(bundle_path)
+        self.path = p.with_name(p.name + LOCK_SUFFIX)
+        self._f = None
+
+    def __enter__(self) -> UploadLock:
+        try:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as e:
+            raise _refuse(f"cannot open the lock file {self.path}: {e.strerror or e}") from None
+        f = os.fdopen(fd, "r+", encoding="utf-8")
+        try:
+            if fcntl is not None:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:  # pragma: no cover - Windows
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            holder = _describe_holder(f)
+            f.close()
+            raise _refuse(LOCKED_MESSAGE.format(holder=holder)) from None
+        f.seek(0)
+        f.truncate()
+        f.write(f"{socket.gethostname()} {os.getpid()} {int(time.time())}\n")
+        f.flush()
+        self._f = f
+        return self
+
+    def __exit__(self, *exc) -> None:
+        f, self._f = self._f, None
+        if f is None:
+            return
+        try:
+            f.seek(0)
+            f.truncate()
+            f.flush()
+        except OSError:  # pragma: no cover
+            pass
+        f.close()  # closing releases the lock
+
+
+def _describe_holder(f) -> str:
+    """``<host>, pid N, since T`` from a lock file's line, or a plain fallback."""
+    try:
+        f.seek(0)
+        words = f.read(512).split()
+    except (OSError, ValueError):
+        words = []
+    if len(words) == 3 and words[1].isdigit() and words[2].isdigit():
+        since = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(int(words[2])))
+        return f"{words[0]}, pid {words[1]}, since {since}"
+    return "another process (it has not written its host and pid yet)"
 
 
 # ------------------------------------------------------------------------ the bundle
@@ -272,39 +363,54 @@ class Girder:
                 text = text.replace(secret, "<redacted>")
         return text
 
-    def _once(self, method: str, path: str, params: Optional[Dict[str, Any]],
-              data: Optional[bytes], content_type: Optional[str]) -> Any:
+    def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None,
+                 data: Optional[bytes] = None, content_type: Optional[str] = None,
+                 accept: str = "application/json") -> urllib.request.Request:
         url = f"{self.api_url}/{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": accept}
         if content_type:
             headers["Content-Type"] = content_type
         if self._token:
             headers["Girder-Token"] = self._token
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        return urllib.request.Request(url, data=data, method=method, headers=headers)
+
+    def _http_failure(self, what: str, e: urllib.error.HTTPError) -> UploadError:
+        """An HTTP error answer as HTTPFailure (or TransientFailure for a 5xx). Reading its body
+        may itself fail, e.g. ``IncompleteRead`` when the server closes early (#482): then the
+        HTTP status is reported without the body."""
+        try:
+            raw = e.read() if e.fp is not None else b""
+        except (OSError, http.client.HTTPException):
+            raw = b""
+        body = None
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            pass
+        message = ""
+        if isinstance(body, dict):
+            message = str(body.get("message") or "")
+        if not message:
+            message = raw.decode("utf-8", "replace").strip()[:300] or str(e.reason)
+        message = self._scrub(f"{what}: {message} (HTTP {e.code})")
+        body = body if isinstance(body, dict) else None
+        if e.code >= 500:
+            return TransientFailure(message)
+        return HTTPFailure(message, e.code, body)
+
+    def _once(self, method: str, path: str, params: Optional[Dict[str, Any]],
+              data: Optional[bytes], content_type: Optional[str],
+              timeout: Optional[float] = None) -> Any:
+        req = self._request(method, path, params, data, content_type)
         # Only the method and path go into a message, never the query string.
         what = f"{method} {path}"
         try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=timeout or self.timeout) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
-            raw = e.read() if e.fp is not None else b""
-            body = None
-            try:
-                body = json.loads(raw.decode("utf-8"))
-            except ValueError:
-                pass
-            message = ""
-            if isinstance(body, dict):
-                message = str(body.get("message") or "")
-            if not message:
-                message = raw.decode("utf-8", "replace").strip()[:300] or str(e.reason)
-            message = self._scrub(f"{what}: {message} (HTTP {e.code})")
-            body = body if isinstance(body, dict) else None
-            if e.code >= 500:
-                raise TransientFailure(message) from None
-            raise HTTPFailure(message, e.code, body) from None
+            raise self._http_failure(what, e) from None
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             reason = getattr(e, "reason", None) or e
             raise TransientFailure(self._scrub(f"{what}: {type(reason).__name__}: {reason}")
@@ -318,13 +424,13 @@ class Girder:
 
     def call(self, method: str, path: str, params: Optional[Dict[str, Any]] = None,
              data: Optional[bytes] = None, content_type: Optional[str] = None,
-             retry: bool = True) -> Any:
+             retry: bool = True, timeout: Optional[float] = None) -> Any:
         """One request, retried on a transient failure; a 401 mints a fresh token once."""
         renewed = False
         attempt = 0
         while True:
             try:
-                return self._once(method, path, params, data, content_type)
+                return self._once(method, path, params, data, content_type, timeout)
             except TransientFailure:
                 if not retry or attempt >= len(RETRY_DELAYS):
                     raise
@@ -389,14 +495,57 @@ class Girder:
         return self.call("POST", "file/chunk", params={"uploadId": upload_id, "offset": offset},
                          data=data, content_type="application/octet-stream", retry=False)
 
+    def delete_item(self, item_id: str) -> None:
+        self.call("DELETE", f"item/{item_id}", retry=False)
+
+    def file_sha256(self, file_id: str) -> Optional[str]:
+        """janus's own sha256 of a stored file (``GET inference/files/<id>/sha256``,
+        girder_inference 0.2.0, #482), or None if the server has no such route."""
+        try:
+            doc = self.call("GET", f"inference/files/{file_id}/sha256", timeout=HASH_TIMEOUT)
+        except HTTPFailure as e:
+            # The plugin's own refusals carry a code; Girder's "No matching route" does not.
+            if e.status in (400, 404) and not refusal(e.body)["code"]:
+                return None
+            raise
+        got = str(doc.get("sha256") or "").lower() if isinstance(doc, dict) else ""
+        if not SHA256_RE.fullmatch(got):
+            raise UploadError(f"GET inference/files/{file_id}/sha256: no sha256 in the answer")
+        return got
+
+    def download_sha256(self, file_id: str, size: int, err=None) -> str:
+        """The sha256 of a stored file, by downloading it (admins may) and hashing it here."""
+        err = err or sys.stderr
+        what = f"GET file/{file_id}/download"
+        req = self._request("GET", f"file/{file_id}/download", accept="*/*")
+        h, done = hashlib.sha256(), 0
+        progress = _Progress(size, err, "hashing janus's copy")
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                for block in iter(lambda: resp.read(1 << 20), b""):
+                    h.update(block)
+                    done += len(block)
+                    progress(done)
+        except urllib.error.HTTPError as e:
+            raise self._http_failure(what, e) from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            reason = getattr(e, "reason", None) or e
+            raise UploadError(self._scrub(f"{what}: {type(reason).__name__}: {reason}; run the "
+                                          "same command again")) from None
+        if done != size:
+            raise UploadError(f"{what}: got {done} bytes, the file is {size}; run the same "
+                              "command again")
+        return h.hexdigest()
+
 
 # ------------------------------------------------------------------------ steps
 
 
 def find_folder(g: Girder, b: Bundle, folder_id: Optional[str] = None
-                ) -> Tuple[str, Optional[str]]:
-    """The folder to upload to (the admin's ``Private``, or ``folder_id``), and the id of a
-    complete file of this bundle already in it, if there is one.
+                ) -> Tuple[str, Optional[str], Optional[str]]:
+    """The folder to upload to (the admin's ``Private``, or ``folder_id``), and the file and
+    item ids of a complete upload of this bundle already in it, if there is one. The caller
+    still checks janus's sha256 of that file before reusing it (#482).
 
     A file there is reused only when ``<bundle>.upload.json`` names it with this bundle's
     sha256 (the client wrote that after the file's last chunk). A file of the same name and
@@ -415,7 +564,7 @@ def find_folder(g: Girder, b: Bundle, folder_id: Optional[str] = None
         files = g.item_files(item["_id"])
         if (known and len(files) == 1 and files[0].get("_id") == known
                 and files[0].get("size") == b.size):
-            return folder_id, known
+            return folder_id, known, item["_id"]
         why = ("its file is not the one this client uploaded for this sha256"
                if len(files) == 1 and files[0].get("size") == b.size else
                f"{len(files)} file(s), sizes {[f.get('size') for f in files]}, this one {b.size}")
@@ -423,7 +572,20 @@ def find_folder(g: Girder, b: Bundle, folder_id: Optional[str] = None
                       f"cannot prove is this bundle (sha256 {b.sha256}): {why}. Registering it "
                       "could release a different bundle, and a release is permanent. Remove it "
                       "in Girder first, then run this command again")
-    return folder_id, None
+    return folder_id, None, None
+
+
+def stored_sha256(g: Girder, file_id: str, size: int, download: bool = True,
+                  err=None) -> Optional[str]:
+    """janus's sha256 of ``file_id``: from the server's own hash route, else (with
+    ``download``) by downloading the file and hashing it here, else None."""
+    err = err or sys.stderr
+    got = g.file_sha256(file_id)
+    if got is None and download:
+        print("model-release upload: janus has no inference/files/<id>/sha256 (girder_inference "
+              "before 0.2.0); downloading the file to hash it", file=err)
+        got = g.download_sha256(file_id, size, err)
+    return got
 
 
 def _read_state(b: Bundle, api_url: str, folder_id: str) -> Dict[str, Any]:
@@ -479,14 +641,15 @@ def _clear_state(b: Bundle) -> None:
 
 
 class _Progress:
-    def __init__(self, total: int, err):
+    def __init__(self, total: int, err, what: str = ""):
         self.total, self.err, self.next_pct = total, err, 5
+        self.what = f"{what}: " if what else ""
 
     def __call__(self, done: int) -> None:
         pct = 100 * done // self.total if self.total else 100
         if pct >= self.next_pct or done >= self.total:
-            print(f"model-release upload: {done / 2**20:.1f} / {self.total / 2**20:.1f} MiB "
-                  f"({pct}%)", file=self.err, flush=True)
+            print(f"model-release upload: {self.what}{done / 2**20:.1f} / "
+                  f"{self.total / 2**20:.1f} MiB ({pct}%)", file=self.err, flush=True)
             self.next_pct = (pct // 5 + 1) * 5
 
 
@@ -647,9 +810,43 @@ def register(g: Girder, b: Bundle, file_id: str, out=None, err=None) -> int:
 
 def run(bundle_path, api_url: str, key: str, do_register: bool = True,
         chunk_size: int = CHUNK_BYTES, folder_id: Optional[str] = None,
-        out=None, err=None) -> int:
+        out=None, err=None, discard: bool = False) -> int:
     out, err = out or sys.stdout, err or sys.stderr
     api_url = check_api_url(api_url)
+    if not Path(bundle_path).is_file():
+        raise _refuse(f"no such bundle: {bundle_path}")
+    with UploadLock(bundle_path):
+        return _run_locked(bundle_path, api_url, key, do_register, chunk_size, folder_id,
+                           out, err, discard)
+
+
+def _mismatch(b: Bundle, file_id: str, got: str) -> UploadError:
+    return _refuse(MISMATCH_MESSAGE.format(bundle=b.filename, file_id=file_id, got=got,
+                                           want=b.sha256, state=b.state_path))
+
+
+def _discard(g: Girder, b: Bundle, file_id: Optional[str], item_id: Optional[str],
+             err) -> int:
+    """``--discard-upload``: delete only the item whose one file the state file names, and only
+    once janus's sha256 of it is not the bundle's; then remove the state file."""
+    if not file_id or not item_id:
+        raise _refuse(f"--discard-upload: {b.state_path.name} names no finished upload of this "
+                      "bundle in the upload folder; nothing was deleted")
+    got = stored_sha256(g, file_id, b.size, err=err)
+    if got == b.sha256:
+        raise _refuse(f"--discard-upload: janus's copy (file {file_id}) has this bundle's sha256 "
+                      f"{b.sha256}; it is good, so nothing was deleted. Run without "
+                      "--discard-upload to register it")
+    g.delete_item(item_id)
+    _clear_state(b)
+    print(f"model-release upload: deleted item {item_id} (file {file_id}, sha256 {got}, not "
+          f"{b.sha256}) and {b.state_path.name}; run the same command again, without "
+          "--discard-upload, to upload afresh", file=err)
+    return EXIT_OK
+
+
+def _run_locked(bundle_path, api_url: str, key: str, do_register: bool, chunk_size: int,
+                folder_id: Optional[str], out, err, discard: bool) -> int:
     b = verify_bundle(bundle_path)
     print(f"model-release upload: {b.filename} verified ({b.size} bytes, sha256 {b.sha256})",
           file=err)
@@ -664,13 +861,26 @@ def run(bundle_path, api_url: str, key: str, do_register: bool = True,
                   "is still in your Private folder", file=err)
         _clear_state(b)
         return EXIT_OK
-    folder_id, file_id = find_folder(g, b, folder_id)
+    folder_id, file_id, item_id = find_folder(g, b, folder_id)
+    if discard:
+        return _discard(g, b, file_id, item_id, err)
     if file_id:
-        print(f"model-release upload: {b.filename} with this sha256 is already uploaded "
-              f"(file {file_id})", file=err)
+        # The state file alone proves nothing about the bytes janus holds (#482).
+        got = stored_sha256(g, file_id, b.size, err=err)
+        if got != b.sha256:
+            raise _mismatch(b, file_id, str(got))
+        print(f"model-release upload: {b.filename} is already uploaded (file {file_id}), and "
+              "janus's copy has this sha256", file=err)
     else:
         file_id = upload_bundle(g, b, folder_id, chunk_size, err)["_id"]
         print(f"model-release upload: uploaded (file {file_id})", file=err)
+        # Under the lock no other uploader wrote to it; check it anyway when janus can hash.
+        got = stored_sha256(g, file_id, b.size, download=False, err=err)
+        if got is None:
+            print("model-release upload: janus cannot hash the file yet (girder_inference "
+                  "before 0.2.0); registering re-checks every member of the zip", file=err)
+        elif got != b.sha256:
+            raise _mismatch(b, file_id, got)
     if not do_register:
         print(json.dumps({"name": b.name, "version": b.version, "file_id": file_id,
                           "size": b.size, "sha256": b.sha256}, indent=2), file=out)
@@ -706,6 +916,9 @@ def add_parser(subparsers) -> argparse.ArgumentParser:
                    help=f"Girder folder to upload to (default: your {UPLOAD_FOLDER} folder)")
     p.add_argument("--no-register", action="store_true",
                    help="upload only; do not POST inference/models")
+    p.add_argument("--discard-upload", action="store_true",
+                   help="delete the uploaded file this bundle's state file names, only if "
+                        "janus's sha256 of it is not the bundle's (#482); then run again")
     p.add_argument("--chunk-size", type=_chunk_size, default=CHUNK_BYTES,
                    help=argparse.SUPPRESS)
     p.set_defaults(func=run_cli)
@@ -716,8 +929,12 @@ def run_cli(args) -> int:
     key = None
     try:
         key = read_api_key(args.api_key_file)
+        if args.discard_upload and args.no_register:
+            raise _refuse("--discard-upload deletes; it does not upload, so --no-register "
+                          "means nothing with it")
         return run(args.bundle, args.api_url, key, do_register=not args.no_register,
-                   chunk_size=args.chunk_size, folder_id=args.folder_id)
+                   chunk_size=args.chunk_size, folder_id=args.folder_id,
+                   discard=args.discard_upload)
     except UploadError as e:
         message = str(e)
         if key:

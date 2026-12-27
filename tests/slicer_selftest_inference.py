@@ -415,13 +415,32 @@ def run_panel(module, logic, cached, volume, server):
     widget.userEdit.setText("alice")
     widget.passwordEdit.setText("alice-pw")
     widget.stayLoggedInCheck.setChecked(False)
+    # D76: the fake server is plain http, so the first login asks first.
+    from InferenceEngineLib import httpconsent
+
+    httpconsent.forget(widget._settings(), server.url)
     widget.onLogin()
+    check("an http server shows the confirm before any request",
+          not widget.httpConfirmBox.isHidden() and not widget._bgJobs
+          and not logic.loggedIn and widget.passwordEdit.text == "alice-pw",
+          widget.httpConfirmLabel.text)
+    check("  saying the password and token go unencrypted",
+          "unencrypted" in widget.httpConfirmLabel.text
+          and "token" in widget.httpConfirmLabel.text, widget.httpConfirmLabel.text)
+    widget.onConfirmHttp()
+    check("  confirmed, it is remembered for this server",
+          httpconsent.isConfirmed(widget._settings(), server.url)
+          and widget.httpConfirmBox.isHidden())
     check("the panel's login runs off the UI thread", bool(widget._bgJobs)
           and not widget.loginButton.enabled, widget._bgJobs)
     _waitForPanel(widget, logic, 60)
     check("  and, logged in as a member, the panel shows the rest", logic.loggedIn
           and not widget.workArea.isHidden() and widget.loginForm.isHidden(),
           widget.loginStatus.text)
+    check("logged in over http, the panel shows the standing warning",
+          not widget.httpWarningLabel.isHidden()
+          and httpconsent.WARNING_TEXT in widget.httpWarningLabel.text,
+          widget.httpWarningLabel.text)
     _waitForPanel(widget, logic, 60)
     widget.onRefreshModels()
     check("Refresh runs off the UI thread too", bool(widget._bgJobs))
@@ -455,6 +474,10 @@ def run_panel(module, logic, cached, volume, server):
     check("with the byte back, the panel's Run checks, runs and adds the result",
           finished and after == before + 1 and widget.runStatus.text.startswith("Done in"),
           widget.runStatus.text)
+
+    widget._logOut()
+    check("logged out, the http warning is gone", widget.httpWarningLabel.isHidden())
+    httpconsent.forget(widget._settings(), server.url)
 
 
 def run():

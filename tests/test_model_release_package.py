@@ -313,17 +313,18 @@ def _manifest_1l():
 
 
 def test_janus1l_toml_is_d69s_model():
-    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35, module 0.2.0; D75's license (#486)."""
+    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35; module 0.5.0 since 0.1.2 (#498);
+    D75's license (#486)."""
     conf = spec.load_toml(REPO / "models" / "janus1l.toml")
     assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
     assert conf["model"]["folds"] == [0, 1] and conf["model"]["nnunet_version"] == "2.8.1"
     assert conf["model"]["dataset"] == "Dataset718_Janus1L"
     assert conf["model"]["trainer"] == "nnUNetTrainer_janus1l"
     assert conf["decode"] == "fg_threshold" and conf["decode_params"] == {"t": 0.35}
-    assert conf["min_module_version"] == "0.2.0" and conf["license"] == D75_LICENSE
+    assert conf["min_module_version"] == "0.5.0" and conf["license"] == D75_LICENSE
     man = _manifest_1l()
     assert man["decode_params"] == {"t": 0.35}
-    assert list(man) == [k for k in spec.MANIFEST_KEYS if k != "network_trainer"]
+    assert list(man) == list(spec.MANIFEST_KEYS)
     assert sorted(f for f in man["files"] if f.endswith(".pth")) == [
         spec.trainer_dir(man) + f"/fold_{n}/checkpoint_final.pth" for n in (0, 1)]
     # The shared validator, the one the server runs, takes it too.
@@ -795,23 +796,21 @@ def test_bad_network_trainer_toml_refused(model, old, new, match):
 
 @pytest.mark.parametrize("name, trainer", [("janus0", "nnUNetTrainerICX4"),
                                            ("janus1l", "nnUNetTrainer_janus1l")])
-def test_janus_tomls_take_network_trainer(tmp_path, name, trainer):
-    """The PM's follow-up (0.1.2): each Janus TOML with network_trainer and module 0.5.0 loads,
-    and its model.json carries the field, which the shared validator (the server's) accepts."""
-    import re
-
+def test_janus_tomls_take_network_trainer(name, trainer):
+    """#498 (0.1.2): each Janus TOML is at 0.1.2, needs module 0.5.0 and names the stock
+    network_trainer; its model.json carries the field, which the shared validator (the
+    server's) accepts."""
     from inference_bundle import validate_manifest
 
-    text = (REPO / "models" / f"{name}.toml").read_text(encoding="utf-8")
-    text = text.replace(f'trainer = "{trainer}"',
-                        f'trainer = "{trainer}"\nnetwork_trainer = "nnUNetTrainer"')
-    text = re.sub(r'min_module_version = "[^"]*"', 'min_module_version = "0.5.0"', text)
-    toml = tmp_path / f"{name}.toml"
-    toml.write_text(text, encoding="utf-8")
-    conf = spec.load_toml(toml)
+    conf = spec.load_toml(REPO / "models" / f"{name}.toml")
+    assert conf["version"] == "0.1.2"
+    assert conf["min_module_version"] == "0.5.0"
+    assert conf["model"]["trainer"] == trainer
+    assert conf["model"]["network_trainer"] == "nnUNetTrainer"
     files = {p: "a" * 64 for p in spec.expected_files(conf["model"])}
     man = spec.manifest_from_toml(conf, files, RELEASED)
     assert man["network_trainer"] == "nnUNetTrainer" and man["trainer"] == trainer
+    assert man["version"] == "0.1.2" and man["min_module_version"] == "0.5.0"
     assert validate_manifest(man) == []
     man["min_module_version"] = "0.4.0"
     assert any("needs min_module_version 0.5.0" in e for e in validate_manifest(man))

@@ -1,11 +1,12 @@
 # Janus 0: the first Inference Engine candidate (#447). Writing this file releases nothing:
-# every release is on the lead's word (#444). The license is D71's text (the lead may overrule it).
+# every release is on the lead's word (#444). The license is D75's text (amending D71); no
+# user-facing field names ImageCAS or ImageCAS-X (D75, #486). Comments may.
 name = "janus0"
-version = "0.1.0"
+version = "0.1.1"
 title = "Janus 0: coronary arteries by territory"
 description = "Segments the coronary arteries on a CT angiogram into four territories: left main, LAD, LCx and RCA."
 decode = "argmax"
-license = "Research use only, not for clinical use. Shared only with approved Inference Engine users (D70). Trained on ImageCAS data; use is subject to the ImageCAS dataset terms."
+license = "Research use only, not for clinical use. Shared only with approved Inference Engine users."
 min_module_version = "0.1.0"
 min_vram_gb = 8
 
@@ -49,6 +50,6 @@ ja6_exception = "D67"
 
 [card]
 intended_use = "Research use: labelling assistance for coronary artery territories on CCTA. Not for diagnosis."
-training_data = "ImageCAS-X training cases (Dataset 715), labels collapsed to four territories (D25). No A14 sealed, quality-0 or TotalSegmentator twin case. It includes the 160 Janus-M (JA6) cases, released by D67 and D71."
+training_data = "The training cases of a public coronary CTA dataset (Dataset 715), labels collapsed to four territories (D25). No A14 sealed, quality-0 or TotalSegmentator twin case. It includes the 160 Janus-M (JA6) cases, released by D67 and D71."
 limitations = "Trained on one public dataset; not validated on other scanners or populations."
 evaluation = "See the Janus 0 notes in the project vault."

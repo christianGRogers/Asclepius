@@ -291,15 +291,15 @@ def _manifest():
     return spec.manifest_from_toml(conf, files, RELEASED)
 
 
-D71_LICENSE = ("Research use only, not for clinical use. Shared only with approved Inference "
-               "Engine users (D70). Trained on ImageCAS data; use is subject to the ImageCAS "
-               "dataset terms.")
+# D75 (#486), amending D71: no dataset named in the license.
+D75_LICENSE = ("Research use only, not for clinical use. Shared only with approved Inference "
+               "Engine users.")
 
 
 def test_janus0_toml_is_valid_licensed_and_names_the_ja6_exception():
     conf = spec.load_toml(REPO / "models" / "janus0.toml")
     assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
-    assert conf["decode"] == "argmax" and conf["license"] == D71_LICENSE
+    assert conf["decode"] == "argmax" and conf["license"] == D75_LICENSE
     assert conf["ledger"]["ja6_exception"] == "D67"
     assert release_guard.ja6_exception(conf) == "D67"
     assert _manifest()["dataset"] == "Dataset715_ICX4"
@@ -313,14 +313,14 @@ def _manifest_1l():
 
 
 def test_janus1l_toml_is_d69s_model():
-    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35, module 0.2.0; D71's license (D73)."""
+    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35, module 0.2.0; D75's license (#486)."""
     conf = spec.load_toml(REPO / "models" / "janus1l.toml")
     assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
     assert conf["model"]["folds"] == [0, 1] and conf["model"]["nnunet_version"] == "2.8.1"
     assert conf["model"]["dataset"] == "Dataset718_Janus1L"
     assert conf["model"]["trainer"] == "nnUNetTrainer_janus1l"
     assert conf["decode"] == "fg_threshold" and conf["decode_params"] == {"t": 0.35}
-    assert conf["min_module_version"] == "0.2.0" and conf["license"] == D71_LICENSE
+    assert conf["min_module_version"] == "0.2.0" and conf["license"] == D75_LICENSE
     man = _manifest_1l()
     assert man["decode_params"] == {"t": 0.35} and list(man) == list(spec.MANIFEST_KEYS)
     assert sorted(f for f in man["files"] if f.endswith(".pth")) == [

@@ -23,12 +23,14 @@ SHA = "ab" * 32
 
 
 def _base_manifest():
-    """A valid model.json built through spec itself, from models/janus0.toml with a license."""
+    """A valid model.json built through spec itself, from janus0.toml, licensed, at 0.1.0."""
     with tempfile.TemporaryDirectory() as d:
         toml = Path(d) / "janus0.toml"
         text = (ROOT / "models/janus0.toml").read_text(encoding="utf-8")
-        toml.write_text(re.sub(r'(?m)^license = ".*"$', 'license = "CC-BY-NC-4.0"', text),
-                        encoding="utf-8")
+        text = re.sub(r'(?m)^license = ".*"$', 'license = "CC-BY-NC-4.0"', text)
+        # Pinned, so these tests don't follow the real TOML's version (0.1.1 since #486).
+        text = re.sub(r'(?m)^version = ".*"$', 'version = "0.1.0"', text)
+        toml.write_text(text, encoding="utf-8")
         conf = spec.load_toml(toml)
     m = dict(conf["model"])
     m["folds"] = [0, 1]

@@ -28,6 +28,11 @@ One file per model holds every decision about a release:
 
 Unknown keys are refused. See `models/janus0.toml` and `models/janus1l.toml`.
 
+**No dataset names in user-facing text (D75).** The title, description, license, `[card]` and
+`[labels]` must not name ImageCAS or ImageCAS-X: say "a public coronary CTA dataset" instead.
+TOML comments and the `[model]`/`[ledger]` fields may. `tests/test_model_user_text.py` enforces it,
+on the TOMLs and on the card and release notes rendered from them.
+
 **A new release means bumping `version` in a PR.** A version that already has its tag, or a bundle already in `--out`, is refused.
 
 ## `package`

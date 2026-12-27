@@ -91,6 +91,9 @@ class RunRequest:
     # nnUNetv2_ensemble does; D69).
     foldEnsemble: str = "nnunet"
     float32Probabilities: bool = False
+    # The manifest's ``network_trainer`` (#494): the stock nnU-Net trainer whose network
+    # the worker builds when the checkpoint's trainer is not installed. "" for none.
+    networkTrainer: str = ""
     extraEnv: Dict[str, str] = field(default_factory=dict)
     # ``pythonExe`` is the module's own Python (D74, Slicer 5.8): the worker runs without
     # Slicer's PYTHONHOME, PYTHONPATH and library paths (``standalone.workerEnv``).
@@ -160,6 +163,8 @@ class Runner:
             cmd += ["--fold-ensemble", request.foldEnsemble]
         if request.float32Probabilities:
             cmd.append("--float32-probabilities")
+        if request.networkTrainer:
+            cmd += ["--network-trainer", request.networkTrainer]
         if self.stub:
             cmd += ["--stub", "--stub-classes", str(max(1, int(request.stubClasses))),
                     "--stub-delay", str(float(request.stubDelay))]
@@ -401,6 +406,7 @@ def requestFor(inputPath: str, outputDir: str, cached, device: str,
         disableMirroring=not getattr(decoder, "mirroring", True),
         foldEnsemble=getattr(decoder, "foldEnsemble", "nnunet") or "nnunet",
         float32Probabilities=bool(getattr(decoder, "float32Probabilities", False)),
+        networkTrainer=getattr(m, "network_trainer", "") or "",
     )
     if pythonExe:
         req.pythonExe = pythonExe

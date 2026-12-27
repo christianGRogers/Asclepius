@@ -30,6 +30,9 @@ def _base_manifest():
         text = re.sub(r'(?m)^license = ".*"$', 'license = "CC-BY-NC-4.0"', text)
         # Pinned, so these tests don't follow the real TOML's version (0.1.1 since #486).
         text = re.sub(r'(?m)^version = ".*"$', 'version = "0.1.0"', text)
+        # And as 0.1.0 shipped: no network_trainer, module 0.1.0 (0.1.2 adds both, #498).
+        text = re.sub(r'(?m)^network_trainer = ".*"\n', "", text)
+        text = re.sub(r'(?m)^min_module_version = ".*"$', 'min_module_version = "0.1.0"', text)
         toml.write_text(text, encoding="utf-8")
         conf = spec.load_toml(toml)
     m = dict(conf["model"])

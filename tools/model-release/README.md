@@ -7,6 +7,7 @@ This tool releases a trained nnU-Net model to the **Inference Engine** (#444). I
 | `model-release package <name>` | agents (via `trillium-run`) or the lead | where the weights are: Trillium | the bundle zip, its `.sha256`, `model.json`, a package log |
 | `model-release upload <bundle.zip>` | **the lead**, or on the lead's word | Trillium if its login nodes reach janus over HTTPS, else the lead's computer | `Models/<name>/<version>/<name>-<version>.zip` on janus, registered with `POST inference/models` |
 | `model-release tag <name> <version>` | **the lead** dispatches the *Model release* workflow | GitHub Actions | the `model-<name>-v<version>` tag and a GitHub release with `model.json` and the sha256, **never weights** |
+| `model-release deprecate <name> <version>` | **the PM** via `trillium-run`, on the lead's word (#495) | Trillium | the release's `status` on janus: `deprecated`, for good |
 
 **Every release is on the lead's word** (#444). Writing a `models/<name>.toml` releases nothing.
 
@@ -22,7 +23,8 @@ One file per model holds every decision about a release:
   Janus 1-L) with its threshold in `[decode_params]` (`t = 0.35`) and `min_module_version` at
   least `0.2.0`. `decode_params` goes into model.json only when the toml has it;
 - the license, `min_module_version` and `min_vram_gb`;
-- the `[model]` fields: nnU-Net version, dataset, trainer, plans, configuration and folds;
+- the `[model]` fields: nnU-Net version, dataset, trainer, plans, configuration and folds, and
+  for a model trained with a custom trainer `network_trainer = "nnUNetTrainer"` (#494, below);
 - the `[ledger]` training splits, and for Janus 0 and its fine-tunes the JA6 exception (`ja6_exception`, `fine_tuned_from`; D71, below);
 - the model card text, under `[card]`.
 
@@ -48,6 +50,19 @@ It reads `nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/`. It ref
 - any `fold_N/checkpoint_final.pth` listed in `folds`.
 
 Next it checks the **training ledger** (below). Then every `fold_N/checkpoint_final.pth` goes through the shared **pickle scan**, `inference_bundle.scan_checkpoint` from #450 (D66 decision 2 on #444). A `.pth` is a pickle, and the scan refuses any global reference outside an allowlist without loading anything. The file set the bundle must hold (`required_files`) and the path rules (no `:`, no code) also come from `inference_bundle`, the module the server checks with at registration. **The TOML's `labels` must equal the model's own `dataset.json`** (D68): every non-zero label value, with its name, and nothing else (`ignore` is left out). Two labels swapped or one left out is a refusal, from `inference_bundle.label_mismatch`, the same check the server runs at registration and the module runs on its cache. Then it writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
+
+**`network_trainer` (#494).** The module's nnunetv2 is stock and a bundle holds no code, so a
+checkpoint that names a custom trainer (`nnUNetTrainerICX4`, `nnUNetTrainer_janus1l`) cannot be
+loaded as it is. With `[model] network_trainer = "nnUNetTrainer"`, `package` builds the network
+with the trainer's `build_network_architecture` and with nnU-Net's stock `nnUNetTrainer`, for this
+model's plans and configuration, as nnU-Net's predictor does, and refuses unless both give the same
+network class and the same `state_dict` keys and shapes. Only then does `network_trainer` go into
+model.json, and the module (0.5.0 or newer, so `min_module_version` must be at least `0.5.0`)
+builds the network with the stock class. The check needs torch and nnU-Net (the icx14 venv as
+`MODEL_RELEASE_PYTHON`). The trainer is found as for training: nnU-Net's own package (Janus 0's
+`nnUNetTrainerICX4` is in the icx4 venv's, copied by `./icx4`), then `$nnUNet_extTrainer`, which
+defaults to this checkout's `src/segtrain/nnunet_ext` (Janus 1-L, 1-F). What was compared goes in
+the package log under `network_trainer`.
 
 The bundle (the #444 contract):
 
@@ -98,7 +113,7 @@ Agents package with `trillium-run model-release package <name>` (`tools/trillium
 - `MODEL_RELEASE_PYTHON`, a Python with numpy, e.g. the icx14 venv's.
 
 Agents then post the printed sha256 on the issue. `tag` is refused there (the workflow tags), and `upload`
-runs there for the PM only, with the lead's key file (D72, #472; `tools/trillium-run/README.md`).
+and `deprecate` run there for the PM only, with the lead's key file (D72, #472, #495; `tools/trillium-run/README.md`).
 
 Where the weights are:
 - Janus 0: `$SCRATCH/janus0`;
@@ -170,6 +185,33 @@ A release is never edited or deleted.
 
 **Where to upload from.** Try Trillium first. If a login node can't reach `https://janus.bradensbay.com` (outbound HTTPS from login nodes is the cluster's policy, not ours), copy the bundle, its `.sha256` and `<name>-<version>.model.json` to the lead's computer and upload from there. On the lead's computer, check `sha256sum -c <bundle>.sha256` first.
 
+## `deprecate`
+
+```sh
+tools/model-release/model-release deprecate janus0 0.1.0 \
+    --api-key-file ~/.config/model-release/janus-admin.key
+```
+
+It hides an old version in the Inference Engine module: janus's admin-only `PUT inference/models/<name>/<version>`
+with `{"status": "deprecated"}`. The module then lists that version only when "Show older models" is ticked.
+**It cannot be undone**: janus never makes a deprecated release current again. Deprecating is on the lead's word;
+the PM runs it with `trillium-run model-release deprecate <name> <version>` (`tools/trillium-run/README.md`), which
+uses the lead's key file on Trillium, so the PM never handles the key.
+
+The key is read as for `upload` (`--api-key-file` or `$MODEL_RELEASE_GIRDER_KEY`), never printed or logged, and it
+goes to janus over https only. Before changing anything it refuses (exit 2):
+- a name that is not a model of this checkout (no `models/<name>.toml`, or one naming another model), or a version
+  that is not semver;
+- a version janus has not registered (it lists the registered ones);
+- **the newest version of the model that is not deprecated** (by semver), so a model always keeps a version shown.
+  Register a newer version first.
+
+A version already deprecated exits 0 with "already deprecated" and sends nothing. Otherwise it prints the status
+before, sends the change, reads `GET inference/models` again and prints the status after with janus's record. If
+janus reports anything but `deprecated` after the change, it exits 1. A non-admin key exits 1 before any change.
+
+The GitHub release of a deprecated version stays until the lead deletes it in the GitHub UI; the tag stays.
+
 ## `tag` and the *Model release* workflow
 
 The tag is a public record that the model was registered on janus. The lead dispatches **Actions → Model release** with `name` and `version`, from `dev` or `main`. The workflow (`.github/workflows/model-release.yml`):
@@ -182,11 +224,18 @@ Locally, `model-release tag <name> <version>` is a dry run. It prints what the w
 
 ## Tests
 
-`pytest tests/test_model_release_package.py tests/test_model_release_upload.py tests/test_model_release_tag.py tests/test_trillium_run.py` covers:
+`pytest tests/test_model_release_package.py tests/test_model_release_upload.py tests/test_model_release_tag.py tests/test_model_release_deprecate.py tests/test_trillium_run.py` covers:
 - packaging a tiny fake model;
 - the sha256 checks and every refusal;
 - the upload against a fake Girder, including resume, 413 halving and the chunk-minimum message;
 - the lock, the server-side hash check (and its download fallback), `--discard-upload`, and an error body cut
   short (#482);
 - registering;
-- the tag dry run.
+- the tag dry run;
+- `deprecate` against a fake janus: each refusal, success, a read-back that disagrees, and the key never in output,
+  argv or a URL (#495).
+
+`tests/test_inference_custom_trainer.py` (CI's end-to-end job: torch, nnU-Net 2.8.1, the toy model)
+checks `network_trainer` against real nnU-Net: a matching trainer is packaged, a trainer with a wider
+network is refused, the Janus 0, 1-L and 1-F trainers build the stock network, and a bundle whose
+checkpoint names a trainer nobody has runs through the module's runner.

@@ -5,7 +5,10 @@ Shown in Slicer as **Inference Engine**. The contract it follows is #444 (D66):
 * **Log in** with a Girder username and password, on ``https://janus.bradensbay.com``
   by default. Only members of ``inference-users`` get past login; anyone else sees
   a plain "You don't have access to models". "Stay logged in on this computer"
-  saves a revocable API key, never the password (D62, ``savedlogin.py``).
+  saves a revocable API key, never the password (D62, ``savedlogin.py``). A plain
+  ``http://`` server is allowed for any host (D76, ``httpconsent.py``): before the
+  first login to one, an inline confirm says the password and token go unencrypted;
+  while logged in over http a standing warning says so.
 * **Models** come from ``GET inference/models``. Deprecated releases are hidden
   unless "Show older models" is ticked. A model whose ``decode`` this module does
   not have, or whose ``min_module_version`` is above ``__version__``, is listed
@@ -58,7 +61,7 @@ _LOGO_LABEL_NAME = "LogoLabel"
 _PANEL_DOCK_NAME = "PanelDockWidget"
 
 from InferenceEngineLib import manifest as mf  # noqa: E402
-from InferenceEngineLib import modelcache, savedlogin  # noqa: E402
+from InferenceEngineLib import httpconsent, modelcache, savedlogin  # noqa: E402
 from InferenceEngineLib.client import (  # noqa: E402
     DEFAULT_SERVER_URL,
     InferenceClient,
@@ -1054,9 +1057,17 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         form.setContentsMargins(0, 0, 0, 0)
         self.serverEdit = qt.QLineEdit(
             slicer.util.settingsValue(_SETTING_SERVER, DEFAULT_SERVER_URL))
-        self.serverEdit.setToolTip("The model server (https). /api/v1 is added automatically.")
+        self.serverEdit.setToolTip("The model server, https:// (or http://, unencrypted). "
+                                   "/api/v1 is added automatically.")
+        self.serverEdit.textChanged.connect(self._onServerTextChanged)
         self.serverLabel = qt.QLabel("Server")
         form.addRow(self.serverLabel, self.serverEdit)
+        # D76: forgets this http server's confirmation, so the next login asks again.
+        self.forgetHttpButton = _link(qt.QPushButton(httpconsent.FORGET_BUTTON))
+        self.forgetHttpButton.setToolTip("The next login to this server asks again before "
+                                         "sending your password unencrypted.")
+        self.forgetHttpButton.clicked.connect(self.onForgetHttp)
+        form.addRow(self.forgetHttpButton)
         self.userEdit = qt.QLineEdit()
         self.userEdit.returnPressed.connect(self.onUsernameReturn)
         form.addRow("Username", self.userEdit)
@@ -1067,10 +1078,30 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         form.addRow("Password", self.passwordEdit)
         self.stayLoggedInCheck = qt.QCheckBox(savedlogin.STAY_LOGGED_IN)
         self.stayLoggedInCheck.setToolTip(savedlogin.STAY_LOGGED_IN_TIP)
+        self.stayLoggedInCheck.toggled.connect(self._onStayToggled)
         form.addRow(self.stayLoggedInCheck)
         self.loginButton = _primary(qt.QPushButton("Log in"))
         self.loginButton.clicked.connect(self.onLogin)
         form.addRow(self.loginButton)
+        # D76: before the first login to a plain http server, an inline confirm.
+        self.httpConfirmBox = qt.QWidget()
+        confirmLayout = qt.QVBoxLayout(self.httpConfirmBox)
+        confirmLayout.setContentsMargins(0, 0, 0, 0)
+        self.httpConfirmLabel = qt.QLabel(httpconsent.confirmText(False))
+        self.httpConfirmLabel.setWordWrap(True)
+        _tint(self.httpConfirmLabel, "warn")
+        confirmLayout.addWidget(self.httpConfirmLabel)
+        confirmButtons = qt.QHBoxLayout()
+        self.httpConfirmButton = qt.QPushButton(httpconsent.CONFIRM_BUTTON)
+        self.httpConfirmButton.clicked.connect(self.onConfirmHttp)
+        confirmButtons.addWidget(self.httpConfirmButton)
+        self.httpCancelButton = _link(qt.QPushButton(httpconsent.CANCEL_BUTTON))
+        self.httpCancelButton.clicked.connect(self.onCancelHttp)
+        confirmButtons.addWidget(self.httpCancelButton)
+        confirmButtons.addStretch(1)
+        confirmLayout.addLayout(confirmButtons)
+        self.httpConfirmBox.setVisible(False)
+        form.addRow(self.httpConfirmBox)
         self.changeServerButton = _link(qt.QPushButton("Change server"))
         self.changeServerButton.setToolTip("Use a model server other than the default.")
         self.changeServerButton.clicked.connect(self.onChangeServer)
@@ -1096,6 +1127,13 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.accountRow.setVisible(False)
         self.layout.addWidget(self.accountRow)
 
+        # D76: a standing warning while logged in over plain http.
+        self.httpWarningLabel = qt.QLabel(httpconsent.warningText(False))
+        self.httpWarningLabel.setWordWrap(True)
+        _tint(self.httpWarningLabel, "warn")
+        self.httpWarningLabel.setVisible(False)
+        self.layout.addWidget(self.httpWarningLabel)
+
         self.loginStatus = _caption("")
         self.loginStatus.setVisible(False)
         self.layout.addWidget(self.loginStatus)
@@ -1111,6 +1149,42 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.serverLabel.setVisible(bool(on))
         self.serverEdit.setVisible(bool(on))
         self.changeServerButton.setVisible(not on)
+        self._updateHttpControls()
+
+    def _serverText(self):
+        return self.serverEdit.text.strip() or DEFAULT_SERVER_URL
+
+    def _updateHttpControls(self):
+        """The forget control shows only for a confirmed http server, in the server
+        settings (D76)."""
+        if not hasattr(self, "forgetHttpButton"):
+            return
+        self.forgetHttpButton.setVisible(
+            not self.serverEdit.isHidden()
+            and httpconsent.isConfirmed(self._settings(), self._serverText()))
+
+    def _onServerTextChanged(self, _text=None):
+        # A confirm shown for one address does not carry over to another.
+        self.httpConfirmBox.setVisible(False)
+        self._updateHttpControls()
+
+    def _onStayToggled(self, on):
+        self.httpConfirmLabel.setText(httpconsent.confirmText(bool(on)))
+
+    def onConfirmHttp(self):
+        """The user read the http warning and confirmed: remember it, then log in."""
+        httpconsent.confirm(self._settings(), self._serverText())
+        self.httpConfirmBox.setVisible(False)
+        self._updateHttpControls()
+        self.onLogin()
+
+    def onCancelHttp(self):
+        self.httpConfirmBox.setVisible(False)
+        self._loginMessage("")
+
+    def onForgetHttp(self):
+        httpconsent.forget(self._settings(), self._serverText())
+        self._updateHttpControls()
 
     def onChangeServer(self):
         self._setServerShown(True)
@@ -1125,13 +1199,20 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.onLogin()
 
     def onLogin(self):
-        server = self.serverEdit.text.strip() or DEFAULT_SERVER_URL
+        server = self._serverText()
         username = self.userEdit.text.strip()
         if not username:
             self._loginMessage("Enter your username.")
             return
         if self._busyWithWork():
             return
+        if httpconsent.needsConfirmation(self._settings(), server):
+            # D76: nothing is sent until the user confirms; the password stays typed.
+            self._onStayToggled(self.stayLoggedInCheck.checked)
+            self.httpConfirmBox.setVisible(True)
+            self._loginMessage("")
+            return
+        self.httpConfirmBox.setVisible(False)
         password = self.passwordEdit.text
         self.passwordEdit.setText("")
         stay = bool(self.stayLoggedInCheck.checked)
@@ -1180,6 +1261,10 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.serverEdit.setText(saved["serverUrl"])
         self._setServerShown(saved["serverUrl"].strip().rstrip("/") != DEFAULT_SERVER_URL)
         self.userEdit.setText(saved["login"])
+        if httpconsent.needsConfirmation(settings, saved["serverUrl"]):
+            # D76: its confirmation was forgotten; a password login asks again.
+            self._loginMessage(httpconsent.AUTO_LOGIN_NEEDS_CONFIRM)
+            return
         self._loginMessage("Logging in as {}...".format(saved["login"] or "you"))
         recorded = savedlogin.RecordedSettings.copyOf(settings, savedlogin.SAVED_LOGIN_KEYS)
         logic = self.logic
@@ -1213,7 +1298,12 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
             " (saved login on this computer)" if saved else ""))
         self.loginForm.setVisible(False)
         self.accountRow.setVisible(True)
-        self.forgetButton.setVisible(savedlogin.hasSavedLogin(self._settings()))
+        hasSaved = savedlogin.hasSavedLogin(self._settings())
+        self.forgetButton.setVisible(hasSaved)
+        plainHttp = bool(self.logic.client) and httpconsent.isPlainHttp(
+            self.logic.client.serverUrl)
+        self.httpWarningLabel.setText(httpconsent.warningText(hasSaved))
+        self.httpWarningLabel.setVisible(plainHttp)
         self.noAccessLabel.setVisible(not self.logic.hasAccess)
         if self.logic.hasAccess:
             blocked = self.logic.moduleBlockedReason()
@@ -1253,8 +1343,10 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.logic.disconnect()
         self.loginForm.setVisible(True)
         self.accountRow.setVisible(False)
+        self.httpWarningLabel.setVisible(False)
         self.noAccessLabel.setVisible(False)
         self._loginMessage("")
+        self._updateHttpControls()
         self._shownEntries = []
         self._fillModelTable()
         self._updateEnabled()
@@ -2088,6 +2180,7 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         blocked = bool(self.logic.moduleBlockedReason()) if access else False
         blocked = blocked or bool(self.logic.pythonBlockedReason())
         self.loginButton.setEnabled(not busy)
+        self.httpConfirmButton.setEnabled(not busy)
         self.workArea.setVisible(access)
         self.modelTable.setEnabled(access and not busy)
         self.refreshButton.setEnabled(access and not busy)

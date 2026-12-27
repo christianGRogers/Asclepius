@@ -42,7 +42,7 @@ NOT_AN_INFERENCE_USER = "not_an_inference_user"
 NO_SUCH_MODEL = "no_such_model"
 #: The client's own code for a download the user cancelled (the ``.part`` is kept).
 CANCELLED = "cancelled"
-#: The client's own code for a server address that is not https (or local http).
+#: The client's own code for a server address that is neither https nor http.
 INSECURE_URL = "insecure_url"
 #: The client's own code for a redirect, which is never followed.
 REDIRECTED = "redirected"
@@ -87,15 +87,17 @@ class InferenceError(RuntimeError):
         return self.code == NOT_AN_INFERENCE_USER
 
 
-#: Hosts that may be reached over plain http: this computer only (the self-test's
-#: fake server). Anything else would send the password and tokens in clear.
-LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+#: Schemes a server address may use. Plain http is allowed for any host (D76); the
+#: panel asks before the first login to such a server and warns while logged in.
+SCHEMES = ("https", "http")
 
 
 def normalizeServerUrl(serverUrl: Optional[str]) -> str:
     """``"janus.example.com/"`` -> ``"https://janus.example.com/api/v1"``.
 
-    Raises ``InferenceError`` for anything but https, except http to this computer.
+    An address without a scheme gets ``https://``. ``http://`` is kept as typed, for
+    any host (D76). Raises ``InferenceError`` (``INSECURE_URL``) for any other
+    scheme, or for an address without a host.
     """
     url = (serverUrl or "").strip() or DEFAULT_SERVER_URL
     if "://" not in url:
@@ -104,14 +106,23 @@ def normalizeServerUrl(serverUrl: Optional[str]) -> str:
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
-    if not host or scheme not in ("https", "http") or (
-            scheme == "http" and host not in LOCAL_HOSTS):
+    if not host or scheme not in SCHEMES:
         raise InferenceError(
-            "The server address must start with https://. Plain http would send your "
-            "password unprotected, so it is not used.", code=INSECURE_URL)
+            "The server address must start with https:// (or http://).",
+            code=INSECURE_URL)
     if not url.endswith("/api/v1"):
         url += "/api/v1"
     return url
+
+
+def isPlainHttp(serverUrl: Optional[str]) -> bool:
+    """Whether the address, once normalized, is plain http (unencrypted).
+    False for an address ``normalizeServerUrl`` refuses."""
+    try:
+        url = normalizeServerUrl(serverUrl)
+    except InferenceError:
+        return False
+    return urlsplit(url).scheme.lower() == "http"
 
 
 def refusalCode(body: Any) -> Optional[str]:

@@ -28,8 +28,16 @@ When a newer release is out, a banner at the top of the panel offers
 ## Log in
 
 - The server is `https://janus.bradensbay.com`. **Change server** under the form
-  sets another one. It must start with `https://`: plain `http://` would send
-  your password unprotected, so it is refused (except to this computer).
+  sets another one. An address typed without `https://` or `http://` gets
+  `https://`.
+- A plain `http://` server is allowed (D76), but nothing is encrypted: your
+  password and the session token can be read by anyone on the same network.
+  Before the first login to an http server the panel says so and asks you to
+  confirm; the answer is remembered for that server, and **Forget the http
+  confirmation for this server** (under the server address) asks again next time.
+  While logged in over http the panel shows "Not encrypted: this server uses
+  http". With **Stay logged in on this computer**, the saved login is sent
+  unencrypted too.
 - Log in with your Girder username and password.
 - Only members of the `inference-users` group can use models. Anyone else sees
   "You don't have access to models". Ask the project lead to add your account.
@@ -121,7 +129,7 @@ code. So, besides the sha256 checks, the module:
 | Could not reach the server | Check your internet connection. A saved login is kept and works once you are online. |
 | Saved login expired | The key was deleted or revoked. Log in with your password. |
 | Not usable: needs a newer Inference Engine | Update the module (banner or **Check for updates**). |
-| The server address must start with https:// | Type the address with `https://`. |
+| The server address must start with https:// (or http://) | Type the address with `https://` (or `http://`). |
 | The server needs Inference Engine X or newer | Update the module. Run stays off until you do. |
 | Download failed or paused | Press **Run** again: the download continues where it stopped. |
 | This model's files are damaged or incomplete | A file failed its check (which one is under **Details**). For a new download, press **Run** to try again. For a downloaded model, delete it under **Downloaded models** first. If it happens again, tell the project lead. |

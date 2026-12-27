@@ -360,13 +360,33 @@ def test_the_api_key_never_goes_in_a_url(server):
     assert all(key not in r["path"] for r in server.requests)
 
 
+@pytest.mark.parametrize("url, expected", [
+    ("http://janus.bradensbay.com", "http://janus.bradensbay.com/api/v1"),
+    ("http://10.0.0.5:8080/", "http://10.0.0.5:8080/api/v1"),
+    ("HTTP://Lab-Server.example.org/api/v1", "HTTP://Lab-Server.example.org/api/v1"),
+])
+def test_plain_http_is_accepted_for_any_host(url, expected):
+    """D76: http for any host, kept as typed; the panel confirms and warns."""
+    assert ic.normalizeServerUrl(url) == expected
+    assert ic.isPlainHttp(url)
+    assert InferenceClient(url).serverUrl == expected
+
+
+def test_an_address_without_a_scheme_gets_https():
+    assert ic.normalizeServerUrl("lab.example.org:8080") == "https://lab.example.org:8080/api/v1"
+    assert not ic.isPlainHttp("lab.example.org")
+    assert not ic.isPlainHttp("")  # the default, janus over https
+    assert not ic.isPlainHttp("https://janus.bradensbay.com")
+
+
 @pytest.mark.parametrize("url", [
-    "http://janus.bradensbay.com", "http://10.0.0.5:8080", "ftp://janus.bradensbay.com",
-    "http://", "https://"])
-def test_plain_http_is_refused_except_to_this_computer(url):
+    "ftp://janus.bradensbay.com", "file:///etc/passwd", "ws://10.0.0.5", "http://",
+    "https://"])
+def test_other_schemes_and_hostless_addresses_are_refused(url):
     with pytest.raises(InferenceError) as info:
         ic.normalizeServerUrl(url)
     assert info.value.code == ic.INSECURE_URL
+    assert not ic.isPlainHttp(url)
     with pytest.raises(InferenceError):
         InferenceClient(url)
 

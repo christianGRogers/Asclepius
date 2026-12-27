@@ -202,6 +202,7 @@ REQUIRED = (
     "InferenceEngineLib/__init__.py",
     "InferenceEngineLib/client.py",
     "InferenceEngineLib/savedlogin.py",
+    "InferenceEngineLib/httpconsent.py",
     "InferenceEngineLib/manifest.py",
     "InferenceEngineLib/modelcache.py",
     "InferenceEngineLib/decoders.py",

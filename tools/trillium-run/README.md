@@ -387,6 +387,7 @@ narrow as the real text. `answer` is `push` or one digit. To test it without log
   `install.sh` writes. Until #439 they were 60 s and 10: see "Why it died after 10–12 minutes" below.
 - **`trillium-login --status`** prints `Up since <time> (<age>)` or `Down`. Each `trillium-run` log line has
   `master_age_s`, the master's age when the call ran.
+- **A dead master's socket is cleared before each open** (#492): `trillium-login` and `--push` remove the control socket only if its master does not answer (`ssh -O check` fails and a connect is refused), stop an orphan `ssh -fNM` they started that holds no socket, and note both in `master.log`; `--status` shows such a socket as `Down (stale socket from <time>)`. A manual `trillium-login` waits out an agent's push in progress (exit 2).
 - **It does not depend on your terminal.** `ssh -f` forks the master into its own session after Duo, so closing
   the terminal you ran `trillium-login` in does not close it.
 - **What drops it:** Windows sleep or hibernate, a reboot, `wsl --shutdown`, or the network failing for longer

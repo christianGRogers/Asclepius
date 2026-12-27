@@ -67,8 +67,16 @@ PINS: Dict[str, Tuple[str, str]] = {
 MARKER = ".inference-engine-pin"
 #: The archive's top folder (python-build-standalone ``install_only`` layout).
 ARCHIVE_TOP = "python"
-#: Roughly what the download is, for the Set up text.
+#: Roughly what the download is, for the Set up text and its time-left estimate (D75).
 DOWNLOAD_MB = 35
+#: Typical seconds to check and unpack it, and to make the venv (D75, #485).
+UNPACK_S = 15
+VENV_S = 20
+
+#: ``install``'s steps, as ``stage(key)`` names them and Set up shows them (D75).
+STEP_DOWNLOAD = "python-download"
+STEP_UNPACK = "python-unpack"
+STEP_VENV = "python-venv"
 
 #: Variables Slicer's launcher sets for its own Python, or that point a Python elsewhere.
 #: The module's Python, pip and the worker run without them.
@@ -544,13 +552,33 @@ def _lastLine(text: str) -> str:
     return lines[-1] if lines else "no output"
 
 
+def setupSteps() -> list:
+    """Set up's steps for installing this Python (``setupsteps.Step``, D75)."""
+    from . import setupsteps
+
+    kept = "the Python download so far (it resumes)"
+    return [
+        setupsteps.Step(STEP_DOWNLOAD, "downloading Python %s for models" % PYTHON_VERSION,
+                        downloadBytes=DOWNLOAD_MB * setupsteps.MB, kept=kept,
+                        singleFile=True),
+        setupsteps.Step(STEP_UNPACK, "checking and unpacking Python", workSeconds=UNPACK_S,
+                        kept="the checked Python download"),
+        setupsteps.Step(STEP_VENV, "creating the Python environment", workSeconds=VENV_S,
+                        kept="the unpacked Python"),
+    ]
+
+
 def install(root: Optional[str] = None, log: Optional[LogFn] = None,
             progress: Optional[Callable[[int, int], None]] = None,
             cancelled: Optional[Callable[[], bool]] = None, key: Optional[str] = None,
-            opener: Optional[Callable] = None, runCmd: Optional[RunCmd] = None) -> str:
+            opener: Optional[Callable] = None, runCmd: Optional[RunCmd] = None,
+            stage: Optional[Callable[[str], None]] = None) -> str:
     """Download, check, unpack and make the venv, skipping whatever is already done.
-    Returns the venv's interpreter. Raises ``StandaloneError``."""
+    Returns the venv's interpreter. Raises ``StandaloneError``. ``stage(key)`` is told
+    each step as it starts (``STEP_DOWNLOAD``, ``STEP_UNPACK``, ``STEP_VENV``); a step
+    already done is not announced."""
     log = log or (lambda s: None)
+    stage = stage or (lambda k: None)
     pin = pinFor(key)
     if pin is None:
         raise StandaloneError("There is no Python for models for this computer (%s %s): "
@@ -562,12 +590,18 @@ def install(root: Optional[str] = None, log: Optional[LogFn] = None,
         return layout.venvPython()
     os.makedirs(layout.root, exist_ok=True)
     if not layout.unpacked():
+        if not os.path.isfile(layout.archive):
+            stage(STEP_DOWNLOAD)
         download(pin, layout, log, progress, cancelled, opener)
+        stage(STEP_UNPACK)
         unpack(pin, layout, log, cancelled)
         try:
             os.remove(layout.archive)  # unpacked and marked: the archive is not needed
         except OSError:
             pass
+    if cancelled is not None and cancelled():
+        raise Cancelled()
+    stage(STEP_VENV)
     return makeVenv(pin, layout, log, runCmd)
 
 

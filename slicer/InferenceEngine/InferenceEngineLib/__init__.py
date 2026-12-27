@@ -6,13 +6,17 @@ one ``sys.path``: a generic name would shadow, or be shadowed by, another module
 
 * ``client``: Girder login and the inference routes (``InferenceClient``);
 * ``savedlogin``: "Stay logged in on this computer" (D62);
+* ``httpconsent``: the per-server confirmation for a plain http server (D76);
 * ``manifest``: ``model.json`` and the model list;
 * ``modelcache``: the local cache (resumable download, sha256 checks);
 * ``decoders``, ``device``, ``runner``, ``predict_worker``: decoding, CPU/GPU, and
   the separate nnU-Net process;
-* ``updater``: the module's own update check and install.
+* ``updater``: the module's own update check and install;
+* ``standalone``, ``setupsteps``: the module's own Python on Slicer 5.8, and Set up's
+  steps and time left (D74, D75).
 
-Only the first four are imported here; the widget imports the others itself.
+Only ``client``, ``manifest`` and ``modelcache`` are imported here; the widget
+imports the others itself.
 
 ``modelcache`` also uses the shared ``inference_bundle`` package (the pickle scan of
 #444 PM decision 2), found the two ways SegQueue14 finds ``segqueue``:

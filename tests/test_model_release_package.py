@@ -291,15 +291,15 @@ def _manifest():
     return spec.manifest_from_toml(conf, files, RELEASED)
 
 
-D71_LICENSE = ("Research use only, not for clinical use. Shared only with approved Inference "
-               "Engine users (D70). Trained on ImageCAS data; use is subject to the ImageCAS "
-               "dataset terms.")
+# D75 (#486), amending D71: no dataset named in the license.
+D75_LICENSE = ("Research use only, not for clinical use. Shared only with approved Inference "
+               "Engine users.")
 
 
 def test_janus0_toml_is_valid_licensed_and_names_the_ja6_exception():
     conf = spec.load_toml(REPO / "models" / "janus0.toml")
     assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
-    assert conf["decode"] == "argmax" and conf["license"] == D71_LICENSE
+    assert conf["decode"] == "argmax" and conf["license"] == D75_LICENSE
     assert conf["ledger"]["ja6_exception"] == "D67"
     assert release_guard.ja6_exception(conf) == "D67"
     assert _manifest()["dataset"] == "Dataset715_ICX4"
@@ -313,14 +313,14 @@ def _manifest_1l():
 
 
 def test_janus1l_toml_is_d69s_model():
-    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35, module 0.2.0; D71's license (D73)."""
+    """D69 (#464): folds 0 and 1, fg_threshold at t_C = 0.35, module 0.2.0; D75's license (#486)."""
     conf = spec.load_toml(REPO / "models" / "janus1l.toml")
     assert conf["labels"] == {"1": "LM", "2": "LAD", "3": "LCx", "4": "RCA"}
     assert conf["model"]["folds"] == [0, 1] and conf["model"]["nnunet_version"] == "2.8.1"
     assert conf["model"]["dataset"] == "Dataset718_Janus1L"
     assert conf["model"]["trainer"] == "nnUNetTrainer_janus1l"
     assert conf["decode"] == "fg_threshold" and conf["decode_params"] == {"t": 0.35}
-    assert conf["min_module_version"] == "0.2.0" and conf["license"] == D71_LICENSE
+    assert conf["min_module_version"] == "0.2.0" and conf["license"] == D75_LICENSE
     man = _manifest_1l()
     assert man["decode_params"] == {"t": 0.35} and list(man) == list(spec.MANIFEST_KEYS)
     assert sorted(f for f in man["files"] if f.endswith(".pth")) == [
@@ -638,3 +638,88 @@ def test_toml_rejects_bad_exception_forms(model):
         model["toml"].write_text(TOML + line)
         with pytest.raises(spec.SpecError, match=match):
             spec.load_toml(model["toml"])
+
+
+# --- #480: [ledger] predict_only (Dataset 718: the 620 + the locked 100) --------------------------
+
+def _d45_split():
+    return json.loads((REPO / "configs" / "janus1" / "split-2026-11.json").read_text())
+
+
+def _janus1l_shaped(m, train=None, num_training=None):
+    """Dataset 718's shape: a ledger of the D45 620 (two identical folds, val = 10 of them) and a
+    dataset.json whose numTraining also counts the locked 100."""
+    sp = _d45_split()
+    train = sorted(sp["train620"]) if train is None else train
+    entry = {"train": train, "val": train[:10]}
+    m["splits"].write_text(json.dumps([entry, entry]))
+    (m["td"] / "dataset.json").write_text(json.dumps(
+        {"labels": {"background": 0, "LM": 1, "LAD": 2},
+         "numTraining": len(set(train)) + 100 if num_training is None else num_training}))
+    return _as_model(m, "janus1l", 'ja6_exception = "D69"\nfine_tuned_from = "janus0"\n'
+                                   'predict_only = "locked100"\n')
+
+
+def _package_1l(m, toml):
+    return pk.package("janus1l", results=m["results"], out=m["out"], toml=toml,
+                      released_at=RELEASED, log=lambda *a: None)
+
+
+def test_janus1l_shaped_dataset_packages_and_logs_the_predict_only_list(model):
+    toml = _janus1l_shaped(model)
+    _package_1l(model, toml)
+    log = json.loads((model["out"] / "janus1l-0.1.0.package.json").read_text())
+    assert log["predict_only"] == {
+        "list": "locked100", "count": 100, "ids_sha256": pk.LOCKED100_SHA256,
+        "split": "configs/janus1/split-2026-11.json",
+        "split_sha256": "19b832fee023986e1dc64b724fbf218fce71942b7f3908f5ae110388ca1b4dd3"}
+    assert log["guard"]["identifiers"] == 620
+
+
+def test_janus1l_ledger_with_a_locked_case_refused(model):
+    sp = _d45_split()
+    train = sorted(sp["train620"])[1:] + [sorted(sp["locked100"])[0]]
+    toml = _janus1l_shaped(model, train=train, num_training=720)
+    with pytest.raises(pk.PackageError, match="1 locked100 case.*prediction only"):
+        _package_1l(model, toml)
+    assert not list(model["out"].glob("*.zip"))
+
+
+@pytest.mark.parametrize("n", [620, 719, 721])
+def test_janus1l_wrong_count_still_refused(model, n):
+    toml = _janus1l_shaped(model, num_training=n)
+    with pytest.raises(pk.PackageError, match=f"720 in all.*numTraining = {n}"):
+        _package_1l(model, toml)
+
+
+def test_without_predict_only_count_is_unchanged(model):
+    """Janus 0 (no predict_only): the 620 + 100 count is refused; the ledger alone must match."""
+    toml = _janus1l_shaped(model)
+    toml.write_text(toml.read_text().replace('predict_only = "locked100"\n', ""))
+    with pytest.raises(pk.PackageError, match="names 620 cases.*numTraining = 720"):
+        _package_1l(model, toml)
+
+
+@pytest.mark.parametrize("value", ['"locked20"', '"val80"', "100", '["locked100"]'])
+def test_predict_only_is_a_closed_set(model, value):
+    model["toml"].write_text(TOML + f"predict_only = {value}\n")
+    with pytest.raises(spec.SpecError, match="predict_only"):
+        spec.load_toml(model["toml"])
+
+
+def test_predict_only_refuses_a_changed_split(model, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "configs" / "janus1").mkdir(parents=True)
+    sp = _d45_split()
+    (repo / "configs" / "janus1" / "split-2026-11.json").write_text(json.dumps(sp))
+    with pytest.raises(pk.PackageError, match="not the pinned D45 split"):
+        pk.predict_only_list({"ledger": {"predict_only": "locked100"}}, repo)
+    assert pk.predict_only_list({"ledger": {}}, repo) is None
+
+
+def test_janus1l_toml_names_the_locked100_as_predict_only():
+    conf = spec.load_toml(REPO / "models" / "janus1l.toml")
+    assert conf["ledger"]["predict_only"] == "locked100"
+    held = pk.predict_only_list(conf, REPO)
+    assert held["count"] == 100 and held["ids_sha256"] == pk.LOCKED100_SHA256
+    assert "predict_only" not in spec.load_toml(REPO / "models" / "janus0.toml")["ledger"]

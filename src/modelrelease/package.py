@@ -15,7 +15,8 @@ file; a checkpoint the shared pickle scan refuses; a training
 ledger that is missing, names a refused case (D71: a JA6 case only with the JA6 exception, for
 janus0 and models fine-tuned from it; the cases it let through go in the package log), or is
 not this model's (its dataset folder, and its case count against ``dataset.json``'s
-``numTraining``); TOML ``labels`` that differ from the
+``numTraining``: with ``[ledger] predict_only``, the ledger plus that pinned list, disjoint from
+it, #480); TOML ``labels`` that differ from the
 model's own ``dataset.json`` (D68, the same match the server and the module check); a version
 that already exists (its git tag, or a bundle already in ``--out``). Each file is read once,
 hashed as it is written. The zip is written to a ``.partial`` file and renamed only once it
@@ -142,10 +143,57 @@ def scan_checkpoints(sources: Dict[str, Path], log=print) -> None:
         log(f"pickle scan: {arc} passed")
 
 
-def check_ledger_is_this_models(conf: Dict[str, Any], ledger: Path, names, sources) -> None:
+#: ``[ledger] predict_only = "locked100"`` (#480): the D45 split file and the sha256 of its
+#: sorted locked-100 ids (F0-r2 line 2, as ``trillium/janus1f/lib/janus1f/pins.py``).
+SPLIT_RELPATH = Path("configs") / "janus1" / "split-2026-11.json"
+LOCKED100_SHA256 = "bbd9c687818956e2d5664b06fd8c8bd02ddb031e9b9d08036d59cc0e1a4d5895"
+
+
+def ids_sha256(ids) -> str:
+    """The split pins' form: sha256 of the sorted ids joined by newlines (F0-r2)."""
+    return sha256("\n".join(sorted(ids)).encode()).hexdigest()
+
+
+def predict_only_list(conf: Dict[str, Any], repo: Path) -> Optional[Dict[str, Any]]:
+    """The pinned list ``[ledger] predict_only`` names, checked against its pins, or None when
+    the TOML names none (Janus 0). Today only ``locked100``: the D45 split's locked 100
+    (``janus1f.split.load()``'s), the file pinned by its sha256 and the ids by theirs."""
+    which = (conf.get("ledger") or {}).get("predict_only")
+    if which is None:
+        return None
+    if which not in spec.PREDICT_ONLY_LISTS:  # load_toml refuses it first; kept for direct calls
+        raise PackageError(f"[ledger] predict_only = {which!r} is not one of "
+                           f"{', '.join(spec.PREDICT_ONLY_LISTS)}")
+    from segtrain.nnunet_ext.janus1f_rules import SPLIT_SHA256
+
+    path = Path(repo) / SPLIT_RELPATH
+    try:
+        raw = path.read_bytes()
+    except OSError as e:
+        raise PackageError(f"[ledger] predict_only = {which!r}: cannot read {path} ({e})") from None
+    if sha256(raw).hexdigest() != SPLIT_SHA256:
+        raise PackageError(f"{path} is not the pinned D45 split (sha256 {SPLIT_SHA256[:8]}...)")
+    try:
+        ids = sorted(json.loads(raw.decode("utf-8"))[which])
+    except (ValueError, KeyError, TypeError) as e:
+        raise PackageError(f"{path}: no list {which!r} ({e})") from None
+    digest = ids_sha256(ids)
+    if len(ids) != 100 or len(set(ids)) != 100 or digest != LOCKED100_SHA256:
+        raise PackageError(f"{path}: {which} is not the pinned 100 (ids sha256 "
+                           f"{LOCKED100_SHA256[:8]}...)")
+    return {"list": which, "count": len(ids), "ids_sha256": digest, "split": str(SPLIT_RELPATH),
+            "split_sha256": SPLIT_SHA256, "ids": ids}
+
+
+def check_ledger_is_this_models(conf: Dict[str, Any], ledger: Path, names, sources,
+                                predict_only: Optional[Dict[str, Any]] = None) -> None:
     """The training ledger belongs to the model being packaged: its folder is ``[model]
     dataset`` and it names exactly ``numTraining`` cases (the trainer folder's dataset.json).
-    So a guard pass on some other model's ledger cannot let a sealed case through."""
+    So a guard pass on some other model's ledger cannot let a sealed case through.
+
+    With ``predict_only`` (:func:`predict_only_list`, #480) the dataset also holds that list for
+    prediction only: the ledger names none of it, and ``numTraining`` is the ledger's count plus
+    the list's."""
     dataset = conf["model"]["dataset"]
     if ledger.parent.name != dataset:
         raise PackageError(f"training ledger {ledger} is not in a {dataset} folder; it must be "
@@ -157,9 +205,21 @@ def check_ledger_is_this_models(conf: Dict[str, Any], ledger: Path, names, sourc
         raise PackageError(f"{ds_json}: cannot read numTraining ({e})") from None
     if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
         raise PackageError(f"{ds_json}: no numTraining; the ledger cannot be checked against it")
-    if len(names) != n:
-        raise PackageError(f"training ledger {ledger} names {len(names)} cases, but {ds_json} "
-                           f"says numTraining = {n}: it is not this model's ledger")
+    if predict_only is None:
+        if len(names) != n:
+            raise PackageError(f"training ledger {ledger} names {len(names)} cases, but {ds_json} "
+                               f"says numTraining = {n}: it is not this model's ledger")
+        return
+    which, held = predict_only["list"], set(predict_only["ids"])
+    hit = sorted(set(names) & held)
+    if hit:
+        raise PackageError(f"refusing to package: training ledger {ledger} names {len(hit)} "
+                           f"{which} case(s), which are prediction only: {', '.join(hit[:5])}"
+                           + (", ..." if len(hit) > 5 else ""))
+    if len(names) + len(held) != n:
+        raise PackageError(f"training ledger {ledger} names {len(names)} cases and {which} holds "
+                           f"{len(held)} ({len(names) + len(held)} in all), but {ds_json} says "
+                           f"numTraining = {n}: it is not this model's ledger")
 
 
 def check_labels_match(conf: Dict[str, Any], sources) -> None:
@@ -285,7 +345,8 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
     exception = release_guard.ja6_exception(conf, root=repo)
     checked = release_guard.refuse_trained_on_sealed(names, root=repo, ja6_exception=exception,
                                                      model=name)
-    check_ledger_is_this_models(conf, ledger, names, sources)
+    held = predict_only_list(conf, repo)
+    check_ledger_is_this_models(conf, ledger, names, sources, predict_only=held)
     check_labels_match(conf, sources)
     if exception:
         log(f"release guard: JA6 exception {exception} (D71) let through "
@@ -295,6 +356,9 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
     else:
         log(f"release guard: {checked['identifiers']} training identifiers in {ledger}, none "
             "refused")
+    if held:
+        log(f"ledger: {len(names)} training cases + {held['count']} {held['list']} cases held "
+            f"for prediction only (ids sha256 {held['ids_sha256']}) = numTraining")
     scan_checkpoints(sources, log=log)
 
     out.mkdir(parents=True, exist_ok=True)
@@ -323,6 +387,8 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
               "ledger": str(ledger), "results": str(results),
               "sources": {k: str(v) for k, v in sources.items()}, "guard": checked,
               "ja6_exception": checked["ja6_exception"],
+              "predict_only": ({k: v for k, v in held.items() if k != "ids"} if held
+                               else None),
               "packaged_at": now_utc()}
     (out / f"{name}-{version}.package.json").write_text(json.dumps(record, indent=2) + "\n",
                                                         encoding="utf-8")

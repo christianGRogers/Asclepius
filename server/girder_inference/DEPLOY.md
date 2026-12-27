@@ -180,6 +180,10 @@ repeated `name@version` answers 409 `duplicate_release`. The check
 Registering takes the file with any `file_id`, whoever uploaded it, and moves its item
 out of its folder into `Models`: that is an admin's power, so check the id.
 
+`GET $G/inference/files/<file id>/sha256` (admins, 0.2.0, #482) answers `{file_id, size, sha256}`, hashed
+from the assetstore. `model-release upload` calls it before reusing a file it uploaded earlier, so a corrupt
+upload is caught before registering. It reads the whole file and changes nothing.
+
 To deprecate a version or change its notes, `PUT $G/inference/models/<name>/<version>`
 with a JSON body `{"status": "deprecated", "notes": "..."}` (either key alone is fine).
 Deprecation is one-way, and nothing else about a release changes. Nothing is deleted.

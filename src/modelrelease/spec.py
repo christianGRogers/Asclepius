@@ -73,7 +73,11 @@ TOML_KEYS = {"name", "version", "title", "description", "decode", "decode_params
              "ledger", "card"}
 TOML_MODEL_KEYS = {"nnunet_version", "dataset", "trainer", "plans", "configuration", "folds",
                    "checkpoint"}
-TOML_LEDGER_KEYS = {"splits", "ja6_exception", "fine_tuned_from"}
+TOML_LEDGER_KEYS = {"splits", "ja6_exception", "fine_tuned_from", "predict_only"}
+#: ``[ledger] predict_only``: the pinned lists a dataset may hold for prediction only, in no fold
+#: (#480: Dataset 718 holds the locked 100 of D45). A closed set; each names a list the
+#: repository pins (``modelrelease.package.predict_only_list``), never a count.
+PREDICT_ONLY_LISTS = ("locked100",)
 #: ``[ledger] ja6_exception``: a decision number (D71: the decision that allowed it).
 DECISION_RE = re.compile(r"D[1-9]\d*")
 TOML_CARD_KEYS = {"intended_use", "training_data", "limitations", "evaluation"}
@@ -236,6 +240,10 @@ def load_toml(path) -> Dict[str, Any]:
         _str(ledger, "ja6_exception", f"{where} [ledger]", DECISION_RE)
     if "fine_tuned_from" in ledger:
         _str(ledger, "fine_tuned_from", f"{where} [ledger]", NAME_RE)
+    if "predict_only" in ledger:
+        _need(ledger["predict_only"] in PREDICT_ONLY_LISTS,
+              f"{where} [ledger]: 'predict_only' must be one of {', '.join(PREDICT_ONLY_LISTS)} "
+              f"(a pinned list), not {ledger['predict_only']!r}")
     card = conf.get("card", {})
     _need(isinstance(card, dict), f"{where}: [card] must be a table")
     _no_unknown(card, TOML_CARD_KEYS, f"{where} [card]")

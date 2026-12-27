@@ -4,7 +4,7 @@ A 3D Slicer module that runs a released Bradensbay model on a CT, **on your own
 computer**. The CT never leaves the computer: the module downloads the model and
 runs it locally. It never uploads an image.
 
-The contract it follows is issue #444 (D66). The module is version 0.3.0.
+The contract it follows is issue #444 (D66). The module is version 0.4.0.
 
 ## Install
 
@@ -28,8 +28,16 @@ When a newer release is out, a banner at the top of the panel offers
 ## Log in
 
 - The server is `https://janus.bradensbay.com`. **Change server** under the form
-  sets another one. It must start with `https://`: plain `http://` would send
-  your password unprotected, so it is refused (except to this computer).
+  sets another one. An address typed without `https://` or `http://` gets
+  `https://`.
+- A plain `http://` server is allowed (D76), but nothing is encrypted: your
+  password and the session token can be read by anyone on the same network.
+  Before the first login to an http server the panel says so and asks you to
+  confirm; the answer is remembered for that server, and **Forget the http
+  confirmation for this server** (under the server address) asks again next time.
+  While logged in over http the panel shows "Not encrypted: this server uses
+  http". With **Stay logged in on this computer**, the saved login is sent
+  unencrypted too.
 - Log in with your Girder username and password.
 - Only members of the `inference-users` group can use models. Anyone else sees
   "You don't have access to models". Ask the project lead to add your account.
@@ -108,8 +116,25 @@ code. So, besides the sha256 checks, the module:
 - **Intel Macs cannot run models.** Loading a model safely needs PyTorch 2.4 or newer
   (see [Why the checkpoint is scanned](#why-the-checkpoint-is-scanned)), and PyTorch
   stopped at 2.2 for Intel Macs. The device line says so and offers no **Set up**.
-- Setting up downloads about 2 GB and can take several minutes. Its output is
-  under **Details**.
+- **How long Set up takes** (D75). Before you start, the button says about how
+  long (for example "Set up (about 9 to 25 min)"), and its tooltip and the
+  confirmation add how much it downloads: about 3 GB with an NVIDIA GPU, about
+  400 MB without, plus 35 MB for Slicer 5.8's own Python. While it runs the panel
+  shows its steps, with the done ones ticked and the time each took, the one
+  running and the ones left, for example "Step 4 of 5: PyTorch for NVIDIA GPU
+  (CUDA 12.6). Downloading 1.2 GB of about 2.9 GB, 8.4 MB/s. About 6 min left."
+  Downloads show their size and the measured speed. Steps that have nothing to
+  count (unpacking, creating the environment, pip installing) say "working..."
+  with the time so far and how long they usually take, never a made-up
+  percentage. The time left follows your connection's measured speed.
+- **When Set up ends** you are told even if the panel is not in view: in Slicer's
+  status bar, in a small window that does not block Slicer, and by the taskbar
+  or Dock. The panel keeps "Setup finished in N min. You can run models now."
+  If a step fails, the same places say which step and what to do; the full log
+  is under **Details**.
+- **Cancel** stops Set up and says what it keeps: the finished steps, the Python
+  download so far (it resumes), and the files pip finished downloading (pip's
+  cache). Press **Set up** to continue.
 - **macOS runs on the CPU**: PyTorch has no NVIDIA GPU support there.
 
 ## Troubleshooting
@@ -121,7 +146,7 @@ code. So, besides the sha256 checks, the module:
 | Could not reach the server | Check your internet connection. A saved login is kept and works once you are online. |
 | Saved login expired | The key was deleted or revoked. Log in with your password. |
 | Not usable: needs a newer Inference Engine | Update the module (banner or **Check for updates**). |
-| The server address must start with https:// | Type the address with `https://`. |
+| The server address must start with https:// (or http://) | Type the address with `https://` (or `http://`). |
 | The server needs Inference Engine X or newer | Update the module. Run stays off until you do. |
 | Download failed or paused | Press **Run** again: the download continues where it stopped. |
 | This model's files are damaged or incomplete | A file failed its check (which one is under **Details**). For a new download, press **Run** to try again. For a downloaded model, delete it under **Downloaded models** first. If it happens again, tell the project lead. |
@@ -129,6 +154,7 @@ code. So, besides the sha256 checks, the module:
 | NVIDIA GPU requested, but ... running on the CPU | PyTorch cannot use the GPU, or it has too little memory for this model. Install the GPU build of PyTorch, or run on the CPU. |
 | Models cannot run on a Mac with an Intel processor | PyTorch has no version for Intel Macs that loads models safely. Use a Mac with Apple silicon, or a Windows or Linux computer. |
 | This Slicer's Python is 3.9, too old to run models, and setting up the module's own Python failed | Slicer 5.8 only. The message says which step failed. Check your internet connection and press **Set up** again: it continues where it stopped. If the downloaded Python failed its check, it was deleted; press **Set up** to download it again, and if that repeats, tell the project lead. Or install Slicer 5.12, which needs no separate Python. |
+| Setup failed at step N (PyTorch ... or nnU-Net ...) | pip stopped. Open **Details** for its output, check your internet connection and press **Set up** again: the steps already finished are kept. If it fails again at the same step, send the project lead the text under **Details**. |
 | The run failed | Open **Details** for the last lines of nnU-Net's output. A run on the CPU can take many minutes, and a large CT needs plenty of memory. |
 
 ## For developers

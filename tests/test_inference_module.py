@@ -83,11 +83,11 @@ def _module_names(tree):
 # ------------------------------------------------------------------ structure
 
 
-def test_the_module_parses_and_is_version_0_3_0():
+def test_the_module_parses_and_is_version_0_4_0():
     tree = _tree()
     versions = [n.value.value for n in tree.body if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "__version__" for t in n.targets)]
-    assert versions == ["0.3.0"]
+    assert versions == ["0.4.0"]
 
 
 def test_its_title_is_inference_engine():
@@ -437,3 +437,41 @@ def test_on_slicer_58_models_run_in_the_modules_own_python():
     assert "self.logic.standaloneFailure()" in _segment(widget, "_updateDevice")
     assert "self.removePythonButton.setVisible(" in _segment(widget, "_updateEnabled")
     assert "confirmOkCancelDisplay" in _segment(widget, "onRemovePython")
+
+
+# ------------------------------------------------- D75: Set up's steps and finish
+
+
+def test_set_up_shows_steps_time_left_and_says_when_it_is_done():
+    """D75 (#485): Set up runs as named steps with the time left, and when it ends the
+    status bar, a popup that does not block Slicer and a message that stays in the panel
+    say so; failures name the step and the fix; Cancel works and says what is kept."""
+    widget = "InferenceEngineWidget"
+    run = _segment(widget, "_runInstall")
+    assert "setupsteps.SetupProgress(" in run and "setupsteps.PipOutput(" in run
+    assert "confirm and not slicer.util.confirmOkCancelDisplay(" in run
+    assert "self.cancelButton.setVisible(False)" not in run  # Cancel stays offered
+    finished = _segment(widget, "_installFinished")
+    for word in ("setup.finishedText()", "setup.cancelledText()", "setup.failedText(",
+                 "self._showSetupNote(", "self._notifySetup(", "SETUP_PIP_FIX"):
+        assert word in finished, word
+    notify = _segment(widget, "_notifySetup")
+    assert "slicer.util.showStatusMessage(" in notify
+    assert "box.setModal(False)" in notify and "box.show()" in notify
+    assert ".exec_()" not in notify and "Display(" not in notify  # nothing modal
+    refresh = _segment(widget, "_refreshSetup")
+    assert "setup.fraction()" in refresh and "self.progressBar.setRange(0, 0)" in refresh
+    cancel = _segment(widget, "onCancel")
+    assert "self._installStandaloneJob.cancel()" in cancel
+    assert "self._installProcess.kill()" in cancel
+    assert "self._refreshSetup()" in _segment(widget, "_onPoll")
+    assert "self._pipOutput.feed(" in _segment(widget, "_onInstallOutput")
+    pip = _segment(widget, "_runPipPlans")
+    assert "rawProgress=" in pip and "device.pipHasRawProgress(" in pip
+    assert "self._setup.start(key)" in _segment(widget, "_nextInstallCommand")
+    own = _segment(widget, "_installStandaloneThen")
+    assert "cancelled=job.cancelled" in own and "stage=setup.start" in own
+    assert "self._expectedText(" in _segment(widget, "_setupDescription")
+    assert "self.setupButton.setText(" in _segment(widget, "_updateDevice")
+    assert "except standalone.Cancelled:" in _segment("InferenceEngineLogic",
+                                                      "installStandalone")

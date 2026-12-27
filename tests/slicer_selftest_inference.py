@@ -24,7 +24,11 @@ does:
 * a run on a tiny volume with the stub runner (``INFERENCE_ENGINE_STUB_RUNNER=1``):
   ``predict_worker.py --stub`` in a real subprocess, polled to completion;
 * the result loaded as a segmentation with the manifest's labels and colours,
-  on the input's geometry; and no request sent the image anywhere.
+  on the input's geometry; and no request sent the image anywhere;
+* (installed module) Set up through the panel with a stubbed install (D75, #485): its
+  named steps while it runs, then "Setup finished in N min. You can run models now."
+  in the panel, the same in a popup that does not block Slicer, and a failure that
+  names its step.
 
 With ``INFERENCE_SELFTEST_INSTALLED=<folder>`` it tests the module Slicer loaded
 from that installed folder (the release zip unzipped and added under Additional
@@ -480,6 +484,81 @@ def run_panel(module, logic, cached, volume, server):
     httpconsent.forget(widget._settings(), server.url)
 
 
+_STUB_PIP = (
+    "import sys, time\n"
+    "print('Collecting fakepkg')\n"
+    "print('Downloading fakepkg-1.0-py3-none-any.whl (2.0 MB)')\n"
+    "for done in (0, 1000000, 2000000):\n"
+    "    print('Progress %d of 2000000' % done); sys.stdout.flush(); time.sleep(0.3)\n"
+    "print('Installing collected packages: fakepkg')\n"
+    "time.sleep(0.3)\n"
+    "print('Successfully installed fakepkg-1.0')\n"
+    "sys.exit(int(sys.argv[1]))\n")
+
+
+def run_setup_panel(module, logic):
+    """D75 (#485): Set up through the panel, with a stubbed install (a Python that prints
+    what pip prints, nothing installed): its steps show while it runs, and when it ends
+    the panel keeps "Setup finished in N min. You can run models now.", the status bar
+    and a popup that does not block Slicer say so; a failure names the step."""
+    import slicer
+
+    widget = slicer.util.getModuleWidget("InferenceEngine")
+    python = module.runner.defaultPythonExe()
+
+    class StubPlan(module.device.InstallPlan):
+        def commandLines(self, pythonExe, rawProgress=False):
+            return [[python, "-c", _STUB_PIP, self.args[0]]]
+
+    def plan(code):
+        return StubPlan("Install a stub package.", args=[str(code)], title="a stub package",
+                        stepKey="stub", downloadMB=2, installSeconds=1)
+
+    # Slicer's own Python and environment, also on Slicer 5.8 (no module Python here).
+    logic.workerPython = lambda: python
+    logic.workerEnv = lambda: None
+    try:
+        for code in (0, 3):
+            widget._runInstall([plan(code)], "stub", confirm=False)
+            check("Set up {}: the steps show while it runs".format(code),
+                  widget._setup is not None and widget._setup.running
+                  and not widget.setupStepsLabel.isHidden()
+                  and not widget.cancelButton.isHidden(), widget.runStatus.text)
+            deadline = time.time() + 60
+            seen = set()
+            while time.time() < deadline and widget._setup.running:
+                slicer.app.processEvents()
+                seen.add(widget.runStatus.text)
+                time.sleep(0.02)
+            check("  and it ends", not widget._setup.running, widget._setup.outcome)
+            check("  naming the step while it runs",
+                  any(t.startswith("Step 1 of 1: a stub package") for t in seen), seen)
+            note = widget.setupNote.text
+            title, text = widget._lastNotification or ("", "")
+            box = widget._setupNotice
+            if code == 0:
+                check("  the panel keeps the finished message", not widget.setupNote.isHidden()
+                      and note.startswith("Setup finished in")
+                      and note.endswith("You can run models now."), note)
+            else:
+                check("  a failure names the step and the fix in the panel",
+                      note.startswith("Setup failed at step 1 of 1 (a stub package)")
+                      and "exit code 3" in note and "Details" in note, note)
+            check("  and the notification says the same", text == note and title, title)
+            check("  in a popup that does not block Slicer", box is not None
+                  and not box.isModal() and box.isVisible(), box)
+    finally:
+        if widget._setupNotice is not None:
+            widget._setupNotice.close()
+        # The detection Set up starts at its end uses the stubbed Python: let it finish.
+        deadline = time.time() + 60
+        while time.time() < deadline and widget._deviceJob is not None:
+            slicer.app.processEvents()
+            time.sleep(0.02)
+        del logic.workerPython
+        del logic.workerEnv
+
+
 def run():
     module = _importModule()
     import inference_fake as fake
@@ -504,6 +583,7 @@ def run():
         volume = run_inference(module, logic, cached, deviceName)
         if os.environ.get("INFERENCE_SELFTEST_INSTALLED") and volume is not None:
             run_panel(module, logic, cached, volume, server)
+            run_setup_panel(module, logic)
         logic.cache.delete(cached.name, cached.version)
         check("a downloaded model can be deleted",
               not logic.cache.isReady(cached.name, cached.version))

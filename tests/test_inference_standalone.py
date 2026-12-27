@@ -420,3 +420,41 @@ def test_the_pins_match_the_release_checksums():
     for key in standalone.PINS:
         pin = standalone.pinFor(key)
         assert listed.get(pin.filename) == pin.sha256, pin.filename
+
+
+# ------------------------------------------------------------------ D75: steps for Set up
+
+
+def test_install_announces_each_step_and_reports_the_download(tmp_path, fakePin):
+    stages, bytesSeen = [], []
+    _install(tmp_path, fakePin, stage=stages.append,
+             progress=lambda done, total: bytesSeen.append((done, total)))
+    assert stages == [standalone.STEP_DOWNLOAD, standalone.STEP_UNPACK, standalone.STEP_VENV]
+    assert bytesSeen and bytesSeen[-1] == (len(fakePin), len(fakePin))
+    again = []
+    _install(tmp_path, fakePin, stage=again.append)
+    assert again == []  # all done: nothing announced
+
+
+def test_a_cancel_before_the_venv_stops_without_making_it(tmp_path, fakePin):
+    stages = []
+
+    def cancelled():
+        return standalone.STEP_UNPACK in stages and len(stages) >= 2 and _unpacked(tmp_path)
+
+    with pytest.raises(standalone.Cancelled):
+        _install(tmp_path, fakePin, stage=stages.append, cancelled=cancelled)
+    assert standalone.STEP_VENV not in stages
+    layout = standalone.layoutFor(str(tmp_path), KEY)
+    assert layout.unpacked() and not layout.venvReady()
+
+
+def _unpacked(tmp_path):
+    return standalone.layoutFor(str(tmp_path), KEY).unpacked()
+
+
+def test_setup_steps_name_the_three_python_steps():
+    steps = standalone.setupSteps()
+    assert [s.key for s in steps] == [standalone.STEP_DOWNLOAD, standalone.STEP_UNPACK,
+                                     standalone.STEP_VENV]
+    assert steps[0].singleFile and "resumes" in steps[0].kept

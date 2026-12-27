@@ -23,6 +23,11 @@ Shown in Slicer as **Inference Engine**. The contract it follows is #444 (D66):
   the CPU, and says so. On a Slicer whose Python is older than 3.10 (Slicer 5.8),
   Set up first installs the module's own Python 3.12 (``standalone.py``, D74), and
   PyTorch, nnU-Net and the run use that; "Remove the models' Python" deletes it.
+* **Set up** (D75, #485) shows its named steps, which are done and which are left, the
+  bytes and speed of each download and the time left (``setupsteps.py``); before it
+  starts, the button says about how long it takes. When it ends, Slicer's status bar,
+  a popup that does not block Slicer and a message in the panel say so, or say which
+  step failed and what to do. Cancel stops it and says what is kept.
 * **Run** writes the chosen volume to a temporary NIfTI file and runs nnU-Net in a
   separate process (``runner.py``), polled by a timer, so Slicer never freezes.
   Progress is shown inline, with Cancel. The result is decoded by the manifest's
@@ -87,9 +92,10 @@ device, _DEVICE_ERROR = _optionalLib("device")
 runner, _RUNNER_ERROR = _optionalLib("runner")
 updater, _UPDATER_ERROR = _optionalLib("updater")
 standalone, _STANDALONE_ERROR = _optionalLib("standalone")
+setupsteps, _SETUPSTEPS_ERROR = _optionalLib("setupsteps")
 
 #: The module's release. The release tag is ``inference-v`` + this.
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 HELP_URL = "https://github.com/christianGRogers/Asclepius/tree/main/slicer/InferenceEngine"
 
@@ -117,6 +123,11 @@ DAMAGED_TEXT = ("This model's files are damaged or incomplete, so it was not use
 DAMAGED_CACHED_TEXT = ("This model's files are damaged or incomplete, so it was not used. "
                        "Delete it under Downloaded models and run again, or tell the "
                        "project lead.")
+#: Set up failed in pip (D75): what to do. The module's own Python says its own.
+SETUP_PIP_FIX = ("Check the internet connection and press Set up again; the steps already "
+                 "finished are kept")
+#: How long the finish message stays in Slicer's status bar (ms).
+SETUP_STATUS_MS = 30000
 #: The table never grows past this; it shrinks to fit one or two models.
 MODEL_TABLE_MAX_HEIGHT = 180
 
@@ -376,12 +387,17 @@ class InferenceEngineLogic(ScriptedLoadableModuleLogic):
             return False
         return os.path.isdir(self.pythonRoot) and bool(os.listdir(self.pythonRoot))
 
-    def installStandalone(self, log=None):
+    def installStandalone(self, log=None, progress=None, cancelled=None, stage=None):
         """Install the module's own Python (``standalone.install``); blocking, so call it
-        from a worker thread. Returns its interpreter; records a failure for the panel."""
+        from a worker thread. Returns its interpreter; records a failure for the panel
+        (not a cancel). ``progress(done, total)`` and ``stage(step)`` feed Set up's steps
+        (D75)."""
         self.standaloneError = None
         try:
-            return standalone.install(self.pythonRoot, log)
+            return standalone.install(self.pythonRoot, log, progress=progress,
+                                      cancelled=cancelled, stage=stage)
+        except standalone.Cancelled:
+            raise
         except standalone.StandaloneError as exc:
             self.standaloneError = exc
             raise
@@ -732,6 +748,15 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         #: environment pip runs in (None: Slicer's own).
         self._installStandaloneJob = None
         self._installEnv = None
+        #: D75 (#485): Set up's steps and time left (``setupsteps.SetupProgress``), pip's
+        #: output reader, whether Cancel was pressed, why it failed, and the last
+        #: notification (title, text) with its popup.
+        self._setup = None
+        self._pipOutput = None
+        self._setupCancelled = False
+        self._installFailure = ""
+        self._lastNotification = None
+        self._setupNotice = None
         self.pollTimer = None
 
     # ------------------------------------------------------------------ setup
@@ -1642,6 +1667,10 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self._setupPlans = [plan for plan in self._installPlans(info, manifest)
                             if plan is not None and plan.needed]
         self.setupButton.setToolTip(self._setupDescription())
+        expected = self._expectedText(self._setupPlans)
+        # D75: the expected time on the button itself, before anything starts.
+        self.setupButton.setText("Set up ({})".format(expected.split(" on ")[0])
+                                 if expected else "Set up")
 
     def _installPlans(self, info, manifest):
         return self.logic.installPlans(info, manifest)
@@ -1658,7 +1687,23 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
             names.append("nnU-Net {}".format(entry.manifest.nnunet_version).strip())
         if not names:
             names = ["what this model needs"]
-        return "Installs {}. About 2 GB, several minutes.".format(" and ".join(names))
+        expected = self._expectedText(self._setupPlans)
+        return "Installs {}: {}.".format(" and ".join(names),
+                                         expected or "several minutes")
+
+    def _setupStepsFor(self, plans):
+        """Set up's steps for ``plans`` (D75), or [] if ``setupsteps`` did not load."""
+        if setupsteps is None:
+            return []
+        try:
+            return setupsteps.stepsForPlans(plans)
+        except Exception:
+            return []
+
+    def _expectedText(self, plans):
+        """``about 10 to 25 min on a typical connection, about 3.2 GB``, or ""."""
+        steps = self._setupStepsFor(plans)
+        return setupsteps.expectedText(steps) if steps else ""
 
     def onSetup(self):
         """Install the module's own Python (Slicer 5.8 only), PyTorch and nnU-Net, in that
@@ -1682,7 +1727,7 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self._startDeviceDetection(refresh=True)
         self._updateEnabled()
 
-    def _runInstall(self, plans, description):
+    def _runInstall(self, plans, description, confirm=True):
         """Run install plans in order, with their output in Details.
 
         A pip plan runs its command lines one after another in a ``qt.QProcess``,
@@ -1694,13 +1739,24 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         if not plans or self._installProcess is not None:
             self._updateDevice()
             return
-        if not slicer.util.confirmOkCancelDisplay(
-                "{}\n\nThis downloads packages from the internet.".format(description)):
+        if confirm and not slicer.util.confirmOkCancelDisplay(
+                "{}\n\nThis downloads packages from the internet. You can keep using "
+                "Slicer meanwhile; it tells you when Set up is done.".format(description)):
             return
         self.logView.clear()
         self._setDetailsVisible(True)
-        self._showProgress("Setting up. This can take several minutes...")
-        self.cancelButton.setVisible(False)
+        # D75: named steps with the time left, fed by the download and pip's output.
+        steps = self._setupStepsFor(plans)
+        self._setup = setupsteps.SetupProgress(steps) if steps else None
+        if self._setup is not None:
+            self._setup.begin()
+        self._pipOutput = setupsteps.PipOutput(self._setup) if setupsteps is not None else None
+        self._setupCancelled = False
+        self._installFailure = ""
+        self.setupNote.setVisible(False)
+        self._showProgress("Setting up...")
+        self._refreshSetup()
+        self.pollTimer.start()
         own = [plan for plan in plans if plan.kind == "standalone"]
         if own:
             self._installStandaloneThen([plan for plan in plans if plan.kind != "standalone"])
@@ -1711,43 +1767,64 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         """Install the module's own Python on a worker thread, then ``plans`` with it."""
         lines = []
         logic = self.logic
+        setup = self._setup
 
         def work(job):
-            return logic.installStandalone(lines.append)
+            python = logic.installStandalone(
+                lines.append, progress=setup.fileBytes if setup is not None else None,
+                cancelled=job.cancelled, stage=setup.start if setup is not None else None)
+            if job.cancelled():
+                raise standalone.Cancelled()
+            # pip 24.1+ reports its download bytes (``--progress-bar raw``, D75).
+            return device.pipVersion(python, env=logic.workerEnv()) if device else None
 
         def then(job):
             for line in lines:
                 self.logView.appendPlainText(str(line))
             if job.error is not None:
-                self.logView.appendPlainText(str(job.error))
+                if not self._setupCancelled:
+                    self.logView.appendPlainText(str(job.error))
+                    self._installFailure = str(job.error)
                 self._installFinished(False)
                 return
-            self._runPipPlans(plans)
+            self._runPipPlans(plans, rawProgress=device.pipHasRawProgress(job.result))
 
         self._installQueue = []
         self._installStandaloneJob = self._startBackground(work, then)
 
-    def _runPipPlans(self, plans):
+    def _runPipPlans(self, plans, rawProgress=None):
+        """``rawProgress``: pip prints its download bytes (24.1+); None: ask the detected
+        pip (``DeviceInfo.pipVersion``)."""
         pythonExe = self.logic.workerPython()
         if pythonExe is None:
             pythonExe = runner.defaultPythonExe() if runner is not None else sys.executable
         self._installEnv = self.logic.workerEnv()
+        if rawProgress is None:
+            info = self.logic.deviceInfo
+            rawProgress = (device is not None and info is not None
+                           and device.pipHasRawProgress(info.pipVersion))
         queue = []
         for plan in plans:
+            key = getattr(plan, "stepKey", "") or plan.kind
             if plan.kind == "pytorchutils":
                 def log(line):
                     self.logView.appendPlainText(str(line))
                     slicer.app.processEvents()
 
+                if self._setup is not None:
+                    self._setup.start(key)
+                    self._refreshSetup()
                 try:
                     with _busy():
                         plan.run(pythonExe, log, env=self._installEnv)
                 except Exception as exc:
                     log(str(exc))
+                    self._installFailure = str(exc)
                     self._installFinished(False)
                     return
                 continue
-            queue += [list(c) for c in plan.commandLines(pythonExe)]
+            queue += [(key, list(c)) for c in plan.commandLines(pythonExe,
+                                                                rawProgress=bool(rawProgress))]
         self._installQueue = queue
         self._nextInstallCommand()
 
@@ -1755,7 +1832,10 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         if not self._installQueue:
             self._installFinished(True)
             return
-        command = self._installQueue.pop(0)
+        key, command = self._installQueue.pop(0)
+        if self._setup is not None:
+            self._setup.start(key)
+            self._refreshSetup()
         self.logView.appendPlainText("$ " + " ".join(command))
         process = qt.QProcess()
         process.setProcessChannelMode(qt.QProcess.MergedChannels)
@@ -1779,6 +1859,9 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
             text = bytes(data).decode("utf-8", "replace")
         except Exception:
             text = str(data)
+        # pip's lines feed Set up's steps; its raw progress lines stay out of the log.
+        lines = self._pipOutput.feed(text) if self._pipOutput is not None else [text]
+        text = "\n".join(lines)
         if text.strip():
             self.logView.appendPlainText(text.rstrip())
 
@@ -1787,26 +1870,124 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         # Kept until the next install: freeing a QProcess inside its own
         # finished signal can crash Qt.
         self._lastInstallProcess = process
+        if self._pipOutput is not None:
+            rest = "\n".join(self._pipOutput.flush())
+            if rest.strip():
+                self.logView.appendPlainText(rest.rstrip())
         code = int(process.exitCode()) if process is not None else 1
         ok = process is not None and code == 0 and \
             process.exitStatus() == qt.QProcess.NormalExit
+        if self._setupCancelled:
+            self._installFinished(False)
+            return
         if not ok:
             self.logView.appendPlainText("Exited with code {}.".format(code))
+            self._installFailure = "pip stopped with exit code {}".format(code)
             self._installQueue = []
             self._installFinished(False)
             return
         self._nextInstallCommand()
 
     def _installFinished(self, ok):
+        """Set up is over (D75): say so in the panel, where it stays, and outside it
+        (``_notifySetup``), done, failed at which step and what to do, or cancelled and
+        what is kept."""
         self._installProcess = None
         self._installStandaloneJob = None
+        self._installQueue = []
         self._hideProgress()
-        failure = self.logic.standaloneFailure()
-        self.runStatus.setText("Set up. You can run models now." if ok
-                               else failure or "Setting up failed. See Details.")
+        setup, cancelled = self._setup, self._setupCancelled
+        if setup is not None:
+            setup.finish(ok, self._installFailure, cancelled=cancelled)
+        if ok:
+            title = "Inference Engine: setup finished"
+            text = (setup.finishedText() if setup is not None
+                    else "Setup finished. You can run models now.")
+        elif cancelled:
+            title = "Inference Engine: setup cancelled"
+            text = setup.cancelledText() if setup is not None else "Setup cancelled."
+        else:
+            title = "Inference Engine: setup failed"
+            # The module's own Python says what failed and what to do; pip, the fix here.
+            own = self.logic.standaloneFailure()
+            reason = own or self._installFailure or "see Details"
+            fix = "" if own else SETUP_PIP_FIX
+            text = (setup.failedText(reason, fix) if setup is not None
+                    else "Setup failed: {}. {}. The full log is under Details.".format(
+                        reason, fix))
+            self._setDetailsVisible(True)
+        self.runStatus.setText("")
+        self._refreshSetup()
+        self._showSetupNote(text, "ok" if ok else "warn")
+        self._notifySetup(title, text, ok)
         self.logic.deviceInfo = None
         self._startDeviceDetection(refresh=True)
         self._updateEnabled()
+
+    def _refreshSetup(self):
+        """Set up's progress line, its steps and the bar, from ``self._setup``."""
+        setup = self._setup
+        if setup is None:
+            self.setupStepsLabel.setVisible(False)
+            return
+        self.setupStepsLabel.setText("<br>".join(_escape(line) for line in setup.stepsText()))
+        self.setupStepsLabel.setVisible(True)
+        if not setup.running:
+            return
+        text = setup.statusText()
+        if not text:
+            text = "Setting up... {}".format(setupsteps.formatClock(setup.elapsed()))
+        if self._setupCancelled:
+            text = "Cancelling..."
+        self.runStatus.setText(text)
+        fraction = setup.fraction()
+        if fraction is None:
+            # No measure for this step: a busy bar, never a made-up percentage.
+            self.progressBar.setRange(0, 0)
+        else:
+            self.progressBar.setRange(0, 1000)
+            self.progressBar.setValue(int(1000 * fraction))
+
+    def _showSetupNote(self, text, kind):
+        """The message that stays in the panel after Set up (until the next one)."""
+        self.setupNote.setText(text)
+        _tint(self.setupNote, kind)
+        self.setupNote.setVisible(True)
+        qt.QTimer.singleShot(0, lambda: self._keepInView(self.setupNote))
+
+    def _notifySetup(self, title, text, ok):
+        """Tell the user Set up is over even when the panel is not in view (D75): Slicer's
+        status bar, a popup that does not block Slicer, and the taskbar or Dock. Never a
+        modal dialog."""
+        self._lastNotification = (title, text)
+        mainWindow = None
+        try:
+            mainWindow = slicer.util.mainWindow()
+        except Exception:
+            pass
+        try:
+            slicer.util.showStatusMessage(text, SETUP_STATUS_MS)
+        except Exception:
+            pass
+        try:
+            if self._setupNotice is not None:
+                self._setupNotice.close()
+            box = qt.QMessageBox(mainWindow)
+            box.setIcon(qt.QMessageBox.Information if ok else qt.QMessageBox.Warning)
+            box.setWindowTitle(title)
+            box.setText(text)
+            box.setStandardButtons(qt.QMessageBox.Ok)
+            box.setModal(False)
+            box.setWindowModality(qt.Qt.NonModal)
+            box.show()
+            self._setupNotice = box
+        except Exception:
+            traceback.print_exc()
+        try:
+            if mainWindow is not None:
+                qt.QApplication.alert(mainWindow, 0)
+        except Exception:
+            pass
 
     # -------------------------------------------------------------------- run
 
@@ -1834,6 +2015,15 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self.cancelButton.setVisible(False)
         row.addWidget(self.cancelButton)
         self.workLayout.addLayout(row)
+        #: D75: Set up's steps (done, running, left), shown while it runs and after.
+        self.setupStepsLabel = _caption("")
+        self.setupStepsLabel.setVisible(False)
+        self.workLayout.addWidget(self.setupStepsLabel)
+        #: D75: how Set up ended ("Setup finished in N min..."); stays until the next one.
+        self.setupNote = qt.QLabel("")
+        self.setupNote.setWordWrap(True)
+        self.setupNote.setVisible(False)
+        self.workLayout.addWidget(self.setupNote)
 
         statusRow = qt.QHBoxLayout()
         self.runStatus = _caption("")
@@ -1962,6 +2152,15 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
         self._updateEnabled()
 
     def onCancel(self):
+        if self._installStandaloneJob is not None or self._installProcess is not None:
+            # D75: stop Set up; downloads resume and finished steps are kept.
+            self._setupCancelled = True
+            self.runStatus.setText("Cancelling...")
+            if self._installStandaloneJob is not None:
+                self._installStandaloneJob.cancel()
+            elif self._installProcess is not None:
+                self._installProcess.kill()
+            return
         if self._job is not None:
             self._job.cancel()
             self.runStatus.setText("Cancelling...")
@@ -2008,6 +2207,9 @@ class InferenceEngineWidget(ScriptedLoadableModuleWidget):
             active = self._pollDownload() or active
         if self.logic.runner is not None:
             active = self._pollRun() or active
+        if self._setup is not None and self._setup.running:
+            self._refreshSetup()
+            active = True
         if not active:
             self.pollTimer.stop()
 

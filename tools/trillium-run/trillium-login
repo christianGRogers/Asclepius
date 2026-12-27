@@ -4,7 +4,11 @@
     trillium-login           opens it (ssh -fNM, ControlPersist yes, keepalives); you approve Duo.
                              The master logs to ~/.local/state/trillium-run/master.log (ssh -v -E),
                              with timestamped lines for its start, its end and what it last said.
-    trillium-login --status  up or down, and since when
+    trillium-login --status  up or down, and since when; "Down (stale socket from <time>)" when
+                             a dead master left its control socket behind
+    Before opening, trillium-login (and --push) removes the control socket if its master no longer
+    answers, and stops an orphan ssh -fNM it started that holds no socket (#492). Nothing else in
+    ~/.ssh is touched, and a socket whose master answers is never removed.
     trillium-login --stop    closes it. Agents can then run nothing.
     trillium-login --push    an agent opens it: one Duo Push to the lead's phone, no other prompt
                              answered, only after a trillium-run exit 3, one push at a time.
@@ -26,6 +30,8 @@ import json
 import os
 import re
 import signal
+import socket
+import stat
 import subprocess
 import sys
 import time
@@ -52,6 +58,9 @@ EXIT3_WITHIN = 300      # --push only within 5 minutes of a trillium-run exit 3
 CONNECTED, REFUSED, NOT_ALLOWED, TIMED_OUT = 0, 1, 2, 4
 # --push outcomes that use up the exit 3 that allowed them ("connected" includes already open).
 PUSH_TRIED = {"connected", "refused", "timed out"}
+# Where the orphan check reads processes. Tests point it at a fake tree; it can only ever name
+# processes of this user (os.kill refuses others), and only ssh -fNM ones trillium-login starts.
+PROC = Path(os.environ.get("TRILLIUM_LOGIN_PROC") or "/proc")
 
 
 def _trillium_run():
@@ -172,7 +181,12 @@ def watch(tr, pid):
 def status(tr, conf):
     pid = tr.master_pid(conf)
     if pid is None:
-        print("Down: no open connection.")
+        sock = stale_socket(conf)
+        if sock:
+            print(f"Down (stale socket from {_mtime(sock)}): no open connection; "
+                  "the next trillium-login or --push removes it.")
+        else:
+            print("Down: no open connection.")
         return 3
     since = tr.master_since(pid)
     if since is None:
@@ -196,6 +210,151 @@ def open_args(conf, log_path):
     return (LAUNCHERS[launcher(conf)]
             + ["ssh", "-fNM", "-v", "-E", str(log_path), "-o", "ControlMaster=yes",
                "-o", f"ControlPath={conf['control_path']}"] + KEEP + [conf["host"]])
+
+
+def push_args(conf, log_path):
+    """--push: no password, no new host key, Duo's keyboard-interactive after the key, one try."""
+    return open_args(conf, log_path)[:-1] + [
+        "-o", "BatchMode=no", "-o", "PasswordAuthentication=no", "-o", "StrictHostKeyChecking=yes",
+        "-o", "NumberOfPasswordPrompts=1", "-o", "KbdInteractiveAuthentication=yes", conf["host"]]
+
+
+# ---- a stale control socket and an orphan master (#492) ----
+
+def _mtime(path):
+    try:
+        t = datetime.datetime.fromtimestamp(path.lstat().st_mtime).astimezone()
+    except OSError:
+        return "an unknown time"
+    return f"{t:%Y-%m-%d %H:%M %Z}"
+
+
+def socket_path(conf):
+    """The control socket's real path: ssh -G expands ControlPath's tokens (%C, ~). None when it
+    cannot be known (no ssh -G answer and tokens left), and then nothing is ever removed."""
+    cp = conf["control_path"]
+    r = subprocess.run(["ssh", "-G", "-o", f"ControlPath={cp}", conf["host"]],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    path = None
+    if r.returncode == 0:
+        for line in r.stdout.splitlines():
+            key, _, value = line.partition(" ")
+            if key.lower() == "controlpath" and value.strip():
+                path = value.strip()
+    if path is None or "%" in path:
+        path = None if "%" in cp else cp
+    if path is None or path.lower() == "none":
+        return None
+    return Path(os.path.expanduser(path))
+
+
+def _refused(path):
+    """True only when the socket exists and nothing listens on it (the master is dead)."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2)
+    try:
+        s.connect(str(path))
+    except ConnectionRefusedError:
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+    return False
+
+
+def stale_socket(conf, path=None):
+    """The control socket, if it is this user's, a socket (not a link or a file), and its master
+    does not answer: ssh -O check fails and a connect is refused. Otherwise None."""
+    path = path or socket_path(conf)
+    if path is None:
+        return None
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+        return None
+    r = subprocess.run(["ssh", "-o", f"ControlPath={conf['control_path']}", "-O", "check",
+                        conf["host"]], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if r.returncode == 0 or not _refused(path):
+        return None
+    return path
+
+
+def _cmdline(pid):
+    try:
+        raw = (PROC / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return None
+    return raw.decode("utf-8", "replace").split("\0")[:-1]
+
+
+def orphans(tr, conf):
+    """ssh masters trillium-login started that hold no socket: this user's processes whose argv
+    is exactly an open's or a push's, or the pid in master.json if it is an ssh -fNM on our
+    ControlPath."""
+    log_path = tr.MASTER_LOG.expanduser()
+    skip = len(LAUNCHERS[launcher(conf)])
+    exact = [open_args(conf, log_path)[skip:], push_args(conf, log_path)[skip:]]
+    recorded = None
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        recorded = int(json.loads(tr.MASTER.expanduser().read_text())["pid"])
+    found = []
+    try:
+        entries = list(PROC.iterdir())
+    except OSError:
+        return found                       # no /proc (macOS): nothing is stopped
+    for d in entries:
+        if not d.name.isdigit() or int(d.name) == os.getpid():
+            continue
+        try:
+            if d.stat().st_uid != os.getuid():
+                continue
+        except OSError:
+            continue
+        argv = _cmdline(d.name)
+        if not argv:
+            continue
+        ours = argv in exact or (
+            int(d.name) == recorded and os.path.basename(argv[0]) == "ssh" and "-fNM" in argv
+            and f"ControlPath={conf['control_path']}" in argv)
+        if ours:
+            found.append(int(d.name))
+    return found
+
+
+def clear_stale(tr, conf):
+    """Before an open: remove the control socket if its master is dead (only that one file),
+    then stop any orphan master trillium-login left running without a socket. A socket whose
+    master answers is never touched. Returns what it did, as lines (also in master.log)."""
+    done = []
+    path = socket_path(conf)
+    sock = stale_socket(conf, path)
+    if sock:
+        when = _mtime(sock)
+        with contextlib.suppress(FileNotFoundError):
+            sock.unlink()
+        done.append(f"removed a stale control socket from {when} ({sock})")
+    # Orphans only when the socket is known to be absent: a live master's socket, something that
+    # is not a socket, or a path we cannot know all mean nothing is stopped.
+    absent = path is not None and not (path.exists() or path.is_symlink())
+    for pid in orphans(tr, conf) if absent else []:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            continue
+        for _ in range(20):
+            if not (PROC / str(pid)).exists() or not _alive(pid):
+                break
+            time.sleep(0.1)
+        done.append(f"stopped an orphan ssh master, pid {pid} (no control socket)")
+    for line in done:
+        note(tr, line)
+        print(f"trillium-login: {line}", file=sys.stderr)
+    if done:
+        tr.log(["trillium-login"], 0, "; ".join(done), login="cleared")
+    return done
 
 
 def recent_exit3(tr):
@@ -261,6 +420,7 @@ def push(tr, conf):
             return done(NOT_ALLOWED, "busy", "another push is in progress; no push sent")
         if tr.connected(conf):  # the push that held the lock may just have opened it
             return done(CONNECTED, "connected", "already open; no push sent")
+        clear_stale(tr, conf)   # a dead master's socket would leave the new one unusable (#492)
         return _push(tr, conf, wait, done)
 
 
@@ -271,10 +431,7 @@ def _push(tr, conf, wait, done):
     note(tr, f"opening with --push (caller {caller})")
     env = dict(os.environ, SSH_ASKPASS=str(HERE / "trillium-askpass"), SSH_ASKPASS_REQUIRE="force",
                DISPLAY=os.environ.get("DISPLAY") or ":0")
-    # No password, no new host key, Duo's keyboard-interactive after the key, one try.
-    args = open_args(conf, tr.MASTER_LOG.expanduser())[:-1] + [
-        "-o", "BatchMode=no", "-o", "PasswordAuthentication=no", "-o", "StrictHostKeyChecking=yes",
-        "-o", "NumberOfPasswordPrompts=1", "-o", "KbdInteractiveAuthentication=yes", conf["host"]]
+    args = push_args(conf, tr.MASTER_LOG.expanduser())
     print(f"Sending one Duo Push for {conf['host']}; "
           f"waiting up to {int(wait)} s for the lead's approval.")
     with open(err_path, "w") as err:
@@ -329,6 +486,16 @@ def main(argv):
     if tr.connected(conf):
         print(f"Already open to {conf['host']}. `trillium-login --stop` closes it.")
         return status(tr, conf)
+    with push_lock(tr) as mine:
+        if not mine:    # its ssh would look like an orphan; and two opens at once help no one
+            print("trillium-login: an agent's Duo Push is in progress (up to 90 s): approve it on "
+                  "your phone, or try again after it.", file=sys.stderr)
+            return 2
+        return _manual(tr, conf)
+
+
+def _manual(tr, conf):
+    clear_stale(tr, conf)   # a dead master's socket would leave the new one unusable (#492)
     print(f"Opening the master connection to {conf['host']}: approve Duo when asked.")
     offset = log_offset(tr)
     note(tr, "opening (manual)")

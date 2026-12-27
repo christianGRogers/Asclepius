@@ -231,6 +231,10 @@ class Manifest:
     files: Dict[str, str]
     #: The decoder's parameters (``decode_params``, optional; D69), e.g. ``{"t": 0.35}``.
     decode_params: Dict[str, Any] = field(default_factory=dict)
+    #: The stock nnU-Net trainer whose network the worker builds when the checkpoint's own
+    #: trainer is not in the module's nnunetv2 (``network_trainer``, optional; #494).
+    #: Empty when the manifest has none.
+    network_trainer: str = ""
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
@@ -328,6 +332,8 @@ def parseManifest(d: Any) -> Manifest:
         model_card=modelCard,
         files=_files(_require(d, "files")),
         decode_params=dict(decodeParams),
+        network_trainer=(_component(d["network_trainer"], "network_trainer")
+                         if d.get("network_trainer") else ""),
         raw=dict(d),
     )
     _checkExactFiles(manifest)

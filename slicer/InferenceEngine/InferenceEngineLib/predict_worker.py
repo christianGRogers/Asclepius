@@ -29,6 +29,15 @@ logits. ``--fold-ensemble softmax_mean`` (D69, Janus 1-L) runs each fold on its
 own and averages the folds' softmax outputs exactly as ``nnUNetv2_ensemble``
 does (``softmaxMean``); the label map is then the argmax of that mean.
 
+Custom trainers (#494): nnU-Net's predictor looks up the checkpoint's ``trainer_name`` class
+in the installed nnunetv2, only for its ``build_network_architecture``. The module's venv has
+stock nnunetv2, and a bundle carries no code (D66), so a model trained with a custom trainer
+(``nnUNetTrainer_janus1l``, ``nnUNetTrainerICX4``) is not found there. With
+``--network-trainer nnUNetTrainer`` (the manifest's ``network_trainer``, which
+``model-release package`` writes only after checking that both classes build the same
+network), the stock class builds it instead; without it the run stops with
+``TrainerNotAvailable``, in words a user can act on, not nnU-Net's traceback.
+
 ``--stub`` needs neither torch nor nnU-Net: it reads the input (SimpleITK,
 else nibabel, else a raw ``.npy``), writes a deterministic label map
 (intensity quantile thresholds into ``--stub-classes`` labels) with the
@@ -379,6 +388,41 @@ def restrictTorchLoad(torch):
     return load
 
 
+class TrainerNotAvailable(RuntimeError):
+    """The checkpoint's trainer is not in this nnunetv2 and the model declares no stock one."""
+
+
+def installTrainerFallback(pfr, networkTrainer=""):
+    """Wrap ``recursive_find_trainer_class_by_name`` in nnU-Net's predictor module (#494).
+
+    A trainer nnunetv2 has is returned as before. One it lacks is replaced by
+    ``networkTrainer`` (the manifest's ``network_trainer``) when given, else refused with
+    ``TrainerNotAvailable``. The predictor uses the class only to build the network; the
+    mirroring axes come from the checkpoint. A predictor module without that function (another
+    nnU-Net version) is left as it is."""
+    current = getattr(pfr, "recursive_find_trainer_class_by_name", None)
+    if current is None:
+        return None
+    original = getattr(current, "_inferenceOriginal", current)
+
+    def find(name):
+        try:
+            return original(name)
+        except RuntimeError:
+            if not networkTrainer or name == networkTrainer:
+                raise TrainerNotAvailable(
+                    "This model was trained with an nnU-Net trainer ({}) that this Inference "
+                    "Engine cannot load. The model needs a newer Inference Engine: update the "
+                    "module, or pick another model.".format(name)) from None
+        message("Building the network with nnU-Net's %s (%s is not installed; the model "
+                "declares the same network)" % (networkTrainer, name))
+        return original(networkTrainer)
+
+    find._inferenceOriginal = original
+    pfr.recursive_find_trainer_class_by_name = find
+    return find
+
+
 def runNnunet(args):
     message("Loading PyTorch")
     progress(0.02)
@@ -405,6 +449,7 @@ def runNnunet(args):
     _ProgressTqdm.passes = max(1, len(folds))
     if hasattr(pfr, "tqdm"):
         pfr.tqdm = _ProgressTqdm
+    installTrainerFallback(pfr, args.network_trainer)
 
     def newPredictor(useFolds):
         predictor = pfr.nnUNetPredictor(
@@ -486,6 +531,9 @@ def buildParser():
                         "fold, softmax averaged as nnUNetv2_ensemble does (D69)")
     p.add_argument("--float32-probabilities", action="store_true",
                    help="write probabilities as float32 instead of float16")
+    p.add_argument("--network-trainer", default="",
+                   help="stock nnU-Net trainer whose network to build when the checkpoint's "
+                        "trainer is not installed (the manifest's network_trainer, #494)")
     p.add_argument("--stub", action="store_true")
     p.add_argument("--stub-classes", type=int, default=1)
     p.add_argument("--stub-delay", type=float, default=0.0)

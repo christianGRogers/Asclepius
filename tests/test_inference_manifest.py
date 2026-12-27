@@ -226,3 +226,13 @@ def test_the_files_must_be_exactly_the_contracts_set(raw):
 def test_unsafe_paths_are_refused(path):
     with pytest.raises(mf.ManifestError, match="unsafe"):
         mf.safeRelPath(path)
+
+
+def test_network_trainer_is_read_and_optional(raw):
+    """#494: the stock trainer the worker builds a custom trainer's network with."""
+    assert mf.parseManifest(raw).network_trainer == ""
+    raw["network_trainer"] = "nnUNetTrainer"
+    assert mf.parseManifest(raw).network_trainer == "nnUNetTrainer"
+    raw["network_trainer"] = "../evil"
+    with pytest.raises(mf.ManifestError, match="network_trainer"):
+        mf.parseManifest(raw)

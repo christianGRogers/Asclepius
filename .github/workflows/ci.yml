@@ -399,7 +399,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]" requests pymongo
           pip install ./server/girder_inference
-          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           pip install "nnunetv2==2.8.1"
       - name: The toy model (cached; trained in about a minute when not)
         uses: actions/cache@v4
@@ -413,7 +413,7 @@ jobs:
           INFERENCE_E2E_GIRDER_LOG: ${{ github.workspace }}/girder-e2e.log
         run: |
           set -o pipefail
-          pytest -v -rs tests/test_inference_e2e.py --junitxml=junit.xml 2>&1 | tee e2e.log
+          pytest -v -rs tests/test_inference_e2e.py tests/test_inference_custom_trainer.py --junitxml=junit.xml 2>&1 | tee e2e.log
       - name: Fail if these skipped
         # Every part is installed here, so a skip is a broken install, not a pass.
         if: always()

@@ -82,7 +82,7 @@ def test_the_package_exports_what_the_plugin_and_module_use():
         assert hasattr(inference_bundle, name)
     assert inference_bundle.PROTOCOL_VERSION == 1
     assert inference_bundle.KNOWN_DECODERS == ("argmax", "fg_threshold")
-    assert inference_bundle.OPTIONAL_KEYS == ("decode_params",)
+    assert inference_bundle.OPTIONAL_KEYS == ("decode_params", "network_trainer")
     assert inference_bundle.BUNDLE_MODEL_JSON == "model.json"
 
 

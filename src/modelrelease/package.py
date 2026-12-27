@@ -17,9 +17,11 @@ janus0 and models fine-tuned from it; the cases it let through go in the package
 not this model's (its dataset folder, and its case count against ``dataset.json``'s
 ``numTraining``: with ``[ledger] predict_only``, the ledger plus that pinned list, disjoint from
 it, #480); TOML ``labels`` that differ from the
-model's own ``dataset.json`` (D68, the same match the server and the module check); a version
-that already exists (its git tag, or a bundle already in ``--out``). Each file is read once,
-hashed as it is written. The zip is written to a ``.partial`` file and renamed only once it
+model's own ``dataset.json`` (D68, the same match the server and the module check); a
+``[model] network_trainer`` whose stock class builds another network than the trainer's (#494,
+:func:`check_network_trainer`; needs torch and nnU-Net); a version that already exists
+(its git tag, or a bundle already in ``--out``). Each file is read once, hashed as it is
+written. The zip is written to a ``.partial`` file and renamed only once it
 verifies.
 """
 
@@ -238,6 +240,119 @@ def check_labels_match(conf: Dict[str, Any], sources) -> None:
                            + "; ".join(problems))
 
 
+def network_shapes(trainer_class, plans: Dict[str, Any], dataset: Dict[str, Any],
+                   configuration: str) -> Dict[str, Any]:
+    """The network ``trainer_class.build_network_architecture`` builds for these plans, as
+    nnU-Net 2.8.1's predictor builds it (``initialize_from_trained_model_folder``: no deep
+    supervision; the old signature too): its class and ``state_dict`` keys and shapes."""
+    import inspect
+
+    from nnunetv2.utilities.label_handling.label_handling import determine_num_input_channels
+    from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
+
+    pm = PlansManager(plans)
+    cm = pm.get_configuration(configuration)
+    n_in = determine_num_input_channels(pm, cm, dataset)
+    n_out = pm.get_label_manager(dataset).num_segmentation_heads
+    build = trainer_class.build_network_architecture
+    if "plans_manager" in inspect.signature(build).parameters:
+        net = build(pm, cm, n_in, n_out, enable_deep_supervision=False)
+    else:
+        net = build(cm.network_arch_class_name, cm.network_arch_init_kwargs,
+                    cm.network_arch_init_kwargs_req_import, n_in, n_out,
+                    enable_deep_supervision=False)
+    cls = type(net)
+    return {"class": f"{cls.__module__}.{cls.__qualname__}",
+            "state_dict": {k: list(v.shape) for k, v in net.state_dict().items()}}
+
+
+#: Where this checkout's trainers live (``segtrain.plans.ext_trainer_dir``): the folder
+#: ``nnUNet_extTrainer`` names by default, as segtrain sets it for training (Janus 1-L, 1-F).
+#: Janus 0's ``nnUNetTrainerICX4`` sits in the icx4 venv's nnunetv2 (./icx4 copied it there).
+EXT_TRAINER_RELPATH = Path("src") / "segtrain" / "nnunet_ext"
+
+
+def _find_trainer(name: str):
+    """nnU-Net's own trainer lookup: its package, then ``$nnUNet_extTrainer`` (os.pathsep
+    separated; default this checkout's :data:`EXT_TRAINER_RELPATH`), as training found it."""
+    from nnunetv2.utilities.find_objects import recursive_find_trainer_class_by_name
+
+    unset = "nnUNet_extTrainer" not in os.environ
+    if unset:
+        os.environ["nnUNet_extTrainer"] = str(spec.repo_root() / EXT_TRAINER_RELPATH)
+    try:
+        return recursive_find_trainer_class_by_name(name)
+    except (RuntimeError, AssertionError) as e:
+        raise PackageError(f"[model] network_trainer: cannot find trainer {name!r} ({e}). Set "
+                           "nnUNet_extTrainer to the folder(s) that hold it (as for training)"
+                           ) from None
+    finally:
+        if unset:
+            os.environ.pop("nnUNet_extTrainer", None)
+
+
+def check_network_trainer(conf: Dict[str, Any], sources, log=print,
+                          find_trainer=None) -> Optional[Dict[str, Any]]:
+    """#494: ``[model] network_trainer`` goes in model.json only once checked here. The module
+    has stock nnunetv2 only, so for a model trained with a custom trainer it builds the network
+    with the stock class instead; that is right only when both classes build the same network
+    for this model's plans: same class, same ``state_dict`` keys and shapes. Refuses otherwise,
+    and when torch or nnU-Net is missing (package then runs in the training venv on Trillium).
+    Returns what was checked (for the package log), or None when the TOML names none."""
+    m = conf["model"]
+    stock = m.get("network_trainer")
+    if stock is None:
+        return None
+    td = spec.trainer_dir(m)
+    try:
+        plans = json.loads(sources[f"{td}/plans.json"].read_text(encoding="utf-8"))
+        dataset = json.loads(sources[f"{td}/dataset.json"].read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise PackageError(f"[model] network_trainer: cannot read the plans ({e})") from None
+    try:
+        import nnunetv2  # noqa: F401
+        import torch  # noqa: F401
+    except ImportError as e:
+        raise PackageError("[model] network_trainer: checking it needs torch and nnU-Net "
+                           f"({e}); run package in the training venv (on Trillium)") from None
+    find = find_trainer or _find_trainer
+    custom_cls, stock_cls = find(m["trainer"]), find(stock)
+    from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
+
+    if stock_cls is not nnUNetTrainer:
+        raise PackageError(f"[model] network_trainer: {stock!r} did not resolve to nnU-Net's "
+                           "own nnUNetTrainer (an nnUNet_extTrainer folder shadows it?)")
+    try:
+        custom = network_shapes(custom_cls, plans, dataset, m["configuration"])
+        ref = network_shapes(stock_cls, plans, dataset, m["configuration"])
+    except Exception as e:  # noqa: BLE001 (any failure to build is a refusal)
+        raise PackageError(f"[model] network_trainer: building the networks failed "
+                           f"({type(e).__name__}: {e})") from None
+    problems = []
+    if custom["class"] != ref["class"]:
+        problems.append(f"network class {custom['class']} vs {ref['class']}")
+    a, b = custom["state_dict"], ref["state_dict"]
+    if list(a) != list(b):
+        only_a, only_b = sorted(set(a) - set(b)), sorted(set(b) - set(a))
+        problems.append(f"state_dict keys differ (only {m['trainer']}: {only_a[:3]}; only "
+                        f"{stock}: {only_b[:3]}{'' if only_a or only_b else '; order'})")
+    else:
+        shapes = [k for k in a if a[k] != b[k]]
+        if shapes:
+            problems.append("shapes differ: " + "; ".join(f"{k} {a[k]} vs {b[k]}"
+                                                          for k in shapes[:3]))
+    if problems:
+        raise PackageError(f"refusing to package: [model] network_trainer = {stock!r}, but "
+                           f"{m['trainer']} builds a different network for "
+                           f"{m['configuration']}: " + "; ".join(problems))
+    digest = sha256(json.dumps(a).encode()).hexdigest()
+    log(f"network_trainer: {m['trainer']} and {stock} build the same network for "
+        f"{m['configuration']} ({ref['class']}, {len(a)} tensors, sha256 {digest[:12]})")
+    return {"trainer": m["trainer"], "network_trainer": stock,
+            "configuration": m["configuration"], "network_class": ref["class"],
+            "tensors": len(a), "state_dict_sha256": digest}
+
+
 def _write_member(zf: zipfile.ZipFile, arcname: str, src: Path) -> str:
     h = sha256()
     comp = zipfile.ZIP_STORED if arcname.endswith(STORED_SUFFIXES) else zipfile.ZIP_DEFLATED
@@ -348,6 +463,7 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
     held = predict_only_list(conf, repo)
     check_ledger_is_this_models(conf, ledger, names, sources, predict_only=held)
     check_labels_match(conf, sources)
+    network = check_network_trainer(conf, sources, log=log)
     if exception:
         log(f"release guard: JA6 exception {exception} (D71) let through "
             f"{checked['ja6_exception']['count']} JA6 case(s); listed in the package log")
@@ -389,7 +505,7 @@ def package(name: str, results: Optional[Path] = None, out: Optional[Path] = Non
               "ja6_exception": checked["ja6_exception"],
               "predict_only": ({k: v for k, v in held.items() if k != "ids"} if held
                                else None),
-              "packaged_at": now_utc()}
+              "network_trainer": network, "packaged_at": now_utc()}
     (out / f"{name}-{version}.package.json").write_text(json.dumps(record, indent=2) + "\n",
                                                         encoding="utf-8")
     log(f"wrote {bundle} ({size} bytes, sha256 {digest})")

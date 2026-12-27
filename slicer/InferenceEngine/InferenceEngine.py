@@ -95,7 +95,7 @@ standalone, _STANDALONE_ERROR = _optionalLib("standalone")
 setupsteps, _SETUPSTEPS_ERROR = _optionalLib("setupsteps")
 
 #: The module's release. The release tag is ``inference-v`` + this.
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 HELP_URL = "https://github.com/christianGRogers/Asclepius/tree/main/slicer/InferenceEngine"
 

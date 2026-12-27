@@ -944,6 +944,10 @@ def test_askpass_settings_override(tmp_path):
 FAKE_SSH_LOGIN = r"""#!/bin/bash
 # -O check/exit from $FAKE_MASTER (the pid); -fNM asks $SSH_ASKPASS like ssh does, per $FAKE_PUSH.
 printf '%s\n' "$*" >> "$FAKE_SSH_LOG"
+if [ "$1" = "-G" ]; then                 # ssh -G: the ControlPath with its tokens expanded
+  [ -n "${FAKE_CONTROL_PATH:-}" ] && echo "controlpath $FAKE_CONTROL_PATH"
+  exit 0
+fi
 for a in "$@"; do
   if [ "$a" = "-O" ]; then
     case "$*" in
@@ -1402,3 +1406,139 @@ def test_janus1f_layout_runs_in_the_foreground_with_the_config_env(env):
     assert remote.endswith("./janus1f layout") and "setsid" not in remote
     assert "J1F_RUN" not in remote
     assert "J1F_CLUSTER=trillium" in remote
+
+
+# ---- a stale control socket and an orphan master (#492) ----
+
+@pytest.fixture
+def sock(login):
+    """A short socket path (AF_UNIX paths are limited to ~104 bytes) that ssh -G names."""
+    import tempfile
+    d = Path(tempfile.mkdtemp(prefix="tl"))
+    path = d / "cm-0e27"
+    yield dict(login, sock=path, env=dict(login["env"], FAKE_CONTROL_PATH=str(path)))
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _stale(path):
+    """A socket file left by a master that died: bound, then closed, so a connect is refused."""
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(str(path))
+    s.close()
+
+
+def test_status_reports_a_stale_socket(sock):
+    _stale(sock["sock"])
+    r = tl(sock, "--status")
+    assert r.returncode == 3 and r.stdout.startswith("Down (stale socket from "), r.stdout
+    assert sock["sock"].exists()                       # --status only reports it
+
+
+def test_push_clears_a_stale_socket_and_opens(sock):
+    _stale(sock["sock"])
+    other = sock["sock"].with_name("known_hosts")
+    other.write_text("keep me\n")
+    exit3(sock)
+    r = tl(sock, "--push")
+    assert r.returncode == 0 and "connected" in r.stdout, r.stdout + r.stderr
+    assert "removed a stale control socket from " in r.stderr
+    assert not sock["sock"].exists() and other.read_text() == "keep me\n"
+    assert len(pushes(sock)) == 1
+    mlog = (sock["state"] / "master.log").read_text()
+    assert re.search(r"trillium-login: removed a stale control socket from \d{4}-", mlog)
+    assert any(rec.get("login") == "cleared" for rec in log_lines(sock))
+
+
+def test_manual_login_clears_a_stale_socket(sock):
+    _stale(sock["sock"])
+    r = tl(sock)
+    assert r.returncode == 0 and "removed a stale control socket" in r.stderr
+    assert not sock["sock"].exists()
+
+
+def test_live_master_socket_is_left_alone(sock):
+    import socket
+    _stale(sock["sock"])
+    sock["master"].write_text("4242")                  # -O check answers: the master is alive
+    sock["state"].mkdir(parents=True, exist_ok=True)   # a fresh exit 3, as trillium-run logs it
+    tr_log = sock["state"] / "log.jsonl"
+    tr_log.write_text(json.dumps({"time": __import__("datetime").datetime.now().astimezone()
+                                  .isoformat(), "argv": ["squeue"], "exit": 3}) + "\n")
+    assert tl(sock, "--push").returncode == 0 and sock["sock"].exists() and not pushes(sock)
+    assert tl(sock).returncode == 0 and sock["sock"].exists()
+    sock["master"].unlink()
+    sock["sock"].unlink()
+    # -O check fails but something still listens on the socket: not stale, never removed.
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock["sock"]))
+    listener.listen(1)
+    try:
+        assert tl(sock, "--status").stdout.startswith("Down: ")
+        exit3(sock)
+        assert tl(sock, "--push").returncode == 0
+    finally:
+        listener.close()
+    assert sock["sock"].exists()
+
+
+def test_a_regular_file_or_link_at_the_path_is_never_removed(sock):
+    sock["sock"].write_text("not a socket\n")
+    exit3(sock)
+    tl(sock, "--push")
+    assert sock["sock"].read_text() == "not a socket\n"
+
+
+def _fake_proc(sock, tmp_path, argvs):
+    """Real sleeping processes, with the argv each is given in a fake /proc."""
+    proc = tmp_path / "proc"
+    procs = []
+    for argv in argvs:
+        p = subprocess.Popen(["sleep", "300"])
+        procs.append(p)
+        (proc / str(p.pid)).mkdir(parents=True)
+        (proc / str(p.pid) / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+    return proc, procs
+
+
+def test_orphan_master_is_stopped_and_others_are_not(sock, tmp_path):
+    login_mod = _load_login()
+    conf = tr.load_config(sock["home"] / ".config/trillium-run/config.toml")
+    mlog = sock["state"] / "master.log"
+    orphan = login_mod.push_args(conf, mlog)              # a refused --push's ssh, left running
+    other = list(orphan)
+    other[other.index("ControlPath=~/.ssh/cm-%C")] = "ControlPath=/elsewhere"
+    proc, (p_orphan, p_other) = _fake_proc(sock, tmp_path, [orphan, other])
+    try:
+        exit3(sock)
+        r = tl(sock, "--push", TRILLIUM_LOGIN_PROC=str(proc))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "stopped an orphan ssh master, pid {}".format(p_orphan.pid) in r.stderr
+        assert p_orphan.wait(timeout=5) == -15
+        assert p_other.poll() is None                     # not ours: left alone
+    finally:
+        for p in (p_orphan, p_other):
+            p.kill()
+            p.wait()
+
+
+def test_recorded_master_pid_is_stopped_only_without_a_socket(sock, tmp_path):
+    argv = ["ssh", "-fNM", "-o", "ControlPath=~/.ssh/cm-%C", "trillium"]   # not an exact match
+    proc, (p,) = _fake_proc(sock, tmp_path, [argv])
+    sock["state"].mkdir(parents=True, exist_ok=True)
+    (sock["state"] / "master.json").write_text(json.dumps({"pid": p.pid, "since": 0}))
+    try:
+        sock["sock"].write_text("x")                      # something at the path: nothing stopped
+        exit3(sock)
+        r = tl(sock, "--push", TRILLIUM_LOGIN_PROC=str(proc))
+        assert r.returncode == 0 and "orphan" not in r.stderr and p.poll() is None
+        tl(sock, "--stop")
+        sock["sock"].unlink()
+        (sock["state"] / "master.json").write_text(json.dumps({"pid": p.pid, "since": 0}))
+        exit3(sock)
+        r = tl(sock, "--push", TRILLIUM_LOGIN_PROC=str(proc))
+        assert r.returncode == 0 and "orphan" in r.stderr, r.stdout + r.stderr
+        assert p.wait(timeout=5) == -15
+    finally:
+        p.kill()
+        p.wait()

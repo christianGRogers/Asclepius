@@ -4,6 +4,7 @@
     tools/model-release/model-release package <name>
     tools/model-release/model-release upload <bundle.zip>      the lead's, or on the lead's word
     tools/model-release/model-release tag <name> <version>     dry run; the workflow tags
+    tools/model-release/model-release deprecate <name> <version>  the lead's word; cannot be undone
 
 See tools/model-release/README.md.
 """

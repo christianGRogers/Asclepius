@@ -1408,6 +1408,99 @@ def test_janus1f_layout_runs_in_the_foreground_with_the_config_env(env):
     assert "J1F_CLUSTER=trillium" in remote
 
 
+# ---- model-release deprecate, the PM only (#495) ----
+
+def test_model_release_deprecate_builds_a_foreground_command(env, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #495")
+    remote = tr.build(["model-release", "deprecate", "janus0", "0.1.0"],
+                      _upload_conf(env, MODEL_RELEASE_API_URL="https://janus.example/api/v1"))
+    assert remote.startswith("cd {}/asclepius/repo || exit 1; k=/home/u/.janus-key; "
+                             .format(env["scratch"]))
+    assert 'm=$(stat -c %a -- "$k")' in remote and "600|400" in remote and '[ ! -O "$k" ]' in remote
+    assert remote.endswith("unset MODEL_RELEASE_GIRDER_KEY; /opt/venv/bin/python "
+                           "tools/model-release/model-release deprecate janus0 0.1.0 "
+                           '--api-key-file "$k" --api-url https://janus.example/api/v1')
+    assert "setsid" not in remote and "nohup" not in remote  # short: foreground
+    plain = tr.build(["model-release", "deprecate", "janus1l", "1.2.3-rc.1"], _upload_conf(env))
+    assert plain.endswith('deprecate janus1l 1.2.3-rc.1 --api-key-file "$k"')
+
+
+@pytest.mark.parametrize("caller", ["pytest", "swe #495", "research #1", "pm", "lead", "PM #495"])
+def test_model_release_deprecate_refused_for_non_pm(env, caller, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", caller)
+    with pytest.raises(tr.Refused, match="only for the PM"):
+        tr.build(["model-release", "deprecate", "janus0", "0.1.0"], _upload_conf(env))
+
+
+@pytest.mark.parametrize("args", [
+    [], ["janus0"], ["janus0", "0.1.0", "x"], ["Janus0", "0.1.0"], ["../x", "0.1.0"],
+    ["janus0", "1.0"], ["janus0", "v1.0.0"], ["janus0", "1.0.0+b1"], ["janus0", "1.0.0;id"],
+    ["janus0", "0.1.0-sealed"], ["janus0", "0.1.0", "--api-key-file"],
+    ["janus0", "0.1.0", "--api-url"], ["janus0", "0.1.0", "--discard-upload"],
+    ["janus0", "--api-url", "https://evil.example"],
+])
+def test_model_release_deprecate_bad_arguments_refused(env, args, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #495")
+    with pytest.raises(tr.Refused):
+        tr.build(["model-release", "deprecate", *args], _upload_conf(env))
+
+
+def test_model_release_deprecate_needs_a_key_file_in_the_config(env, monkeypatch):
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", "pm #495")
+    with pytest.raises(tr.Refused, match="MODEL_RELEASE_KEY_FILE"):
+        tr.build(["model-release", "deprecate", "janus0", "0.1.0"], env["conf"])
+
+
+def _fake_deprecate(env):
+    tool = env["scratch"] / "asclepius/repo/tools/model-release"
+    tool.mkdir(parents=True)
+    (tool / "model-release").write_text(
+        "import os, sys\n"
+        "print('deprecating', sys.argv[1:])\n"
+        "key = open(sys.argv[sys.argv.index('--api-key-file') + 1]).read().strip()\n"
+        "print('key in env:', any(key in v for v in os.environ.values()))\n"
+        "print('key in argv:', any(key in a for a in sys.argv))\n")
+
+
+def test_model_release_deprecate_end_to_end_for_pm(env, upload):
+    _fake_deprecate(env)
+    r = run(env, "model-release", "deprecate", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #495",
+            MODEL_RELEASE_GIRDER_KEY=FAKE_KEY)
+    assert r.returncode == 0, r.stderr
+    assert "deprecating ['deprecate', 'janus0', '0.1.0', '--api-key-file', '{}', '--api-url', " \
+           "'https://janus.example/api/v1']".format(upload["key"]) in r.stdout
+    assert "key in env: False" in r.stdout and "key in argv: False" in r.stdout
+    rec = log_lines(env)[-1]
+    assert rec["argv"] == ["model-release", "deprecate", "janus0", "0.1.0"] and rec["exit"] == 0
+    assert rec["caller"] == "pm #495"
+    _assert_no_key(env, r)
+
+
+@pytest.mark.parametrize("problem", ["mode", "symlink", "missing"])
+def test_model_release_deprecate_checks_the_key_file(env, upload, problem):
+    _fake_deprecate(env)
+    key = upload["key"]
+    if problem == "mode":
+        key.chmod(0o644)
+    elif problem == "symlink":
+        real = key.with_name("real.key")
+        key.rename(real)
+        key.symlink_to(real)
+    else:
+        key.unlink()
+    r = run(env, "model-release", "deprecate", "janus0", "0.1.0", TRILLIUM_RUN_CALLER="pm #495")
+    assert r.returncode == 2 and "trillium-run: REFUSE: the key file" in r.stderr + r.stdout
+    assert "deprecating" not in r.stdout
+
+
+def test_model_release_deprecate_passes_the_tools_exit_code_through(env, upload):
+    tool = env["scratch"] / "asclepius/repo/tools/model-release"
+    tool.mkdir(parents=True)
+    (tool / "model-release").write_text("import sys\nprint('newest, refused')\nsys.exit(2)\n")
+    r = run(env, "model-release", "deprecate", "janus0", "0.1.1", TRILLIUM_RUN_CALLER="pm #495")
+    assert r.returncode == 2 and "newest, refused" in r.stdout
+
+
 # ---- a stale control socket and an orphan master (#492) ----
 
 @pytest.fixture

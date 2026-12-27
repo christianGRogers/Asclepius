@@ -66,15 +66,59 @@ CUDA_WHEELS: Tuple[Tuple[str, Tuple[int, ...], Tuple[int, ...]], ...] = (
 # but its drivers are new enough that the driver table already picks that.)
 _ARCH_FLOOR = {"cu130": (7, 5), "cu129": (7, 0), "cu128": (7, 0)}
 
+# Roughly what a PyTorch install downloads, in MB (torch and the wheels it pulls), per
+# platform and wheel tag: only for Set up's time-left estimate (D75, #485). pip's own sizes
+# replace it as the files arrive. Linux CUDA builds pull separate nvidia-* wheels (cuDNN,
+# cuBLAS, NCCL, ...); on Windows those libraries are inside torch's own wheel. Rounded up
+# from the wheel listings on download.pytorch.org for torch 2.9.
+TORCH_DOWNLOAD_MB: Dict[Tuple[str, str], int] = {
+    ("linux", "cpu"): 260, ("windows", "cpu"): 260, ("macos", "cpu"): 90,
+    ("linux", "cu118"): 2700, ("linux", "cu121"): 2600, ("linux", "cu124"): 2700,
+    ("linux", "cu126"): 2900, ("linux", "cu128"): 3200, ("linux", "cu129"): 3200,
+    ("linux", "cu130"): 3200,
+    ("windows", "cu118"): 2800, ("windows", "cu121"): 2600, ("windows", "cu124"): 2700,
+    ("windows", "cu126"): 2900, ("windows", "cu128"): 3200, ("windows", "cu129"): 3200,
+    ("windows", "cu130"): 3200,
+}
+#: A CUDA tag missing from the table above.
+TORCH_DOWNLOAD_MB_CUDA = 3200
+#: nnU-Net v2 and what it pulls beyond torch (SimpleITK, scipy, scikit-image, ...).
+NNUNET_DOWNLOAD_MB = 160
+#: Typical time pip takes to install after downloading, at nominal speed (seconds).
+TORCH_INSTALL_S_CUDA = 150
+TORCH_INSTALL_S_CPU = 45
+NNUNET_INSTALL_S = 60
+#: pip prints ``Progress a of b`` lines with ``--progress-bar raw`` from this version.
+PIP_RAW_PROGRESS = (24, 1)
+
+
+def torchDownloadMB(platform: str, backend: Optional[str]) -> int:
+    """About how many MB installing PyTorch with ``backend`` downloads on ``platform``."""
+    tag = backend or "cpu"
+    if (platform, tag) in TORCH_DOWNLOAD_MB:
+        return TORCH_DOWNLOAD_MB[(platform, tag)]
+    return TORCH_DOWNLOAD_MB_CUDA if tag.startswith("cu") else TORCH_DOWNLOAD_MB[
+        ("linux", "cpu")]
+
+
+def pipHasRawProgress(version: Optional[str]) -> bool:
+    """pip ``version`` understands ``--progress-bar raw`` (24.1+)."""
+    return parseVersionTuple(version)[:2] >= PIP_RAW_PROGRESS
+
+
 _TORCH_PROBE = r"""
 import json, sys
 out = {"torchInstalled": False, "torchVersion": None, "cudaAvailable": False,
        "gpuName": None, "vramGb": None, "torchCuda": None, "nnunetVersion": None,
-       "error": None}
+       "pipVersion": None, "error": None}
 try:
     from importlib import metadata
     try:
         out["nnunetVersion"] = metadata.version("nnunetv2")
+    except Exception:
+        pass
+    try:
+        out["pipVersion"] = metadata.version("pip")
     except Exception:
         pass
 except Exception:
@@ -122,6 +166,8 @@ class DeviceInfo:
     #: Slicer's Python is too old and the module's own Python is not set up yet (D74):
     #: torch was not probed, and Set up installs that Python first.
     standaloneMissing: bool = False
+    #: pip in the probed Python (D75: ``--progress-bar raw`` from 24.1).
+    pipVersion: Optional[str] = None
 
     def summary(self) -> str:
         """One line for the widget."""
@@ -313,6 +359,7 @@ def detect(runCmd: Optional[RunCmd] = None, pythonExe: Optional[str] = None,
         info.vramGb = probe.get("vramGb")
         info.torchCuda = probe.get("torchCuda")
         info.nnunetVersion = probe.get("nnunetVersion")
+        info.pipVersion = probe.get("pipVersion")
         info.torchError = probe.get("error")
         if info.torchError and info.torchInstalled:
             info.notes.append("PyTorch is installed but failed to start: %s" % info.torchError)
@@ -453,14 +500,40 @@ class InstallPlan:
     torchRequirement: Optional[str] = None
     #: kind "standalone": the folder the module's Python goes into.
     root: Optional[str] = None
+    #: D75 (#485): the step's name in the panel ("PyTorch for NVIDIA GPU (CUDA 12.6)"),
+    #: about what it downloads (MB) and how long pip installs after that (seconds), and
+    #: what Cancel keeps. ``stepKey`` names the step in ``setupsteps.SetupProgress``.
+    title: str = ""
+    downloadMB: float = 0.0
+    installSeconds: float = 0.0
+    stepKey: str = ""
+    kept: str = ""
 
-    def commandLines(self, pythonExe: str) -> List[List[str]]:
+    def commandLines(self, pythonExe: str, rawProgress: bool = False) -> List[List[str]]:
+        """The pip command lines. ``rawProgress``: pip is 24.1 or newer, so its install
+        prints ``Progress a of b`` lines for the time-left estimate (D75)."""
         if self.kind in ("standalone", "none"):
             return []
         cmds = [[pythonExe, "-m", "pip"] + list(a) for a in self.preArgs]
         if self.args:
-            cmds.append([pythonExe, "-m", "pip"] + list(self.args))
+            args = list(self.args)
+            if rawProgress and args[:1] == ["install"]:
+                args += ["--progress-bar", "raw"]
+            cmds.append([pythonExe, "-m", "pip"] + args)
         return cmds
+
+    def steps(self) -> list:
+        """Set up's steps for this plan (``setupsteps.Step``): the module's own Python is
+        three (download, unpack, venv); any other plan is one."""
+        from . import setupsteps
+
+        if self.kind == "standalone":
+            from . import standalone
+
+            return standalone.setupSteps()
+        return [setupsteps.Step(self.stepKey or self.kind, self.title or self.description,
+                                downloadBytes=self.downloadMB * setupsteps.MB,
+                                workSeconds=self.installSeconds, kept=self.kept)]
 
     def run(self, pythonExe: Optional[str] = None, log: Optional[LogFn] = None,
             runner: Optional[Callable[..., int]] = None,
@@ -546,12 +619,16 @@ def torchInstallPlan(info: DeviceInfo, backend: Optional[str] = None,
         usePyTorchUtils = pyTorchUtilsAvailable()
     req = "torch" + (torchRequirement or "")
 
+    kept = "pip's cache keeps the files it finished downloading"
     if info.platform == "macos":
         if info.torchInstalled and not info.torchError:
             return InstallPlan("PyTorch %s is installed. %s" % (info.torchVersion, MACOS_NOTE),
                                kind="none", needed=False)
         return InstallPlan("Install PyTorch (CPU). " + MACOS_NOTE,
-                           args=["install", req], backend=None, torchRequirement=torchRequirement)
+                           args=["install", req], backend=None, torchRequirement=torchRequirement,
+                           title="PyTorch (CPU)", stepKey="torch", kept=kept,
+                           downloadMB=torchDownloadMB("macos", "cpu"),
+                           installSeconds=TORCH_INSTALL_S_CPU)
 
     want = backend or info.cudaWheelTag or "cpu"
     if info.torchInstalled and not info.torchError:
@@ -567,7 +644,7 @@ def torchInstallPlan(info: DeviceInfo, backend: Optional[str] = None,
     else:
         verb = "Install"
     if want == "cpu":
-        what = "PyTorch (CPU)"
+        title = what = "PyTorch (CPU)"
         if not info.nvidiaGpu:
             what += ": no NVIDIA GPU found"
         elif not info.driverVersion:
@@ -576,7 +653,7 @@ def torchInstallPlan(info: DeviceInfo, backend: Optional[str] = None,
             what += ": NVIDIA driver %s is too old for current PyTorch GPU builds" % (
                 info.driverVersion)
     else:
-        what = "PyTorch for NVIDIA GPU (CUDA %s.%s)" % (want[2:-1], want[-1])
+        title = what = "PyTorch for NVIDIA GPU (CUDA %s.%s)" % (want[2:-1], want[-1])
         if info.driverVersion:
             what += " for driver %s" % info.driverVersion
     desc = "%s %s." % (verb, what)
@@ -585,7 +662,10 @@ def torchInstallPlan(info: DeviceInfo, backend: Optional[str] = None,
     if kind == "pytorchutils":
         desc += " Uses the PyTorch extension."
     return InstallPlan(desc, args=args, kind=kind, backend=want, preArgs=pre,
-                       torchRequirement=torchRequirement)
+                       torchRequirement=torchRequirement, title=title, stepKey="torch",
+                       kept=kept, downloadMB=torchDownloadMB(info.platform, want),
+                       installSeconds=TORCH_INSTALL_S_CPU if want == "cpu"
+                       else TORCH_INSTALL_S_CUDA)
 
 
 #: The oldest Python the Inference Engine runs models on (D68, #461): nnU-Net 2.8.1, which
@@ -620,7 +700,9 @@ def standaloneInstallPlan(root: Optional[str] = None) -> InstallPlan:
     return InstallPlan(
         "Install Python %s for models (about %d MB): %s." % (
             standalone.PYTHON_VERSION, standalone.DOWNLOAD_MB, standalone.whyText()),
-        kind="standalone", root=root)
+        kind="standalone", root=root, title="Python %s for models" % standalone.PYTHON_VERSION,
+        stepKey="python", downloadMB=standalone.DOWNLOAD_MB,
+        installSeconds=standalone.UNPACK_S + standalone.VENV_S)
 
 
 def nnunetInstallPlan(version: Optional[str], info: Optional[DeviceInfo] = None) -> InstallPlan:
@@ -640,4 +722,17 @@ def nnunetInstallPlan(version: Optional[str], info: Optional[DeviceInfo] = None)
     if info is not None and info.nnunetVersion:
         verb = "Replace nnU-Net %s with" % info.nnunetVersion
     return InstallPlan("%s nnU-Net %s." % (verb, version),
-                       args=["install", "nnunetv2==%s" % version])
+                       args=["install", "nnunetv2==%s" % version],
+                       title="nnU-Net %s" % version, stepKey="nnunet",
+                       kept="pip's cache keeps the files it finished downloading",
+                       downloadMB=NNUNET_DOWNLOAD_MB, installSeconds=NNUNET_INSTALL_S)
+
+
+def pipVersion(pythonExe: str, env: Optional[Dict[str, str]] = None,
+               runCmd: Optional[Callable[..., Tuple[int, str]]] = None) -> Optional[str]:
+    """pip's version in ``pythonExe`` (``python -m pip --version``), or None. Blocking:
+    call it off the UI thread."""
+    run = runCmd or _defaultRunCmd
+    code, out = run([pythonExe, "-m", "pip", "--version"], 60.0, env)
+    match = re.match(r"\s*pip\s+(\S+)", out or "")
+    return match.group(1) if code == 0 and match else None

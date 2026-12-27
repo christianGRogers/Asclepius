@@ -209,6 +209,7 @@ REQUIRED = (
     "InferenceEngineLib/runner.py",
     "InferenceEngineLib/predict_worker.py",
     "InferenceEngineLib/standalone.py",
+    "InferenceEngineLib/setupsteps.py",
     "InferenceEngineLib/updater.py",
     "inference_bundle/pickle_scan.py",
     "inference_bundle/labels.py",

@@ -43,7 +43,18 @@ KNOWN_DECODERS = ("argmax", "fg_threshold")
 
 #: Keys ``model.json`` may leave out. ``decode_params`` holds the decoder's parameters
 #: (D69): absent or ``{}`` for ``argmax``, ``{"t": <0..1>}`` for ``fg_threshold``.
-OPTIONAL_KEYS = ("decode_params",)
+OPTIONAL_KEYS = ("decode_params", "network_trainer")
+
+#: ``network_trainer`` (#494): the stock nnU-Net trainer class whose
+#: ``build_network_architecture`` the module uses when the checkpoint's own trainer (a
+#: custom one, such as ``nnUNetTrainer_janus1l``) is not in the module's nnunetv2. Written
+#: only by ``model-release package`` after it checked, on Trillium, that both classes build
+#: the same ``state_dict`` keys and shapes. A closed set: the stock class only.
+NETWORK_TRAINERS = ("nnUNetTrainer",)
+#: The first module version that reads ``network_trainer``. Older modules ignore the key and
+#: fail to load the model, so a manifest with it must ask for this version or newer, and older
+#: modules then say "needs a newer Inference Engine".
+NETWORK_TRAINER_MIN_MODULE = "0.5.0"
 
 #: Every key ``model.json`` may have. All but ``OPTIONAL_KEYS`` are required; any other
 #: key is refused.
@@ -52,7 +63,7 @@ MANIFEST_KEYS = (
     "name", "version", "title", "description", "released_at",
     # model
     "framework", "nnunet_version", "dataset", "trainer", "plans", "configuration",
-    "folds", "checkpoint",
+    "folds", "checkpoint", "network_trainer",
     # labels
     "labels", "colors",
     # inputs
@@ -213,6 +224,25 @@ def decode_param_problems(decode, params):
     return [f"decode {decode!r} takes no decode_params"]
 
 
+def network_trainer_problems(manifest):
+    """What is wrong with ``manifest``'s ``network_trainer`` (#494); [] if absent or fine."""
+    if "network_trainer" not in manifest:
+        return []
+    value = manifest["network_trainer"]
+    if value not in NETWORK_TRAINERS:
+        return ["network_trainer must be one of {} (a stock nnU-Net trainer), not {!r}".format(
+            ", ".join(NETWORK_TRAINERS), value)]
+    errors = []
+    if manifest.get("trainer") == value:
+        errors.append("network_trainer is only for a custom trainer; trainer is already "
+                      f"{value!r}")
+    minimum = semver_key(manifest.get("min_module_version"))
+    if minimum is not None and minimum < semver_key(NETWORK_TRAINER_MIN_MODULE):
+        errors.append(f"network_trainer needs min_module_version {NETWORK_TRAINER_MIN_MODULE} "
+                      "or newer (older modules cannot load the model)")
+    return errors
+
+
 def validate_manifest(manifest):
     """Every way ``manifest`` (a parsed ``model.json``) breaks the contract; [] if none."""
     if not isinstance(manifest, dict):
@@ -302,6 +332,7 @@ def validate_manifest(manifest):
     elif has("decode"):
         errors.extend(decode_param_problems(manifest["decode"],
                                             manifest.get("decode_params")))
+    errors.extend(network_trainer_problems(manifest))
     if has("min_vram_gb"):
         v = manifest["min_vram_gb"]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) \

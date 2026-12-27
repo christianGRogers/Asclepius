@@ -24,7 +24,13 @@ except ImportError:  # pragma: no cover - Python 3.9/3.10
 # refuse the same bundles.
 from inference_bundle import check_bundle, scan_checkpoint  # noqa: F401 (package scans with it)
 from inference_bundle.labels import label_mismatch  # noqa: F401 (package checks with it)
-from inference_bundle.manifest import decode_param_problems, path_problem, required_files
+from inference_bundle.manifest import (  # noqa: F401 (NETWORK_TRAINERS: package checks with it)
+    NETWORK_TRAINERS,
+    decode_param_problems,
+    network_trainer_problems,
+    path_problem,
+    required_files,
+)
 
 #: Decoders the Inference Engine module has built in (#446). A name not listed is refused here,
 #: so a bundle the module would refuse is never packaged. ``fg_threshold`` is Janus 1-L's (D69;
@@ -60,19 +66,19 @@ EXECUTABLE_SUFFIXES = (".py", ".pyc", ".pyo", ".so", ".dll", ".dylib", ".exe", "
 MANIFEST_KEYS = (
     "name", "version", "title", "description", "released_at",
     "framework", "nnunet_version", "dataset", "trainer", "plans", "configuration", "folds",
-    "checkpoint",
+    "checkpoint", "network_trainer",
     "labels", "colors", "inputs", "decode", "decode_params",
     "min_module_version", "min_vram_gb", "license", "model_card",
     "files",
 )
-#: Keys model.json may leave out: ``decode_params`` is written only when the toml has it, so
-#: an argmax model's model.json is unchanged.
-OPTIONAL_KEYS = ("decode_params",)
+#: Keys model.json may leave out: ``decode_params`` and ``network_trainer`` (#494) are written
+#: only when the toml has them, so other models' model.json is unchanged.
+OPTIONAL_KEYS = ("decode_params", "network_trainer")
 TOML_KEYS = {"name", "version", "title", "description", "decode", "decode_params", "license",
              "min_module_version", "min_vram_gb", "model", "labels", "colors", "inputs",
              "ledger", "card"}
 TOML_MODEL_KEYS = {"nnunet_version", "dataset", "trainer", "plans", "configuration", "folds",
-                   "checkpoint"}
+                   "checkpoint", "network_trainer"}
 TOML_LEDGER_KEYS = {"splits", "ja6_exception", "fine_tuned_from", "predict_only"}
 #: ``[ledger] predict_only``: the pinned lists a dataset may hold for prediction only, in no fold
 #: (#480: Dataset 718 holds the locked 100 of D45). A closed set; each names a list the
@@ -224,6 +230,12 @@ def load_toml(path) -> Dict[str, Any]:
     m.setdefault("checkpoint", CHECKPOINT)
     _need(m["checkpoint"] == CHECKPOINT,
           f"{where} [model]: 'checkpoint' must be {CHECKPOINT} (the contract's)")
+    if "network_trainer" in m:
+        # #494: package checks the networks match before it writes the field.
+        problems = network_trainer_problems({"network_trainer": m["network_trainer"],
+                                             "trainer": m["trainer"],
+                                             "min_module_version": conf["min_module_version"]})
+        _need(not problems, f"{where} [model]: {'; '.join(problems)}")
     _labels_colors(conf.get("labels"), conf.get("colors"), where)
     inputs = conf.get("inputs")
     _need(isinstance(inputs, dict) and inputs.get("modality") == "CT",
@@ -262,6 +274,7 @@ def manifest_from_toml(conf: Dict[str, Any], files: Dict[str, str],
         "framework": FRAMEWORK, "nnunet_version": m["nnunet_version"], "dataset": m["dataset"],
         "trainer": m["trainer"], "plans": m["plans"], "configuration": m["configuration"],
         "folds": list(m["folds"]), "checkpoint": m["checkpoint"],
+        "network_trainer": m.get("network_trainer"),
         "labels": {k: conf["labels"][k] for k in sorted(conf["labels"], key=int)},
         "colors": {k: list(conf["colors"][k]) for k in sorted(conf["colors"], key=int)},
         "inputs": {"modality": "CT", "spacing_note": conf["inputs"]["spacing_note"]},
@@ -272,8 +285,9 @@ def manifest_from_toml(conf: Dict[str, Any], files: Dict[str, str],
         "model_card": MODEL_CARD_NAME,
         "files": {k: files[k] for k in sorted(files)},
     }
-    if out["decode_params"] is None:
-        del out["decode_params"]
+    for key in OPTIONAL_KEYS:
+        if out[key] is None:
+            del out[key]
     validate_manifest(out)
     return out
 
@@ -306,6 +320,8 @@ def validate_manifest(man: Any, where: str = MANIFEST_NAME) -> Dict[str, Any]:
         _str(man, k, where, IDENT_RE)
     _folds(man["folds"], where)
     _need(man["checkpoint"] == CHECKPOINT, f"{where}: checkpoint must be {CHECKPOINT}")
+    problems = network_trainer_problems(man)
+    _need(not problems, f"{where}: {'; '.join(problems)}")
     _labels_colors(man["labels"], man["colors"], where)
     inputs = man["inputs"]
     _need(isinstance(inputs, dict) and inputs.get("modality") == "CT"

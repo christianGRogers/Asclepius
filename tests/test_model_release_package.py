@@ -322,7 +322,8 @@ def test_janus1l_toml_is_d69s_model():
     assert conf["decode"] == "fg_threshold" and conf["decode_params"] == {"t": 0.35}
     assert conf["min_module_version"] == "0.2.0" and conf["license"] == D75_LICENSE
     man = _manifest_1l()
-    assert man["decode_params"] == {"t": 0.35} and list(man) == list(spec.MANIFEST_KEYS)
+    assert man["decode_params"] == {"t": 0.35}
+    assert list(man) == [k for k in spec.MANIFEST_KEYS if k != "network_trainer"]
     assert sorted(f for f in man["files"] if f.endswith(".pth")) == [
         spec.trainer_dir(man) + f"/fold_{n}/checkpoint_final.pth" for n in (0, 1)]
     # The shared validator, the one the server runs, takes it too.
@@ -723,3 +724,94 @@ def test_janus1l_toml_names_the_locked100_as_predict_only():
     held = pk.predict_only_list(conf, REPO)
     assert held["count"] == 100 and held["ids_sha256"] == pk.LOCKED100_SHA256
     assert "predict_only" not in spec.load_toml(REPO / "models" / "janus0.toml")["ledger"]
+
+
+# --------------------------------------------------------------------------
+# network_trainer (#494): the stock class the module builds a custom trainer's network with
+
+
+NT_TOML = (TOML.replace('trainer = "nnUNetTrainer"',
+                        'trainer = "nnUNetTrainer_custom"\nnetwork_trainer = "nnUNetTrainer"')
+           .replace('min_module_version = "0.1.0"', 'min_module_version = "0.5.0"'))
+
+
+def _nt_model(model):
+    model["toml"].write_text(NT_TOML)
+    td = model["td"].parent / "nnUNetTrainer_custom__nnUNetPlans__3d_fullres"
+    model["td"].rename(td)
+    model["td"] = td
+    return model
+
+
+def test_package_writes_network_trainer_only_after_its_check(model, monkeypatch):
+    _nt_model(model)
+    calls = []
+
+    def check(conf, sources, log=print, find_trainer=None):
+        calls.append(conf["model"]["trainer"])
+        return {"trainer": conf["model"]["trainer"], "network_trainer": "nnUNetTrainer"}
+
+    monkeypatch.setattr(pk, "check_network_trainer", check)
+    out = run(model, splits=model["splits"])
+    assert calls == ["nnUNetTrainer_custom"]
+    man = out["manifest"]
+    assert man["network_trainer"] == "nnUNetTrainer" and man["trainer"] == "nnUNetTrainer_custom"
+    assert list(man) == [k for k in spec.MANIFEST_KEYS if k != "decode_params"]
+    pk.verify_bundle(out["bundle"])
+    log = json.loads((model["out"] / "tiny-0.1.0.package.json").read_text())
+    assert log["network_trainer"]["trainer"] == "nnUNetTrainer_custom"
+
+
+def test_package_without_torch_or_nnunet_refuses_network_trainer(model, monkeypatch):
+    """The check needs nnU-Net; without it nothing is written (run package on Trillium)."""
+    import sys
+
+    _nt_model(model)
+    monkeypatch.setitem(sys.modules, "nnunetv2", None)
+    with pytest.raises(pk.PackageError, match="needs torch and nnU-Net"):
+        run(model, splits=model["splits"])
+    assert not model["out"].exists() or not list(model["out"].glob("*.zip"))
+
+
+def test_no_network_trainer_runs_no_check_and_writes_no_field(model, monkeypatch):
+    monkeypatch.setattr(pk, "check_network_trainer", lambda *a, **k: None)
+    out = run(model, splits=model["splits"])
+    assert "network_trainer" not in out["manifest"]
+
+
+@pytest.mark.parametrize("old, new, match", [
+    ('network_trainer = "nnUNetTrainer"', 'network_trainer = "nnUNetTrainerNoMirroring"',
+     "must be one of nnUNetTrainer"),
+    ('min_module_version = "0.5.0"', 'min_module_version = "0.4.0"',
+     "needs min_module_version 0.5.0"),
+    ('trainer = "nnUNetTrainer_custom"', 'trainer = "nnUNetTrainer"', "only for a custom trainer"),
+])
+def test_bad_network_trainer_toml_refused(model, old, new, match):
+    assert old in NT_TOML
+    model["toml"].write_text(NT_TOML.replace(old, new))
+    with pytest.raises(spec.SpecError, match=match):
+        run(model)
+
+
+@pytest.mark.parametrize("name, trainer", [("janus0", "nnUNetTrainerICX4"),
+                                           ("janus1l", "nnUNetTrainer_janus1l")])
+def test_janus_tomls_take_network_trainer(tmp_path, name, trainer):
+    """The PM's follow-up (0.1.2): each Janus TOML with network_trainer and module 0.5.0 loads,
+    and its model.json carries the field, which the shared validator (the server's) accepts."""
+    import re
+
+    from inference_bundle import validate_manifest
+
+    text = (REPO / "models" / f"{name}.toml").read_text(encoding="utf-8")
+    text = text.replace(f'trainer = "{trainer}"',
+                        f'trainer = "{trainer}"\nnetwork_trainer = "nnUNetTrainer"')
+    text = re.sub(r'min_module_version = "[^"]*"', 'min_module_version = "0.5.0"', text)
+    toml = tmp_path / f"{name}.toml"
+    toml.write_text(text, encoding="utf-8")
+    conf = spec.load_toml(toml)
+    files = {p: "a" * 64 for p in spec.expected_files(conf["model"])}
+    man = spec.manifest_from_toml(conf, files, RELEASED)
+    assert man["network_trainer"] == "nnUNetTrainer" and man["trainer"] == trainer
+    assert validate_manifest(man) == []
+    man["min_module_version"] = "0.4.0"
+    assert any("needs min_module_version 0.5.0" in e for e in validate_manifest(man))

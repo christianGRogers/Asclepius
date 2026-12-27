@@ -306,3 +306,55 @@ def test_the_worker_refuses_a_torch_without_safe_globals():
 def test_the_worker_restricts_torch_load_before_nnunet_loads_anything():
     body = Path(predict_worker.__file__).read_text().split("def runNnunet(args):", 1)[1]
     assert body.index("restrictTorchLoad(torch)") < body.index("from nnunetv2")
+
+
+def test_network_trainer_reaches_the_worker_command():
+    """#494: the manifest's network_trainer becomes --network-trainer; none, no flag."""
+    manifest = SimpleNamespace(decode="argmax", folds=[0], checkpoint="checkpoint_final.pth",
+                               labels={1: "LM"}, network_trainer="nnUNetTrainer")
+    cached = SimpleNamespace(manifest=manifest, modelFolder="/m")
+    req = runner.requestFor("/in.nii.gz", "/out", cached, "cpu", pythonExe="py")
+    cmd = runner.Runner().buildCommand(req)
+    assert cmd[cmd.index("--network-trainer") + 1] == "nnUNetTrainer"
+    manifest.network_trainer = ""
+    req = runner.requestFor("/in.nii.gz", "/out", cached, "cpu", pythonExe="py")
+    assert "--network-trainer" not in runner.Runner().buildCommand(req)
+    args = predict_worker.buildParser().parse_args(cmd[3:])
+    assert args.network_trainer == "nnUNetTrainer"
+
+
+def _fake_pfr():
+    class Stock:
+        pass
+
+    def find(name):
+        if name == "nnUNetTrainer":
+            return Stock
+        raise RuntimeError("Could not find requested nnunet trainer %s" % name)
+
+    return SimpleNamespace(recursive_find_trainer_class_by_name=find), Stock
+
+
+def test_trainer_fallback_uses_the_declared_stock_class(monkeypatch):
+    messages = []
+    monkeypatch.setattr(predict_worker, "message", messages.append)
+    pfr, stock = _fake_pfr()
+    predict_worker.installTrainerFallback(pfr, "nnUNetTrainer")
+    assert pfr.recursive_find_trainer_class_by_name("nnUNetTrainer_janus1l") is stock
+    assert "nnUNetTrainer_janus1l is not installed" in messages[0]
+    assert pfr.recursive_find_trainer_class_by_name("nnUNetTrainer") is stock
+    # Installed twice (two runs in one process) still wraps nnU-Net's own lookup once.
+    predict_worker.installTrainerFallback(pfr, "")
+    with pytest.raises(predict_worker.TrainerNotAvailable):
+        pfr.recursive_find_trainer_class_by_name("nnUNetTrainer_janus1l")
+
+
+def test_trainer_fallback_without_network_trainer_says_update(monkeypatch):
+    pfr, stock = _fake_pfr()
+    predict_worker.installTrainerFallback(pfr, "")
+    assert pfr.recursive_find_trainer_class_by_name("nnUNetTrainer") is stock
+    with pytest.raises(predict_worker.TrainerNotAvailable,
+                       match=r"trained with an nnU-Net trainer \(nnUNetTrainerICX4\).*needs a "
+                             r"newer Inference Engine") as e:
+        pfr.recursive_find_trainer_class_by_name("nnUNetTrainerICX4")
+    assert "nnUNet_extTrainer" not in str(e.value)

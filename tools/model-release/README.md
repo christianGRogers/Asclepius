@@ -22,7 +22,8 @@ One file per model holds every decision about a release:
   Janus 1-L) with its threshold in `[decode_params]` (`t = 0.35`) and `min_module_version` at
   least `0.2.0`. `decode_params` goes into model.json only when the toml has it;
 - the license, `min_module_version` and `min_vram_gb`;
-- the `[model]` fields: nnU-Net version, dataset, trainer, plans, configuration and folds;
+- the `[model]` fields: nnU-Net version, dataset, trainer, plans, configuration and folds, and
+  for a model trained with a custom trainer `network_trainer = "nnUNetTrainer"` (#494, below);
 - the `[ledger]` training splits, and for Janus 0 and its fine-tunes the JA6 exception (`ja6_exception`, `fine_tuned_from`; D71, below);
 - the model card text, under `[card]`.
 
@@ -48,6 +49,19 @@ It reads `nnunet_results/<dataset>/<trainer>__<plans>__<configuration>/`. It ref
 - any `fold_N/checkpoint_final.pth` listed in `folds`.
 
 Next it checks the **training ledger** (below). Then every `fold_N/checkpoint_final.pth` goes through the shared **pickle scan**, `inference_bundle.scan_checkpoint` from #450 (D66 decision 2 on #444). A `.pth` is a pickle, and the scan refuses any global reference outside an allowlist without loading anything. The file set the bundle must hold (`required_files`) and the path rules (no `:`, no code) also come from `inference_bundle`, the module the server checks with at registration. **The TOML's `labels` must equal the model's own `dataset.json`** (D68): every non-zero label value, with its name, and nothing else (`ignore` is left out). Two labels swapped or one left out is a refusal, from `inference_bundle.label_mismatch`, the same check the server runs at registration and the module runs on its cache. Then it writes the zip. Each file is read once and hashed as it's written. The zip goes to a `.partial` file, is re-read and verified against `model.json`, and only then is renamed. Packaging is reproducible: the same inputs and `--released-at` give the same sha256.
+
+**`network_trainer` (#494).** The module's nnunetv2 is stock and a bundle holds no code, so a
+checkpoint that names a custom trainer (`nnUNetTrainerICX4`, `nnUNetTrainer_janus1l`) cannot be
+loaded as it is. With `[model] network_trainer = "nnUNetTrainer"`, `package` builds the network
+with the trainer's `build_network_architecture` and with nnU-Net's stock `nnUNetTrainer`, for this
+model's plans and configuration, as nnU-Net's predictor does, and refuses unless both give the same
+network class and the same `state_dict` keys and shapes. Only then does `network_trainer` go into
+model.json, and the module (0.5.0 or newer, so `min_module_version` must be at least `0.5.0`)
+builds the network with the stock class. The check needs torch and nnU-Net (the icx14 venv as
+`MODEL_RELEASE_PYTHON`). The trainer is found as for training: nnU-Net's own package (Janus 0's
+`nnUNetTrainerICX4` is in the icx4 venv's, copied by `./icx4`), then `$nnUNet_extTrainer`, which
+defaults to this checkout's `src/segtrain/nnunet_ext` (Janus 1-L, 1-F). What was compared goes in
+the package log under `network_trainer`.
 
 The bundle (the #444 contract):
 
@@ -190,3 +204,8 @@ Locally, `model-release tag <name> <version>` is a dry run. It prints what the w
   short (#482);
 - registering;
 - the tag dry run.
+
+`tests/test_inference_custom_trainer.py` (CI's end-to-end job: torch, nnU-Net 2.8.1, the toy model)
+checks `network_trainer` against real nnU-Net: a matching trainer is packaged, a trainer with a wider
+network is refused, the Janus 0, 1-L and 1-F trainers build the stock network, and a bundle whose
+checkpoint names a trainer nobody has runs through the module's runner.

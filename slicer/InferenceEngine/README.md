@@ -4,7 +4,7 @@ A 3D Slicer module that runs a released Bradensbay model on a CT, **on your own
 computer**. The CT never leaves the computer: the module downloads the model and
 runs it locally. It never uploads an image.
 
-The contract it follows is issue #444 (D66). The module is version 0.4.0.
+The contract it follows is issue #444 (D66). The module is version 0.5.0.
 
 ## Install
 
@@ -155,6 +155,7 @@ code. So, besides the sha256 checks, the module:
 | Models cannot run on a Mac with an Intel processor | PyTorch has no version for Intel Macs that loads models safely. Use a Mac with Apple silicon, or a Windows or Linux computer. |
 | This Slicer's Python is 3.9, too old to run models, and setting up the module's own Python failed | Slicer 5.8 only. The message says which step failed. Check your internet connection and press **Set up** again: it continues where it stopped. If the downloaded Python failed its check, it was deleted; press **Set up** to download it again, and if that repeats, tell the project lead. Or install Slicer 5.12, which needs no separate Python. |
 | Setup failed at step N (PyTorch ... or nnU-Net ...) | pip stopped. Open **Details** for its output, check your internet connection and press **Set up** again: the steps already finished are kept. If it fails again at the same step, send the project lead the text under **Details**. |
+| This model was trained with an nnU-Net trainer (...) that this Inference Engine cannot load | The model's bundle does not say how to build its network without its training code. Update the module; if it still happens, tell the project lead. |
 | The run failed | Open **Details** for the last lines of nnU-Net's output. A run on the CPU can take many minutes, and a large CT needs plenty of memory. |
 
 ## For developers
@@ -186,6 +187,13 @@ code. So, besides the sha256 checks, the module:
   most likely vessel. `tests/test_inference_janus1l.py` checks it against
   `threshold_export.py` bit for bit. A 1-L run takes about twice as long as a Janus 0 run.
   - `updater.py` handles updates.
+- **Custom trainers** (from 0.5.0, #494): a model trained with its own nnU-Net trainer
+  (Janus 0, Janus 1-L) names that class in its checkpoint, and the module's nnunetv2 does
+  not have it (a bundle holds no code). When `model.json` has `network_trainer:
+  "nnUNetTrainer"`, the worker builds the network with nnU-Net's stock class instead;
+  `model-release package` writes that field only after checking that both classes build the
+  same network. Without it the run stops with "needs a newer Inference Engine".
+  `tests/test_inference_custom_trainer.py` runs such a model through the worker.
 - **Stub runner:** `INFERENCE_ENGINE_STUB_RUNNER=1` swaps nnU-Net for a stub
   run that uses the same subprocess path and needs no torch.
 - **Text:** no em dash anywhere in the module. A test checks it.

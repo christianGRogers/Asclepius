@@ -11,12 +11,12 @@
 # as experiments/Crucible/j1l_r1/threshold_export.py does. The `fg_threshold` decoder is that
 # whole recipe; it needs Inference Engine 0.2.0.
 name = "janus1l"
-version = "0.1.1"
+version = "0.1.2"
 title = "Janus 1-L: coronary arteries by territory"
 description = "Segments the coronary arteries on a CT angiogram into four territories: left main, LAD, LCx and RCA. An ensemble of two fine-tunes of Janus 0, exported at foreground threshold 0.35."
 decode = "fg_threshold"
 license = "Research use only, not for clinical use. Shared only with approved Inference Engine users."
-min_module_version = "0.2.0"
+min_module_version = "0.5.0"
 min_vram_gb = 8
 
 [decode_params]
@@ -29,6 +29,9 @@ t = 0.35
 nnunet_version = "2.8.1"
 dataset = "Dataset718_Janus1L"
 trainer = "nnUNetTrainer_janus1l"
+# #494/#498: the module builds the network with the stock class (same network, checked on
+# Trillium by `model-release package`), so it needs no custom trainer class installed.
+network_trainer = "nnUNetTrainer"
 plans = "nnUNetResEncUNetPlans_60G_iso05"
 configuration = "3d_fullres"
 folds = [0, 1]

@@ -1,7 +1,8 @@
-"""``model-release package|upload|tag`` (#447). See tools/model-release/README.md.
+"""``model-release package|upload|tag|deprecate`` (#447, #495). See tools/model-release/README.md.
 
 ``package`` runs anywhere the weights are (Trillium, through ``trillium-run model-release
 package``). ``upload`` and ``tag`` are the lead's, or run on the lead's word: every release is.
+``deprecate`` (#495) cannot be undone: the PM runs it through ``trillium-run``, on the lead's word.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import argparse
 import sys
 from typing import List, Optional
 
-from . import __version__, package, tag, upload
+from . import __version__, deprecate, package, tag, upload
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -21,6 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     package.add_parser(sub)
     upload.add_parser(sub)
     tag.add_parser(sub)
+    deprecate.add_parser(sub)
     return p
 
 

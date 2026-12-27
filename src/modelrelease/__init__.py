@@ -8,7 +8,8 @@ Modules:
 * :mod:`modelrelease.package`  writes the bundle zip, ``model.json`` and ``MODEL_CARD.md``
 * :mod:`modelrelease.upload`   resumable chunked upload to ``Models/<name>/<version>/``, register
 * :mod:`modelrelease.tag`      the ``model-<name>-v<version>`` tag and release notes (dry run)
-* :mod:`modelrelease.cli`      ``model-release package|upload|tag``
+* :mod:`modelrelease.deprecate` ``PUT inference/models/<name>/<version>`` deprecated (#495)
+* :mod:`modelrelease.cli`      ``model-release package|upload|tag|deprecate``
 
 Standard library only (Python 3.9+), so it runs on a Trillium login node with nothing installed;
 ``package`` imports ``segtrain`` and ``janusm`` from this checkout for the guards.

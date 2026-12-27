@@ -7,6 +7,7 @@ This tool releases a trained nnU-Net model to the **Inference Engine** (#444). I
 | `model-release package <name>` | agents (via `trillium-run`) or the lead | where the weights are: Trillium | the bundle zip, its `.sha256`, `model.json`, a package log |
 | `model-release upload <bundle.zip>` | **the lead**, or on the lead's word | Trillium if its login nodes reach janus over HTTPS, else the lead's computer | `Models/<name>/<version>/<name>-<version>.zip` on janus, registered with `POST inference/models` |
 | `model-release tag <name> <version>` | **the lead** dispatches the *Model release* workflow | GitHub Actions | the `model-<name>-v<version>` tag and a GitHub release with `model.json` and the sha256, **never weights** |
+| `model-release deprecate <name> <version>` | **the PM** via `trillium-run`, on the lead's word (#495) | Trillium | the release's `status` on janus: `deprecated`, for good |
 
 **Every release is on the lead's word** (#444). Writing a `models/<name>.toml` releases nothing.
 
@@ -98,7 +99,7 @@ Agents package with `trillium-run model-release package <name>` (`tools/trillium
 - `MODEL_RELEASE_PYTHON`, a Python with numpy, e.g. the icx14 venv's.
 
 Agents then post the printed sha256 on the issue. `tag` is refused there (the workflow tags), and `upload`
-runs there for the PM only, with the lead's key file (D72, #472; `tools/trillium-run/README.md`).
+and `deprecate` run there for the PM only, with the lead's key file (D72, #472, #495; `tools/trillium-run/README.md`).
 
 Where the weights are:
 - Janus 0: `$SCRATCH/janus0`;
@@ -170,6 +171,33 @@ A release is never edited or deleted.
 
 **Where to upload from.** Try Trillium first. If a login node can't reach `https://janus.bradensbay.com` (outbound HTTPS from login nodes is the cluster's policy, not ours), copy the bundle, its `.sha256` and `<name>-<version>.model.json` to the lead's computer and upload from there. On the lead's computer, check `sha256sum -c <bundle>.sha256` first.
 
+## `deprecate`
+
+```sh
+tools/model-release/model-release deprecate janus0 0.1.0 \
+    --api-key-file ~/.config/model-release/janus-admin.key
+```
+
+It hides an old version in the Inference Engine module: janus's admin-only `PUT inference/models/<name>/<version>`
+with `{"status": "deprecated"}`. The module then lists that version only when "Show older models" is ticked.
+**It cannot be undone**: janus never makes a deprecated release current again. Deprecating is on the lead's word;
+the PM runs it with `trillium-run model-release deprecate <name> <version>` (`tools/trillium-run/README.md`), which
+uses the lead's key file on Trillium, so the PM never handles the key.
+
+The key is read as for `upload` (`--api-key-file` or `$MODEL_RELEASE_GIRDER_KEY`), never printed or logged, and it
+goes to janus over https only. Before changing anything it refuses (exit 2):
+- a name that is not a model of this checkout (no `models/<name>.toml`, or one naming another model), or a version
+  that is not semver;
+- a version janus has not registered (it lists the registered ones);
+- **the newest version of the model that is not deprecated** (by semver), so a model always keeps a version shown.
+  Register a newer version first.
+
+A version already deprecated exits 0 with "already deprecated" and sends nothing. Otherwise it prints the status
+before, sends the change, reads `GET inference/models` again and prints the status after with janus's record. If
+janus reports anything but `deprecated` after the change, it exits 1. A non-admin key exits 1 before any change.
+
+The GitHub release of a deprecated version stays until the lead deletes it in the GitHub UI; the tag stays.
+
 ## `tag` and the *Model release* workflow
 
 The tag is a public record that the model was registered on janus. The lead dispatches **Actions → Model release** with `name` and `version`, from `dev` or `main`. The workflow (`.github/workflows/model-release.yml`):
@@ -182,11 +210,13 @@ Locally, `model-release tag <name> <version>` is a dry run. It prints what the w
 
 ## Tests
 
-`pytest tests/test_model_release_package.py tests/test_model_release_upload.py tests/test_model_release_tag.py tests/test_trillium_run.py` covers:
+`pytest tests/test_model_release_package.py tests/test_model_release_upload.py tests/test_model_release_tag.py tests/test_model_release_deprecate.py tests/test_trillium_run.py` covers:
 - packaging a tiny fake model;
 - the sha256 checks and every refusal;
 - the upload against a fake Girder, including resume, 413 halving and the chunk-minimum message;
 - the lock, the server-side hash check (and its download fallback), `--discard-upload`, and an error body cut
   short (#482);
 - registering;
-- the tag dry run.
+- the tag dry run;
+- `deprecate` against a fake janus: each refusal, success, a read-back that disagrees, and the key never in output,
+  argv or a URL (#495).

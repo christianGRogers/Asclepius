@@ -21,6 +21,7 @@ Agents call this; they never call ssh. It uses only a master connection the lead
     trillium-run model-release upload <name> <version> [--discard-upload]
                                                           PM only (D72): upload, detached (#482)
     trillium-run upload-status <name> <version>           the detached upload, as check-status
+    trillium-run model-release deprecate <name> <version> PM only (D72): hide an old version (#495)
 
 `check` starts on Trillium detached (setsid nohup), writes check.txt and check.exit there, and
 returns at once: a dropped connection no longer kills it. `check-status` exits with the check's own
@@ -42,6 +43,11 @@ longer leaves an upload running unseen; a second start while one runs is refused
 `upload-status <name> <version>` follows it with check-status's contract. `--discard-upload` (the
 PM only) deletes the one item the bundle's state file names, only once janus's sha256 of it is not
 the bundle's (tools/model-release/README.md).
+
+`model-release deprecate <name> <version>` (#495) runs only when TRILLIUM_RUN_CALLER starts with
+"pm ", with exactly those two arguments. It checks the key file as `upload` does, then runs
+`model-release deprecate <name> <version> --api-key-file <MODEL_RELEASE_KEY_FILE>` in the foreground
+(a few requests). It cannot be undone; `model-release` itself refuses the newest version shown.
 
 `collect` (D65 amended, 2026-12-25, #455) runs only when TRILLIUM_RUN_CALLER starts with "pm "; the
 launchers' own guards (ledger, one look, pins, the pred_fir list) still decide. 1-L's collect
@@ -101,6 +107,8 @@ MODEL_RELEASE_ENV = ("nnUNet_results", "nnUNet_preprocessed", "MODEL_RELEASE_OUT
 # The names `package` gets as env. The key file's path and the API URL go to `upload` as flags only.
 PACKAGE_ENV = ("nnUNet_results", "nnUNet_preprocessed", "MODEL_RELEASE_OUT")
 MODEL_RELEASE_LEAD = {"tag"}
+#: The model-release subcommands whose first argument is a model name, not a data folder.
+MODEL_RELEASE_NAMED = ("package", "upload", "deprecate")
 # upload, the PM only (D72, #472): the caller label must start with this, as for collect.
 UPLOAD_CALLER = COLLECT_CALLER
 #: The one flag `model-release upload` takes through trillium-run (#482).
@@ -335,19 +343,22 @@ def _contained(rel, base_rel, conf, action):
 
 
 def _model_release(args, conf):
-    """`model-release package <name>` in the repository on Trillium; `upload <name> <version>` for
-    the PM (D72); tag never."""
+    """`model-release package <name>` in the repository on Trillium; `upload <name> <version>` and
+    `deprecate <name> <version>` for the PM (D72, #495); tag never."""
     if args and args[0] in MODEL_RELEASE_LEAD:
         raise Refused(f"'model-release {args[0]}' is not run through trillium-run: the Model "
                       "release workflow tags")
     # Every word but the model name is still checked for data folders.
     for i, word in enumerate(args):
-        if not (i == 1 and args[0] in ("package", "upload")):
+        if not (i == 1 and args[0] in MODEL_RELEASE_NAMED):
             _no_data(word)
     if args and args[0] == "upload":
         return _model_release_upload(args, conf)
+    if args and args[0] == "deprecate":
+        return _model_release_deprecate(args, conf)
     if len(args) != 2 or args[0] != "package":
-        raise Refused("model-release takes only: package <name>, or upload <name> <version>")
+        raise Refused("model-release takes only: package <name>, upload <name> <version>, or "
+                      "deprecate <name> <version>")
     name = args[1]
     if not MODEL_NAME_RE.fullmatch(name):
         raise Refused(f"'{name}' is not a model name ([a-z][a-z0-9_-], at most 64)")
@@ -399,6 +410,54 @@ def _upload_status(args, conf):
     return _job_status(_release_out(conf), " ".join(args), _upload_job(*args))
 
 
+_REFUSE = 'echo "trillium-run: REFUSE: {}" >&2; exit 2'
+
+
+def _require_pm(what):
+    caller = os.environ.get("TRILLIUM_RUN_CALLER", "")
+    if not caller.startswith(UPLOAD_CALLER):
+        raise Refused(f"'model-release {what}' runs only for the PM (TRILLIUM_RUN_CALLER "
+                      f"\"pm #<issue>\", D72), not '{caller or 'unlabelled'}'")
+
+
+def _key_file(conf):
+    """The config's MODEL_RELEASE_KEY_FILE and MODEL_RELEASE_API_URL; refuses without a key file."""
+    key_file, url = _model_release_upload_conf(conf)
+    if not key_file:
+        raise Refused("the config's [model_release] sets no MODEL_RELEASE_KEY_FILE; the lead "
+                      "creates the key file on Trillium and names it there (README)")
+    return key_file, url
+
+
+def _key_file_checks():
+    """Shell that exits 2 unless "$k" is a regular file, no symlink, owned by the user, mode 600
+    or 400. It never reads the file."""
+    return ('if [ -L "$k" ] || [ ! -f "$k" ]; then '
+            + _REFUSE.format("the key file $k is not a regular file (or is a symlink)") + "; fi; "
+            'if [ ! -O "$k" ]; then '
+            + _REFUSE.format("the key file $k is not owned by $(id -un)") + "; fi; "
+            'm=$(stat -c %a -- "$k") || exit 2; case "$m" in 600|400) ;; *) '
+            + _REFUSE.format("the key file $k has mode $m; it must be 600 or 400") + " ;; esac; ")
+
+
+def _model_release_deprecate(args, conf):
+    """#495: `model-release deprecate <name> <version>`, the PM only, in the foreground. The key
+    file is checked as for upload; the remote command names its path, never the key."""
+    _require_pm("deprecate")
+    if len(args) != 3:
+        raise Refused("model-release deprecate takes: deprecate <name> <version>")
+    name, version = args[1], args[2]
+    _name_version(name, version)
+    key_file, url = _key_file(conf)
+    py = _model_release_python(conf) or "python3"
+    repo = shlex.quote(f"{conf['scratch']}/asclepius/repo")
+    cmd = [shlex.quote(py), "tools/model-release/model-release", "deprecate",
+           shlex.quote(name), shlex.quote(version), "--api-key-file", '"$k"']
+    cmd += ["--api-url", shlex.quote(url)] if url else []
+    return (f"cd {repo} || exit 1; k={shlex.quote(key_file)}; " + _key_file_checks()
+            + f"unset {UPLOAD_KEY_ENV}; " + " ".join(cmd))
+
+
 def _model_release_upload(args, conf):
     """D72 (#472): `model-release upload <name> <version> [--discard-upload]`, the PM only.
 
@@ -406,19 +465,13 @@ def _model_release_upload(args, conf):
     Trillium it first refuses (exit 2) unless the key file is a regular file, no symlink, owned by
     the user, mode 600 or 400, and the zip is a plain file inside MODEL_RELEASE_OUT. Then the
     upload starts detached (#482), followed with `upload-status <name> <version>`."""
-    caller = os.environ.get("TRILLIUM_RUN_CALLER", "")
-    if not caller.startswith(UPLOAD_CALLER):
-        raise Refused("'model-release upload' runs only for the PM (TRILLIUM_RUN_CALLER "
-                      f"\"pm #<issue>\", D72), not '{caller or 'unlabelled'}'")
+    _require_pm("upload")
     flags = args[3:]
     if len(args) < 3 or len(flags) > 1 or any(f not in UPLOAD_FLAGS for f in flags):
         raise Refused("model-release upload takes: upload <name> <version> [--discard-upload]")
     name, version = args[1], args[2]
     _name_version(name, version)
-    key_file, url = _model_release_upload_conf(conf)
-    if not key_file:
-        raise Refused("the config's [model_release] sets no MODEL_RELEASE_KEY_FILE; the lead "
-                      "creates the key file on Trillium and names it there (README)")
+    key_file, url = _key_file(conf)
     py = _model_release_python(conf) or "python3"
     repo = f"{conf['scratch']}/asclepius/repo"
     out = _release_out(conf)
@@ -429,20 +482,14 @@ def _model_release_upload(args, conf):
     cmd += (["--api-url", shlex.quote(url)] if url else []) + list(flags)
     job = _upload_job(name, version)
     upload = (f"cd {shlex.quote(repo)} && unset {UPLOAD_KEY_ENV} && " + " ".join(cmd))
-    refuse = 'echo "trillium-run: REFUSE: {}" >&2; exit 2'
     return (f"cd {shlex.quote(repo)} || exit 1; k={shlex.quote(key_file)}; "
             f"d={shlex.quote(out)}; z=\"$d\"/{shlex.quote(zip_name)}; "
-            'if [ -L "$k" ] || [ ! -f "$k" ]; then '
-            + refuse.format("the key file $k is not a regular file (or is a symlink)") + "; fi; "
-            'if [ ! -O "$k" ]; then '
-            + refuse.format("the key file $k is not owned by $(id -un)") + "; fi; "
-            'm=$(stat -c %a -- "$k") || exit 2; case "$m" in 600|400) ;; *) '
-            + refuse.format("the key file $k has mode $m; it must be 600 or 400") + " ;; esac; "
+            + _key_file_checks() +
             'if [ -L "$z" ] || [ ! -f "$z" ]; then '
-            + refuse.format("$z is not a packaged bundle (no plain file there)") + "; fi; "
+            + _REFUSE.format("$z is not a packaged bundle (no plain file there)") + "; fi; "
             'r=$(realpath -e -- "$z") && rd=$(realpath -e -- "$d") || exit 2; '
             'case "$r" in "$rd"/*) ;; *) '
-            + refuse.format("$z resolves outside $d") + " ;; esac; "
+            + _REFUSE.format("$z resolves outside $d") + " ;; esac; "
             f"unset {UPLOAD_KEY_ENV}; "
             + _detached_check(upload, out, job, f"upload-status {name} {version}"))
 

@@ -89,11 +89,12 @@ inside **WSL**, and two small shims let agents call them from Windows.
 | `trillium-run model-release package <name>` | `python3 tools/model-release/model-release package <name>` in `$SCRATCH/asclepius/repo` (#447), with the config's `[model_release]` env, in the foreground (below) |
 | `trillium-run model-release upload <name> <version> [--discard-upload]` | **The PM only** (D72, #472): `model-release upload $MODEL_RELEASE_OUT/<name>-<version>.zip --api-key-file <MODEL_RELEASE_KEY_FILE> [--api-url <MODEL_RELEASE_API_URL>]` in `$SCRATCH/asclepius/repo`, after checking the key file and the zip on Trillium (below), **started detached** (#482). The key never passes through trillium-run |
 | `trillium-run upload-status <name> <version>` | the detached upload, as `check-status` does for the check: running, done (exit code), lost or none, then the last 20 lines of `<name>-<version>.upload.txt` (#482) |
+| `trillium-run model-release deprecate <name> <version>` | **The PM only** (#495): `model-release deprecate <name> <version> --api-key-file <MODEL_RELEASE_KEY_FILE> [--api-url <MODEL_RELEASE_API_URL>]` in `$SCRATCH/asclepius/repo`, after the same key-file checks as `upload`, in the foreground. **Cannot be undone** (below) |
 
 **Always refused** (exit 2): anything else; any argument naming a data folder (`icx4`, `janus0`, the sealed lists,
 `labels`, `imagesTr`, `nnUNet_raw`, `nnUNet_preprocessed`, `pred_fir`), except the model name of
-`model-release package`, `upload` and `upload-status` (below); `model-release tag` (the *Model release* workflow tags);
-`model-release upload` unless `TRILLIUM_RUN_CALLER` starts with `pm ` (D72); `s-train`,
+`model-release package`, `upload`, `deprecate` and `upload-status` (below); `model-release tag` (the *Model release*
+workflow tags); `model-release upload` and `deprecate` unless `TRILLIUM_RUN_CALLER` starts with `pm ` (D72); `s-train`,
 `s-look`, the 1-F identity check and every other one-time look (the lead runs those by hand); `collect` unless
 `TRILLIUM_RUN_CALLER` starts with `pm ` (D65 amended), and a 1-L `collect` without a well-formed sha256 or
 a 1-F `collect` with any argument; a log or result that is a symlink,
@@ -253,6 +254,25 @@ whose file the bundle's `.upload.json` names, and only after janus's sha256 of i
 bundle's; a good copy, or an item the state file does not name, is never deleted. Then the PM runs the plain
 `upload` again, which uploads afresh.
 
+### `model-release deprecate` (the PM only, #495)
+
+`trillium-run model-release deprecate <name> <version>` hides an old version of a model in the Inference Engine
+module, on the lead's word (D75: Janus 0 0.1.0 and Janus 1-L 0.1.0). It is janus's admin-only
+`PUT inference/models/<name>/<version>` with `{"status": "deprecated"}`, and **it cannot be undone**. The module then
+shows that version only when "Show older models" is ticked.
+
+- It runs only when `TRILLIUM_RUN_CALLER` starts with `pm ` (as `upload`); for anyone else it is refused before ssh.
+- Exactly two arguments, a model name and a semver version; no flag is accepted.
+- The key file is checked on Trillium exactly as for `upload` (regular file, no symlink, owned by the user, mode
+  `600` or `400`), and only its path goes into the command; `$MODEL_RELEASE_GIRDER_KEY` is unset first.
+  `MODEL_RELEASE_API_URL`, if set, is passed as `--api-url`.
+- It runs in the foreground (a few requests) and exits with `model-release deprecate`'s own code. That command
+  refuses (exit 2) a model with no `models/<name>.toml`, a version janus has not registered, and the newest
+  version of the model that is not deprecated, so a model always keeps one version shown. A version already
+  deprecated exits 0 ("already deprecated"). It prints the status janus reports before and after.
+
+The PM posts the output on the issue, then checks the module's model list.
+
 #### The lead creates the key file on Trillium (once)
 
 The key is a Girder **admin** API key from janus (in Girder: your account, *API keys*, create one). Only the lead
@@ -387,6 +407,7 @@ narrow as the real text. `answer` is `push` or one digit. To test it without log
   `install.sh` writes. Until #439 they were 60 s and 10: see "Why it died after 10–12 minutes" below.
 - **`trillium-login --status`** prints `Up since <time> (<age>)` or `Down`. Each `trillium-run` log line has
   `master_age_s`, the master's age when the call ran.
+- **A dead master's socket is cleared before each open** (#492): `trillium-login` and `--push` remove the control socket only if its master does not answer (`ssh -O check` fails and a connect is refused), stop an orphan `ssh -fNM` they started that holds no socket, and note both in `master.log`; `--status` shows such a socket as `Down (stale socket from <time>)`. A manual `trillium-login` waits out an agent's push in progress (exit 2).
 - **It does not depend on your terminal.** `ssh -f` forks the master into its own session after Duo, so closing
   the terminal you ran `trillium-login` in does not close it.
 - **What drops it:** Windows sleep or hibernate, a reboot, `wsl --shutdown`, or the network failing for longer

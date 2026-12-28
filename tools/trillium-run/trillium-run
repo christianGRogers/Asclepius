@@ -7,6 +7,7 @@ Agents call this; they never call ssh. It uses only a master connection the lead
 `trillium-login` (Duo approved once), never prompts, and refuses anything not listed here.
 
     trillium-run squeue
+    trillium-run queue-info                               why jobs wait: start estimate, priority
     trillium-run sacct [--since YYYY-MM-DD] [--job N]
     trillium-run janus1l status|check|prepare|transfer|predict|train a1|train a2
     trillium-run janus1f status|layout|check|prep|train a1|train a2|predict a1|predict a2
@@ -147,6 +148,14 @@ RESULTS = {
 }
 SQUEUE_FORMAT = "%.12i %.10P %.32j %.9T %.11M %.11l %.5D %R"
 SACCT_FORMAT = "JobID,JobName%32,State,Elapsed,Start,End,ExitCode"
+# #502: read-only, $USER only, fixed formats. Each runs even if one before it failed or is missing.
+QUEUE_INFO = [
+    ("expected start (squeue --start; N/A = no backfill estimate yet)",
+     'squeue -u "$USER" --start'),
+    ("priority by factor (sprio)", 'sprio -u "$USER"'),
+    ("fair-share (sshare)", 'sshare -U -u "$USER"'),
+    ("compute partition, nodes per state (sinfo)", "sinfo -p compute -o '%P %a %D %T'"),
+]
 FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 VALUE_RE = re.compile(r"[A-Za-z0-9_./:@%+=~-]{0,256}")
 
@@ -494,6 +503,19 @@ def _model_release_upload(args, conf):
             + _detached_check(upload, out, job, f"upload-status {name} {version}"))
 
 
+def _queue_info():
+    """#502: the four queries in turn. A failing or missing one prints its error and the rest still
+    run; the exit status is the first failure's (0 when all succeed)."""
+    parts = ["rc=0"]
+    for title, query in QUEUE_INFO:
+        parts.append(f"echo {shlex.quote('== ' + title + ' ==')}; {query}; s=$?; "
+                     'if [ "$s" -ne 0 ]; then echo "trillium-run: queue-info: '
+                     f'{shlex.quote(query.split()[0])} exited $s" >&2; '
+                     '[ "$rc" -ne 0 ] || rc=$s; fi; echo')
+    parts.append('exit "$rc"')
+    return "; ".join(parts)
+
+
 def build(argv, conf):
     """argv (no shell string) -> the remote command. Raises Refused for anything not listed."""
     if argv and argv[0] == "model-release":
@@ -510,6 +532,10 @@ def build(argv, conf):
     cmd, args = argv[0], argv[1:]
     if cmd == "squeue" and not args:
         return f'squeue -u "$USER" -o {shlex.quote(SQUEUE_FORMAT)}'
+    if cmd == "queue-info":
+        if args:
+            raise Refused("queue-info takes no arguments")
+        return _queue_info()
     if cmd == "sacct":
         out = ["sacct", "-X", "-o", SACCT_FORMAT]
         it = iter(args)

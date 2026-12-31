@@ -122,7 +122,8 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -r tools/docs/requirements.txt pytest
+          # The repository itself too: tests/conftest.py imports segtrain.
+          pip install -e . -r tools/docs/requirements.txt pytest
       - name: Guide checks
         run: pytest -q tests/test_user_guides.py
       - name: Build the PDFs

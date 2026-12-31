@@ -22,6 +22,8 @@
 #   janus-ssh              the deploy workflows' jump through the gateway, against
 #                          two real sshd on a private network
 #   acceptance             the real client against a real server over real HTTP
+#   guides                 the user guides (docs/guides): their PDFs build from the
+#                          Markdown, and the committed PDFs say what the Markdown says
 #
 # Only `acceptance` needs anything to be running, and it builds that itself.
 
@@ -102,6 +104,29 @@ jobs:
       - run: ruff check --output-format=github .
       - run: ruff check --output-format=github .
         working-directory: server
+
+  # --------------------------------------------------------------------------
+  guides:
+    name: User guides
+    # Builds the three PDFs from docs/guides/*.md into a temporary folder and fails if
+    # a guide uses a missing image, or if a committed PDF's text no longer matches its
+    # Markdown (rebuild with tools/docs/build_guides.py). Text, not bytes: the runner's
+    # fonts can move page breaks.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r tools/docs/requirements.txt pytest
+      - name: Guide checks
+        run: pytest -q tests/test_user_guides.py
+      - name: Build the PDFs
+        run: python tools/docs/build_guides.py --check
 
   # --------------------------------------------------------------------------
   test:

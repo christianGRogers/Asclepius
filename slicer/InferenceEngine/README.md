@@ -6,6 +6,9 @@ runs it locally. It never uploads an image.
 
 The contract it follows is issue #444 (D66). The module is version 0.5.0.
 
+**User guide, with screenshots:** [docs/guides/inference-engine.md](../../docs/guides/inference-engine.md)
+([PDF](../../docs/guides/Asclepius-Inference-Engine-Guide.pdf)).
+
 ## Install
 
 **Slicer 5.8 or newer** (from download.slicer.org). Models run with nnU-Net 2.8.1,

@@ -6,6 +6,11 @@ classes (D9), which D25 reversed. From **0.14.0 it replaces the old SegQueue mod
 and continues its version numbers (D24): same server, its own routes
 (`/api/v1/segqueue14`), its own settings, its own cache (`~/.segqueue14`).
 
+**User guides, with screenshots:** [annotator guide](../../docs/guides/annotator.md)
+([PDF](../../docs/guides/Asclepius-Annotator-Guide.pdf)) and
+[reviewer guide](../../docs/guides/reviewer.md)
+([PDF](../../docs/guides/Asclepius-Reviewer-Guide.pdf)).
+
 ## What you do
 
 1. **Segmentation → SegQueue**, log in with your usual account (you must be in the

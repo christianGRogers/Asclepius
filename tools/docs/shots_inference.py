@@ -1,18 +1,20 @@
 """Screenshots for the Inference Engine guide, from a real Slicer and a real server.
 
     GUIDE_SHOTS_OUT=<out> GUIDE_SHOTS_WORK=<server work folder> \\
-    GUIDE_SHOTS_URL=https://localhost:8443 GUIDE_SHOTS_INPUT=CTACardio-heart.nii.gz \\
+    GUIDE_SHOTS_URL=https://localhost:8443 GUIDE_SHOTS_INPUT=heart.nii.gz \\
     xvfb-run -a -s "-screen 0 1600x1050x24" Slicer --no-splash \\
         --additional-module-paths slicer/InferenceEngine \\
         --python-script tools/docs/shots_inference.py
 
-Against ``tools/docs/guide_server.py`` (with ``--model-cache``: the tiny "Demo model (test
-only)", 0.1.0 deprecated and 0.2.0) behind ``tools/docs/tls_proxy.py``. ``annotator2``
-(not in inference-users) shows the no-access message; ``annotator1`` logs in, lists the
-models, shows the older one, runs the module's real **Set up** (on Slicer 5.8.1: its own
-Python 3.12, CPU PyTorch and nnU-Net, downloaded now), then runs the demo model on the
-public CTACardio sample cropped to the heart, and the result is loaded. Saved under
-``<out>/inference-engine``. Set ``GUIDE_SHOTS_SKIP_SETUP=1`` to stop before Set up.
+Against ``tools/docs/guide_server.py`` (with ``--model-cache``: "Demo model (one scan
+only)" of ``tools/docs/guide_model.py``, 0.1.0 deprecated and 0.2.0) behind
+``tools/docs/tls_proxy.py``. ``annotator2`` (not in inference-users) shows the no-access
+message; ``annotator1`` logs in, lists the models, shows the older one, runs the
+module's real **Set up** (on Slicer 5.8.1: its own Python 3.12, CPU PyTorch and nnU-Net,
+downloaded now), then runs the demo model on the public ImageCAS 0011 scan cropped to
+the heart (the scan it was trained on), and the result is loaded and framed on itself.
+Saved under ``<out>/inference-engine``. Set ``GUIDE_SHOTS_SKIP_SETUP=1`` to stop before
+Set up.
 """
 
 import os
@@ -70,7 +72,7 @@ def main():
     code = 0
     try:
         volume = slicer.util.loadVolume(INPUT)
-        volume.SetName("CTACardio")
+        volume.SetName("ImageCAS-0011")
         slicer.app.layoutManager().setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
         w = widget()
         w.updateBanner.setVisible(False)
@@ -121,6 +123,9 @@ def main():
                 if elapsed > 2400:
                     S.log("Set up did not finish in 40 min")
                     break
+                if "Setup failed" in w.runStatus.text or "Setup failed" in w.setupNote.text:
+                    S.log("Set up failed:", w.runStatus.text or w.setupNote.text)
+                    raise RuntimeError("Set up failed")
                 S.pump(1.0)
             S.pump(2.0)
             S.log("setup note:", w.setupNote.text, "| status:", w.runStatus.text)
@@ -155,11 +160,16 @@ def main():
         segs = slicer.util.getNodesByClass("vtkMRMLSegmentationNode")
         S.log("segmentations:", [n.GetName() for n in segs])
         if segs:
-            segs[-1].CreateClosedSurfaceRepresentation()
-            lm = slicer.app.layoutManager()
-            lm.threeDWidget(0).threeDView().resetFocalPoint()
-            for name in ("Red", "Green", "Yellow"):
-                lm.sliceWidget(name).sliceLogic().FitSliceToAll()
+            seg = segs[-1]
+            seg.CreateClosedSurfaceRepresentation()
+            labelmap = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLabelMapVolumeNode")
+            slicer.modules.segmentations.logic().ExportVisibleSegmentsToLabelmapNode(
+                seg, labelmap, volume)
+            points = S.mask_points_ras(labelmap)
+            slicer.mrmlScene.RemoveNode(labelmap)
+            S.log("result voxels:", len(points))
+            if len(points):
+                S.frame_on(points, fov=120.0, distance=300.0)
             S.pump(1.5)
         S.grab(S.main_window(), "12-result", SUB)
         S.grab(panel(w), "13-after-run", SUB,

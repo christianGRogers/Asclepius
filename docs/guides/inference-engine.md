@@ -25,10 +25,12 @@ It is for clinicians and researchers who have been given access to the models.
 12. [Settings you can change](#settings-you-can-change)
 13. [Troubleshooting](#troubleshooting)
 
-The pictures in this guide come from a test server with a tiny **demo model** trained on
-made-up volumes. It is not a medical model, so its result in the pictures is meaningless
-blobs. The scan is a public sample scan (Slicer's "CTACardio" sample, cropped to the
-heart), not a patient of this project. The usernames are test accounts.
+The pictures in this guide come from a test server. The scan is from the public ImageCAS
+dataset (Zeng et al., 2023), cropped to the heart, and its vessel outlines are its
+ImageCAS-X annotation (CC BY 4.0), shown for illustration. The **demo model** in the
+pictures was trained on this one scan and its annotation only, and is run here on the same
+scan: it is not a medical model, and its result says nothing about how a real model does
+on a new scan. The usernames are test accounts.
 
 ---
 
@@ -235,8 +237,8 @@ edit it in the **Segment Editor**, or save it with **File > Save**.
 
 ![Slicer with the demo model's result over the scan, in the slice views and in 3D](../images/guides/inference-engine/12-result.png)
 
-*Figure 12. The result in the scene. (The demo model is not a medical model: its output
-here is meaningless.)*
+*Figure 12. The result in the scene. (The demo model was trained on this one scan; it is
+not a medical model.)*
 
 **Details**, at the right of the status line, shows the run's last messages.
 

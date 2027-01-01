@@ -27,10 +27,9 @@ This guide is for annotators. Reviewers have their own guide:
 14. [Settings you can change](#settings-you-can-change)
 15. [Troubleshooting](#troubleshooting)
 
-The pictures in this guide come from a test server. The scan is a public sample scan
-(Slicer's "CTACardio" sample), not a patient of this project, and the yellow vessel
-outline on it was drawn by a computer for the pictures. Your scans and outlines look
-different. The usernames in the pictures (`annotator1`, `reviewer1`) are test accounts.
+The pictures in this guide come from a test server. The scan is from the public ImageCAS dataset (Zeng et al., 2023), and the vessel outlines
+on it are its ImageCAS-X annotation (CC BY 4.0), shown for illustration. Your scans look different,
+and the seed on your cases is an automatic outline that needs more editing than this one. The usernames in the pictures (`annotator1`, `reviewer1`) are test accounts.
 
 ---
 
@@ -180,7 +179,7 @@ server (for example a draft from yesterday), you get that case back first.
 the 3D view.*
 
 The line under the button names the case and says when it is due, for example
-`Sample__CTACardio-01 | attempt 1 | due in 7 day(s)`. The clock on the right counts
+`Sample__ImageCAS-0011-01 | attempt 1 | due in 7 day(s)`. The clock on the right counts
 the time you spend on the case.
 
 ![The Case section: the case name, the due date, the timer and the case notes](../images/guides/annotator/10-case-section.png)

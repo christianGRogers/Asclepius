@@ -15,6 +15,14 @@ merged to `main` reaches every annotator's laptop. Operators want
 [`docs/SegQueue-Setup-Guide.pdf`](docs/SegQueue-Setup-Guide.pdf); the reasoning
 behind the model lives in the Obsidian vault at [`vault/`](vault/README.md).
 
+**User guides** (with screenshots; on GitHub, or as PDFs to hand out):
+
+| Guide | Read on GitHub | PDF |
+|---|---|---|
+| SegQueue for annotators | [docs/guides/annotator.md](docs/guides/annotator.md) | [Asclepius-Annotator-Guide.pdf](docs/guides/Asclepius-Annotator-Guide.pdf) |
+| SegQueue for reviewers | [docs/guides/reviewer.md](docs/guides/reviewer.md) | [Asclepius-Reviewer-Guide.pdf](docs/guides/Asclepius-Reviewer-Guide.pdf) |
+| Inference Engine | [docs/guides/inference-engine.md](docs/guides/inference-engine.md) | [Asclepius-Inference-Engine-Guide.pdf](docs/guides/Asclepius-Inference-Engine-Guide.pdf) |
+
 ---
 
 ## The model

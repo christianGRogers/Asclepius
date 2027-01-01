@@ -83,7 +83,8 @@ def log_lines(env):
 # ---- the allowlist and argument validation (no ssh involved) ----
 
 @pytest.mark.parametrize("argv", [
-    ["squeue"], ["sacct"], ["sacct", "--since", "2026-12-01"], ["sacct", "--job", "12345"],
+    ["squeue"], ["queue-info"], ["sacct"], ["sacct", "--since", "2026-12-01"],
+    ["sacct", "--job", "12345"],
     ["janus1l", "status"], ["janus1l", "train", "a1"], ["janus1l", "prepare"],
     ["janus1f", "prep"], ["janus1f", "train", "a2"], ["janus1f", "predict", "a1"],
     ["janus1f", "layout"],
@@ -95,6 +96,7 @@ def test_allowed(env, argv):
 
 @pytest.mark.parametrize("argv", [
     [], ["ls"], ["ssh"], ["squeue", "-u", "root"], ["squeue; rm -rf ~"],
+    ["queue-info", "-u", "root"], ["queue-info", "x"], ["queue-info", ""], ["queue-info;id"],
     ["sacct", "--since", "yesterday"],
     ["sacct", "--since", "2026-13-40"], ["sacct", "--job", "1;id"], ["sacct", "--job"],
     ["sacct", "-o", "ALL"], ["janus1l"], ["janus1l", "train"], ["janus1l", "train", "a3"],
@@ -108,6 +110,64 @@ def test_allowed(env, argv):
 def test_refused(env, argv):
     with pytest.raises(tr.Refused):
         tr.build(argv, env["conf"])
+
+
+@pytest.mark.parametrize("caller", ["pytest", "pm #502", "swe #502", "research #502"])
+def test_queue_info_command_line(env, caller, monkeypatch):
+    """#502: the four read-only queries, for $USER only, with fixed formats; any caller."""
+    monkeypatch.setenv("TRILLIUM_RUN_CALLER", caller)
+    remote = tr.build(["queue-info"], env["conf"])
+    for query in ('squeue -u "$USER" --start', 'sprio -u "$USER"', 'sshare -U -u "$USER"',
+                  "sinfo -p compute -o '%P %a %D %T'"):
+        assert query in remote
+    assert remote.index("squeue") < remote.index("sprio") < remote.index("sshare") \
+        < remote.index("sinfo")
+    assert "scancel" not in remote and "scontrol" not in remote and "SCRATCH" not in remote
+
+
+def _fake_slurm(env, fail=None):
+    """squeue/sprio/sshare/sinfo stand-ins in the fake bin that echo their argv. fail maps a name
+    to its exit code, or to "missing" to leave it out (bash then exits 127)."""
+    fail = fail or {}
+    fake = Path(env["env"]["PATH"].split(":")[0])
+    for name in ("squeue", "sprio", "sshare", "sinfo"):
+        if fail.get(name) == "missing":
+            continue
+        (fake / name).write_text(f'#!/bin/bash\necho "{name} $*"\nexit {fail.get(name, 0)}\n')
+        (fake / name).chmod(0o755)
+
+
+def test_queue_info_runs_all_four(env):
+    _fake_slurm(env)
+    r = run(env, "queue-info", USER="lead")
+    assert r.returncode == 0, r.stderr
+    out = r.stdout
+    assert re.search(r"^squeue -u lead --start$", out, re.M)
+    assert re.search(r"^sprio -u lead$", out, re.M)
+    assert re.search(r"^sshare -U -u lead$", out, re.M)
+    assert "sinfo -p compute -o %P %a %D %T" in out
+    assert out.count("== ") == 4
+    assert log_lines(env)[-1]["argv"] == ["queue-info"]
+
+
+def test_queue_info_carries_on_after_failures(env):
+    """A failing sprio and a missing sshare: their errors print, sinfo still runs, and the exit
+    status is the first failure's."""
+    _fake_slurm(env, {"sprio": 3, "sshare": "missing"})
+    r = run(env, "queue-info", USER="lead")
+    out = r.stdout + r.stderr
+    assert r.returncode == 3, out
+    assert "queue-info: sprio exited 3" in out
+    assert "queue-info: sshare exited 127" in out
+    assert "sinfo -p compute" in out and re.search(r"^squeue -u lead --start$", out, re.M)
+
+
+def test_queue_info_extra_arguments_refused(env):
+    _fake_slurm(env)
+    r = run(env, "queue-info", "-u", "root")
+    assert r.returncode == 2
+    assert "queue-info takes no arguments" in r.stderr
+    assert log_lines(env)[-1]["exit"] == 2
 
 
 @pytest.mark.parametrize("caller", ["pytest", "pm #455"])

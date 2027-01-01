@@ -164,7 +164,7 @@ from SegQueue14Lib import SegQueue14Error as SegQueueError
 
 #: Continues SegQueue's numbering (0.13.0 was the last 4-class release). The
 #: release tag is ``segqueue-v`` + this; bump it to publish.
-__version__ = "0.26.1"
+__version__ = "0.26.2"
 
 #: Where the module's help points.
 HELP_URL = "https://github.com/christianGRogers/Asclepius"
@@ -3701,6 +3701,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
     def _fillMySubmissions(self):
         table = self.mySubmissionsTable
         shown = _mySubmissionRows(self._mySubmissions)
+        _emptyTable(table)
         table.setRowCount(len(shown))
         for row, (entry, cells) in enumerate(zip(self._mySubmissions, shown)):
             name, when, enabled, tip = cells
@@ -4438,7 +4439,7 @@ class SegQueue14Widget(ScriptedLoadableModuleWidget):
     def _fillActivityCases(self):
         table = self.activityCasesTable
         last = len(activitylog.CASE_COLUMNS) - 1
-        table.setRowCount(0)
+        _emptyTable(table)
         table.setRowCount(len(self._activityCases))
         for r, case in enumerate(self._activityCases):
             for c, text in enumerate(activitylog.case_cells(case)):
@@ -6223,6 +6224,26 @@ def _fitColumn(table, column, texts, floor, ceiling):
         table.setColumnWidth(column, min(ceiling, max(floor, width + 14)))
     except Exception:  # pragma: no cover - no font metrics available
         table.setColumnWidth(column, floor)
+
+
+def _emptyTable(table):
+    """Empty ``table``, its cell widgets included (#506).
+
+    ``setRowCount(0)`` alone is meant to drop the buttons set with
+    ``setCellWidget``, but one was seen still drawn over an emptied "My
+    submissions" table after a logout. So each one is taken out, hidden and
+    deleted by hand first, and the viewport is repainted.
+    """
+    for row in range(table.rowCount):
+        for column in range(table.columnCount):
+            widget = table.cellWidget(row, column)
+            if widget is not None:
+                table.removeCellWidget(row, column)
+                widget.hide()
+                widget.deleteLater()
+    table.clearContents()
+    table.setRowCount(0)
+    table.viewport().update()
 
 
 def _tidyTable(table, widths, minimumHeight):

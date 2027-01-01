@@ -587,8 +587,8 @@ def _calls_in(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
-def test_the_module_is_0_26_1_and_protocol_22():
-    assert re.search(r'^__version__ = "0\.26\.1"$', _source(), re.M)
+def test_the_module_is_0_26_2_and_protocol_22():
+    assert re.search(r'^__version__ = "0\.26\.2"$', _source(), re.M)
     sys_path = str(REPO / "src")
     import sys
 
@@ -719,6 +719,26 @@ def test_each_row_has_a_single_revise_disabled_with_the_reason():
     assert "button.setEnabled(enabled)" in fill and "button.setToolTip(tip)" in fill
     assert "item.setToolTip(tip)" in fill
     assert "self.onRevise(a)" in fill
+
+
+def test_emptied_tables_drop_their_buttons():
+    """#506: a stray Revise stayed drawn over an emptied My submissions table, so
+    every table with cell widgets is emptied through ``_emptyTable``, which takes
+    each widget out before the rows go."""
+    tree = _tree()
+    helper = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "_emptyTable")
+    body = ast.get_source_segment(_source(), helper)
+    assert "table.removeCellWidget(row, column)" in body
+    assert "widget.deleteLater()" in body
+    assert body.index("removeCellWidget") < body.index("table.setRowCount(0)")
+    for name in ("_fillMySubmissions", "_fillActivityCases"):
+        fill = _body("SegQueue14Widget", name)
+        assert "setCellWidget(" in fill, name
+        assert fill.index("_emptyTable(table)") < fill.index("setCellWidget("), name
+    # No other method sets cell widgets without emptying the table first.
+    src = _source()
+    assert src.count("setCellWidget(") == 2
 
 
 def test_the_section_is_hidden_on_a_server_too_old_for_it():

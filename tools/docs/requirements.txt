@@ -1,0 +1,6 @@
+# What tools/docs/build_guides.py needs (the user guides' PDFs; pypdf for --check). Pinned, so a rebuild
+# lays the pages out the same way. WeasyPrint also needs Pango (libpango-1.0), which the
+# GitHub runners and the cloud sessions have; on Debian/Ubuntu: apt install libpango-1.0-0.
+markdown==3.11.5
+weasyprint==70.0
+pypdf==6.21.4

@@ -126,6 +126,9 @@ empty, grouped under their parent in the segment list, with show/hide per group:
   it now, you hold another case, it's the benchmark). The server's own sentence is
   shown if a Revise is refused.
 - Hidden when the server is older than protocol 20.
+- An emptied list (after a logout, or with nothing waiting) shows no buttons: a
+  stray **Revise** from the previous list could stay drawn before 0.26.2 (#506).
+  The reviewer's activity list empties its *Open draft* buttons the same way.
 
 ### Search and defect cases (0.23.0, protocol 21)
 

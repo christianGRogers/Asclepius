@@ -1825,9 +1825,27 @@ def run_my_submissions():
         check("  Show more appends the next page", table.rowCount == 6
               and ("list", 3) in logic.client.calls, table.rowCount)
 
+        before = [table.cellWidget(r, 2) for r in range(table.rowCount)]
+
+        import qt
+
+        def drawn(button):
+            try:
+                return bool(button.visible)
+            except Exception:  # deleted: PythonQt refuses its properties
+                return False
+
         logic.client = None
         widget._updateMySubmissionsVisible()
         check("  hidden again once logged out", box.isHidden())
+        # #506: the emptied table keeps no Revise drawn from the last account.
+        slicer.app.processEvents()
+        check("  and its table is empty, no Revise left behind",
+              table.rowCount == 0
+              and not any(drawn(b) for b in before)
+              and not [b for b in table.viewport().findChildren(qt.QPushButton)
+                       if drawn(b)],
+              table.rowCount)
         try:
             widget.cleanup()
         except Exception:

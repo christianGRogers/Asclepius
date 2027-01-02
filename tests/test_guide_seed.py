@@ -55,6 +55,10 @@ def test_only_the_decided_case(tmp_path):
     with pytest.raises(SystemExit, match="0011"):
         guide_seed.main([str(tmp_path / "ImageCAS__0011.nii.gz"),
                          str(tmp_path / "1.coronary.nii.gz"), str(tmp_path / "out")])
+    for wrong in ("111.img.nii.gz", "1.img.nii.gz", "ImageCAS__00110.nii.gz"):
+        with pytest.raises(SystemExit, match="0011"):
+            guide_seed.main([str(tmp_path / wrong), str(tmp_path / "11.coronary.nii.gz"),
+                             str(tmp_path / "out")])
 
 
 def test_the_case_passes_the_release_guard_and_is_not_the_benchmark():
@@ -93,3 +97,16 @@ def test_the_demo_model_card_names_no_dataset():
 
     assert "ImageCAS" not in guide_server.MODEL_TOML
     assert "Not a medical model" in guide_server.MODEL_TOML
+
+
+def test_the_demo_model_check_scores_each_class():
+    import guide_model
+
+    truth = np.zeros((4, 4, 4), np.uint8)
+    truth[0, :2] = 1
+    truth[1] = 2
+    pred = truth.copy()
+    pred[1, :2] = 0
+    scores = guide_model.dice_by_class(pred, truth)
+    assert scores == {"LM": 1.0, "LAD": round(2 * 8 / (8 + 16), 3), "LCx": 0.0, "RCA": 0.0}
+    assert min(scores.values()) < guide_model.MIN_DICE

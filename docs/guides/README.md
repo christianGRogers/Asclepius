@@ -45,7 +45,9 @@ modules from this checkout against a **local test server**. Nothing in them come
 patient or from the project's servers:
 
 - the CT is **ImageCAS 0011** (`c0010`) of the public ImageCAS dataset (Zeng et al.,
-  2023), a training case that passes the release guard;
+  2023), a training case that passes the release guard. It comes from the dataset's
+  official public release on Kaggle: [`tools/docs/fetch_guide_ct.py`](../../tools/docs/fetch_guide_ct.py)
+  range-reads that archive, with no login, and keeps only `1-200/11.img.nii.gz`;
 - the "vessel seed" and the classes are its **ImageCAS-X** annotation (Zenodo
   10.5281/zenodo.21887809, CC BY 4.0, file `segmentations/11.coronary.nii.gz`), collapsed
   to SegQueue's four classes by [`tools/docs/guide_seed.py`](../../tools/docs/guide_seed.py);
@@ -66,9 +68,11 @@ pip install -e ".[dev]" requests pymongo nibabel "./server[scoring]" \
     ./server/girder_segqueue14 ./server/girder_inference
 pip install --index-url https://download.pytorch.org/whl/cpu torch && pip install nnunetv2==2.8.1
 python tools/fetch_slicer.py --os linux --version 5.8.1 --out slicer.tar.gz && tar xzf slicer.tar.gz
-# ImageCAS__0011.nii.gz (from the project lead) and 11.coronary.nii.gz (ImageCAS-X), then:
-python tools/docs/guide_seed.py ImageCAS__0011.nii.gz 11.coronary.nii.gz data/
-python tools/docs/guide_model.py data/heart.nii.gz data/heart-classes.nii.gz demomodel/  # ~45 min, 4 CPU cores
+pip install remotezip
+python tools/docs/fetch_guide_ct.py raw/     # raw/11.img.nii.gz, ~1.1 GB read of the Kaggle archive
+# and 11.coronary.nii.gz from ImageCAS-X (as trillium/icx4/lib/fetch_icx.py reads it), then:
+python tools/docs/guide_seed.py raw/11.img.nii.gz raw/11.coronary.nii.gz data/
+python tools/docs/guide_model.py data/heart.nii.gz data/heart-classes.nii.gz demomodel/  # ~65 min, 4 CPU cores
 GIRDER_MONGO_URI=mongodb://localhost:27017/guides_shots \
     python tools/docs/guide_server.py --work server/ --ct data/ct.nii.gz \
     --seed data/seed.nii.gz --model-cache demomodel/

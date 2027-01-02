@@ -16,10 +16,15 @@ shows it run on the scan it was trained on, and says that too.
   (``PATCH``, ``FEATURES``) in place of the planned ones.
 * The ledger is ``splits_final.json``: train ``c0010``, validate ``c0010``.
   ``model-release package`` runs the release guard over it, and ``c0010`` passes.
-* The trainer's epochs and iterations come from ``--epochs`` and ``--iterations``.
+* The trainer's epochs and iterations come from ``--epochs`` and ``--iterations``. Every
+  training patch is drawn around annotated vessel (``oversample_foreground_percent`` 1.0):
+  the arteries are under 0.1% of the crop, and with nnU-Net's default of one patch in
+  three the net learns to predict background only in a CPU-sized run.
+* After training, the model is run on its own scan and the build fails unless every class
+  reaches ``MIN_DICE`` (``check``): the guide's result picture must show arteries.
 
 Built once into ``CACHE`` and reused (``READY``); ``tools/docs/guide_server.py
---guide-model CACHE`` releases it. Needs torch (CPU), nnunetv2 2.8.1, SimpleITK.
+--model-cache CACHE`` releases it. Needs torch (CPU), nnunetv2 2.8.1, SimpleITK.
 """
 
 import argparse
@@ -41,6 +46,8 @@ SPACING_MM = 0.8
 PATCH = [64, 64, 64]
 FEATURES = [16, 32, 64, 128, 256]
 READY = "READY"
+#: The Dice each class must reach on the training scan itself before the model is used.
+MIN_DICE = 0.5
 
 
 def paths(cache_dir):
@@ -80,7 +87,7 @@ def small_plans(path):
     path.write_text(json.dumps(plans, indent=1))
 
 
-def build(ct, label, cache_dir, epochs=40, iterations=50, log=print):
+def build(ct, label, cache_dir, epochs=100, iterations=50, log=print):
     p = paths(cache_dir)
     if p["ready"].is_file() and (p["trainer_dir"] / "fold_0" / "checkpoint_final.pth").is_file():
         return p
@@ -134,6 +141,7 @@ def build(ct, label, cache_dir, epochs=40, iterations=50, log=print):
     trainer.num_epochs = epochs
     trainer.num_iterations_per_epoch = iterations
     trainer.num_val_iterations_per_epoch = 2
+    trainer.oversample_foreground_percent = 1.0
     trainer.run_training()
 
     td = p["trainer_dir"]
@@ -141,8 +149,46 @@ def build(ct, label, cache_dir, epochs=40, iterations=50, log=print):
               "fold_0/checkpoint_final.pth"):
         if not (td / f).is_file():
             raise RuntimeError(f"guide model: nnU-Net did not write {td / f}")
-    p["ready"].write_text(f"{epochs}x{iterations}\n")
+    scores = check(p, raw / "imagesTr", raw / "labelsTr" / f"{CASE}.nii.gz", log)
+    p["ready"].write_text(f"{epochs}x{iterations} dice {scores}\n")
     return p
+
+
+def dice_by_class(pred, truth):
+    """``{label name: Dice}`` for the foreground classes of two label arrays."""
+    out = {}
+    for name, value in LABELS.items():
+        if value:
+            a, b = pred == value, truth == value
+            total = int(a.sum() + b.sum())
+            out[name] = round(2 * int((a & b).sum()) / total, 3) if total else 0.0
+    return out
+
+
+def check(p, images, label, log=print):
+    """Run the trained model on its own scan; refuse it unless every class reaches MIN_DICE."""
+    import tempfile
+
+    import SimpleITK as sitk
+    import torch
+    from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
+
+    predictor = nnUNetPredictor(tile_step_size=0.5, use_gaussian=True, use_mirroring=False,
+                                device=torch.device("cpu"), verbose=False,
+                                allow_tqdm=False)
+    predictor.initialize_from_trained_model_folder(str(p["trainer_dir"]), (0,),
+                                                   "checkpoint_final.pth")
+    with tempfile.TemporaryDirectory() as out:
+        predictor.predict_from_files(str(images), out, save_probabilities=False,
+                                     overwrite=True, num_processes_preprocessing=1,
+                                     num_processes_segmentation_export=1)
+        pred = sitk.GetArrayFromImage(sitk.ReadImage(str(Path(out) / f"{CASE}.nii.gz")))
+    scores = dice_by_class(pred, sitk.GetArrayFromImage(sitk.ReadImage(str(label))))
+    log(f"guide model: Dice on its own scan {scores}")
+    low = {k: v for k, v in scores.items() if v < MIN_DICE}
+    if low:
+        raise RuntimeError(f"guide model: classes below Dice {MIN_DICE} on its own scan: {low}")
+    return scores
 
 
 def main(argv=None):
@@ -150,7 +196,7 @@ def main(argv=None):
     ap.add_argument("ct", type=Path)
     ap.add_argument("label", type=Path)
     ap.add_argument("cache", type=Path)
-    ap.add_argument("--epochs", type=int, default=40)
+    ap.add_argument("--epochs", type=int, default=100)
     ap.add_argument("--iterations", type=int, default=50)
     args = ap.parse_args(argv)
     p = build(args.ct, args.label, args.cache, args.epochs, args.iterations)

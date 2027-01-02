@@ -1,15 +1,17 @@
 """The vessel seed for the user guides' screenshots: one public ImageCAS case and its
 ImageCAS-X annotation.
 
-    python tools/docs/guide_seed.py ImageCAS__0011.nii.gz 11.coronary.nii.gz OUTDIR
+    python tools/docs/guide_seed.py 11.img.nii.gz 11.coronary.nii.gz OUTDIR
 
-The CT is **ImageCAS 0011** (``c0010``), a case of the public ImageCAS dataset (Zeng et
-al., 2023). The outlines are its **ImageCAS-X** annotation (Zenodo 10.5281/zenodo.21887809,
-CC BY 4.0), ``segmentations/11.coronary.nii.gz`` of that record (ImageCAS-X numbers from 1,
-so ``cNNNN`` is ``NNNN + 1``). ``c0010`` is a training case that passes the release guard
-(``modelrelease.guard.refuse_trained_on_sealed``). The script refuses any other case: the
-guides show this one and no other (never the annotator benchmark ``c0000``, nor a sealed
-case). Neither volume goes into the repository; only the screenshots do.
+The CT is **ImageCAS 0011** (``c0010``), a case of the public ImageCAS dataset (Zeng et al.,
+2023), ``1-200/11.img.nii.gz`` of the official public release on Kaggle, fetched by
+``tools/docs/fetch_guide_ct.py``. The outlines are its **ImageCAS-X** annotation (Zenodo
+10.5281/zenodo.21887809, CC BY 4.0), ``segmentations/11.coronary.nii.gz`` of that record
+(ImageCAS-X numbers from 1, so ``cNNNN`` is ``NNNN + 1``). ``c0010`` is a training case that
+passes the release guard (``modelrelease.guard.refuse_trained_on_sealed``). The script
+refuses any other case: the guides show this one and no other (never the annotator benchmark
+``c0000``, nor a sealed case). Neither volume goes into the repository; only the screenshots
+do.
 
 The ImageCAS-X 14 classes go to SegQueue's four by ``segqueue14.labels.icx14_to_four``
 (D25): LM; LAD with its diagonals; LCx with its marginals, the ramus and a left PDA/PLA;
@@ -43,6 +45,8 @@ CASE = "c0010"
 ICX_FILE = "11.coronary.nii.gz"
 #: ImageCAS-X values kept apart in ``classes`` -> SegQueue's extended label values.
 EXTENDED = {4: 8, 6: 14}            # D1, OM1
+#: Names the CT may have: the Kaggle release's member, or ImageCAS__0011.nii.gz.
+CT_NAMES = ("11.img.nii.gz", "ImageCAS__0011.nii.gz")
 #: Margin around the coronary tree for the heart crop, in mm.
 CROP_MARGIN_MM = 12.0
 
@@ -79,11 +83,11 @@ def main(argv=None):
     import nibabel as nib
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("ct", type=Path, help="ImageCAS__0011.nii.gz")
+    ap.add_argument("ct", type=Path, help="ImageCAS 0011's CT (11.img.nii.gz)")
     ap.add_argument("icx", type=Path, help="ImageCAS-X segmentations/11.coronary.nii.gz")
     ap.add_argument("out", type=Path)
     args = ap.parse_args(argv)
-    if args.icx.name != ICX_FILE or "0011" not in args.ct.name:
+    if args.icx.name != ICX_FILE or args.ct.name not in CT_NAMES:
         raise SystemExit(f"the guides use ImageCAS 0011 ({CASE}) and {ICX_FILE} only")
     ct, li = nib.load(str(args.ct)), nib.load(str(args.icx))
     if ct.shape[:3] != li.shape[:3] or not np.allclose(ct.affine, li.affine, atol=1e-2):

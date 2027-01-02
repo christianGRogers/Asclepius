@@ -1,6 +1,6 @@
 """A local test server for the user guides' screenshots (``docs/guides``).
 
-    python tools/docs/guide_server.py --work <scratch folder> --ct CTACardio.nii.gz \\
+    python tools/docs/guide_server.py --work <scratch folder> --ct ct.nii.gz \\
         --seed seed.nii.gz [--model-cache <folder>]
 
 Starts ``girder serve`` on http://127.0.0.1:8099 against ``$GIRDER_MONGO_URI`` (a scratch
@@ -9,14 +9,14 @@ with the SegQueue14 and Inference Engine plugins, and fills it with test data on
 
 * the accounts ``admin1``, ``annotator1``, ``annotator2`` and ``reviewer1``, with random
   passwords written to ``<work>/accounts.json`` (never printed, never committed);
-* three SegQueue14 cases, all made from one public CT (Slicer's ``CTACardio`` sample)
-  and a synthetic vessel seed (``tools/docs/guide_seed.py``); two reads each, every read
-  waiting for a reviewer;
-* with ``--model-cache``, the tiny nnU-Net test model of ``tests/inference_e2e_model.py``
-  released twice, as "Demo model (test only)" 0.1.0 (deprecated) and 0.2.0, and
-  ``annotator1`` in ``inference-users``.
+* three SegQueue14 cases, all made from one public CT (ImageCAS 0011, ``c0010``) and
+  its ImageCAS-X annotation as the vessel seed (``tools/docs/guide_seed.py``); two reads
+  each, every read waiting for a reviewer;
+* with ``--model-cache``, the demo model ``tools/docs/guide_model.py`` built there (a real
+  nnU-Net model trained on that one scan only) released twice, as "Demo model (one scan
+  only)" 0.1.0 (deprecated) and 0.2.0, and ``annotator1`` in ``inference-users``.
 
-No patient data, no real account, no real model. Leaves Girder running; its pid is in
+No project data, no real account, no medical model. Leaves Girder running; its pid is in
 ``<work>/girder.pid``.
 """
 
@@ -31,19 +31,19 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-for extra in (REPO / "src", REPO / "tests"):
+for extra in (REPO / "src", REPO / "tools" / "docs"):
     sys.path.insert(0, str(extra))
 
 PORT = 8099
 URL = f"http://127.0.0.1:{PORT}/api/v1"
 LOGINS = ("admin1", "annotator1", "annotator2", "reviewer1")
-CASES = ("Sample__CTACardio-01", "Sample__CTACardio-02", "Sample__CTACardio-03")
+CASES = ("Sample__ImageCAS-0011-01", "Sample__ImageCAS-0011-02", "Sample__ImageCAS-0011-03")
 MODEL_NAME = "demo"
 MODEL_TOML = """
 name = "demo"
 version = "{version}"
-title = "Demo model (test only)"
-description = "A tiny test model trained on synthetic volumes. Not a medical model."
+title = "Demo model (one scan only)"
+description = "Trained on one public scan only, for the user guide. Not a medical model."
 decode = "argmax"
 license = "CC-BY-4.0"
 min_module_version = "0.1.0"
@@ -60,24 +60,32 @@ folds = [0]
 [labels]
 "1" = "LM"
 "2" = "LAD"
+"3" = "LCx"
+"4" = "RCA"
 
 [colors]
 "1" = [242, 64, 51]
 "2" = [51, 179, 77]
+"3" = [64, 115, 230]
+"4" = [242, 191, 38]
 
 [inputs]
 modality = "CT"
-spacing_note = "Synthetic 1 mm volumes."
+spacing_note = "Coronary CTA; resampled to 0.8 mm."
 
 [ledger]
 splits = "{dataset}/splits_final.json"
 
 [card]
 intended_use = "Screenshots for the user guide. Not a medical model."
-training_data = "Three synthetic volumes; no patient data."
-limitations = "Recognises a bright cube and a dimmer ball, nothing else."
-evaluation = "None."
+training_data = "One public coronary CT scan with its public annotation (CC BY 4.0)."
+limitations = "Trained and checked on that one scan only: it learned that scan, nothing more."
+evaluation = "None beyond the training scan."
 """
+
+
+#: The model's user-facing text names no dataset (D75); the guides carry the attribution.
+assert "ImageCAS" not in MODEL_TOML
 
 
 class Api:
@@ -198,19 +206,21 @@ def fill(work, ct, seed):
 
 
 def release_models(work, cache, admin_api):
-    import inference_e2e_model as toy
+    import guide_model
 
     from modelrelease import package as pk
     from modelrelease import upload as up
 
-    built = toy.build(str(cache))
+    built = guide_model.paths(cache)
+    if not built["ready"].is_file():
+        raise SystemExit(f"no demo model in {cache}: run tools/docs/guide_model.py first")
     key = admin_api.call("POST", "api_key", params={"name": "guides", "active": "true"})
     for version, released in (("0.1.0", "2026-11-01T12:00:00Z"),
                               ("0.2.0", "2026-12-20T12:00:00Z")):
         out = work / f"release-{version}"
         toml = out / "models" / f"{MODEL_NAME}.toml"
         toml.parent.mkdir(parents=True, exist_ok=True)
-        toml.write_text(MODEL_TOML.format(version=version, dataset=toy.DATASET))
+        toml.write_text(MODEL_TOML.format(version=version, dataset=guide_model.DATASET))
         record = pk.package(MODEL_NAME, results=built["results"], out=out / "bundle",
                             splits=built["splits"], released_at=released, check_tags=False,
                             toml=toml, log=lambda *a: None)

@@ -18,6 +18,7 @@ import argparse
 import re
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -118,7 +119,10 @@ def build(out_dir: Path, only=None) -> list:
 def pdf_text(path: Path) -> str:
     """The words of a PDF, without the page header and footer, whitespace collapsed: what
     must match between a fresh build and the committed PDF. (Fonts can move page breaks
-    from one machine to another, so pages and bytes are not compared.)"""
+    from one machine to another, so pages and bytes are not compared, and pypdf's word
+    order depends on where those breaks fall, so ``stale`` compares the words sorted.
+    pypdf can also put a space inside a kerned pair such as "T wo" on one machine and not
+    another, so a lone capital is joined to the lowercase word after it, on both sides.)"""
     from pypdf import PdfReader
 
     titles = {re.escape(title) for _, _, title in GUIDES}
@@ -128,18 +132,26 @@ def pdf_text(path: Path) -> str:
         text = re.sub(r"Page \d+ of \d+", " ", text)
         text = re.sub("|".join(titles), " ", text)
         words.extend(text.split())
-    return " ".join(words)
+    return re.sub(r"\b([A-Z]) (?=[a-z])", r"\1", " ".join(words))
 
 
 def stale(built: list) -> list:
-    """The committed PDFs whose text differs from the fresh builds in ``built``."""
+    """The committed PDFs whose text differs from the fresh builds in ``built``.
+
+    The words are compared sorted: pypdf extracts a table row or list that breaks across
+    a page in a different order, and the page breaks differ between machines. Any added,
+    removed or changed word is still caught."""
     out = []
     for fresh in built:
         committed = GUIDES_DIR / fresh.name
         if not committed.is_file():
             out.append(f"{fresh.name} is not committed")
-        elif pdf_text(fresh) != pdf_text(committed):
-            out.append(f"{fresh.name} is out of date with its Markdown")
+        else:
+            new, old = Counter(pdf_text(fresh).split()), Counter(pdf_text(committed).split())
+            if new != old:
+                out.append(f"{fresh.name} is out of date with its Markdown"
+                           f" (new words: {sorted((new - old).elements())[:20]};"
+                           f" gone: {sorted((old - new).elements())[:20]})")
     return out
 
 

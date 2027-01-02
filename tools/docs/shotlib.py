@@ -184,6 +184,70 @@ class Dialogs:
             self.timer.start()
 
 
+def mask_points_ras(node):
+    """RAS points (n x 3) of every non-zero voxel of a labelmap or scalar volume node."""
+    import numpy as np
+    import vtk
+
+    k, j, i = np.nonzero(slicer.util.arrayFromVolume(node))
+    matrix = vtk.vtkMatrix4x4()
+    node.GetIJKToRASMatrix(matrix)
+    m = np.array([[matrix.GetElement(r, c) for c in range(4)] for r in range(4)])
+    ijk = np.stack([i, j, k, np.ones_like(i)]).astype(float)
+    return (m @ ijk)[:3].T
+
+
+def best_slices(points, near_mm=30.0):
+    """``{view: (offset, centre)}`` for Red (axial), Green (coronal) and Yellow (sagittal):
+    the 1 mm slab, within ``near_mm`` of the tree's middle, that cuts the most voxels of
+    ``points`` (so each slice view shows as much vessel as it can), and the middle of the
+    points in that slab, to centre the view on."""
+    import numpy as np
+
+    middle = points.mean(0)
+    out = {}
+    for view, axis in (("Yellow", 0), ("Green", 1), ("Red", 2)):
+        v = points[:, axis]
+        bins = np.round(v).astype(int)
+        keep = np.abs(bins - middle[axis]) <= near_mm
+        values, counts = np.unique(bins[keep], return_counts=True)
+        offset = float(values[np.argmax(counts)])
+        centre = points[np.abs(v - offset) <= 0.5].mean(0)
+        centre[axis] = offset
+        out[view] = (offset, [float(x) for x in centre])
+    return out, [float(x) for x in middle]
+
+
+def frame_on(points, fov=150.0, distance=340.0):
+    """Four-up layout framed on ``points`` (RAS): each slice view through the slab with the
+    most vessel (``best_slices``), the 3D view from the front on the tree's middle."""
+    lm = slicer.app.layoutManager()
+    lm.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
+    pump(0.5)
+    slices, middle = best_slices(points)
+    for name, (offset, centre) in slices.items():
+        logic = lm.sliceWidget(name).sliceLogic()
+        node = logic.GetSliceNode()
+        logic.FitSliceToAll()
+        f = node.GetFieldOfView()
+        node.SetFieldOfView(fov, fov * f[1] / f[0], f[2])
+        node.JumpSliceByCentering(*centre)      # centre[axis] is the slab: no offset sign
+        log("slice", name, "offset", round(offset, 1))
+    view = lm.threeDWidget(0).threeDView()
+    node = view.mrmlViewNode()
+    node.SetBoxVisible(False)
+    node.SetAxisLabelsVisible(False)
+    cam = slicer.modules.cameras.logic().GetViewActiveCameraNode(node)
+    camera = cam.GetCamera()
+    camera.SetFocalPoint(*middle)
+    camera.SetPosition(middle[0], middle[1] + distance, middle[2])
+    camera.SetViewUp(0, 0, 1)
+    camera.SetViewAngle(30)
+    view.renderWindow().GetRenderers().GetFirstRenderer().ResetCameraClippingRange()
+    view.forceRender()
+    pump(1.0)
+
+
 def finish(code=0):
     os.makedirs(os.path.join(OUT, "_log"), exist_ok=True)
     with open(os.path.join(OUT, "_log", "shots.log"), "a", encoding="utf-8") as handle:

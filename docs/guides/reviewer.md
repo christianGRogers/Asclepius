@@ -23,9 +23,10 @@ this guide covers what is different.
 10. [Settings you can change](#settings-you-can-change)
 11. [Troubleshooting](#troubleshooting)
 
-The pictures in this guide come from a test server, with a public sample scan (Slicer's
-"CTACardio" sample) and a computer-drawn vessel outline. No patient's scan is shown. The
-usernames (`annotator1`, `annotator2`, `reviewer1`, `admin1`) are test accounts.
+The pictures in this guide come from a test server. The scan is from the public ImageCAS dataset (Zeng et al., 2023), and the vessel outlines
+on it are its ImageCAS-X annotation (CC BY 4.0), shown for illustration. The two reads compared
+are that annotation and a changed copy of it. The usernames (`annotator1`, `annotator2`,
+`reviewer1`, `admin1`) are test accounts.
 
 ---
 

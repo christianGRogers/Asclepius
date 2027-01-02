@@ -5,8 +5,9 @@
         --additional-module-paths slicer/SegQueue14 --python-script tools/docs/shots_segqueue.py
 
 Against the local test server of ``tools/docs/guide_server.py`` (test accounts, a public
-CT, a synthetic seed). ``annotator1`` logs in, opens a case, "trims" its classes (the
-synthetic tubes, labelled by vessel, stand in for an annotator's editing), tries the
+CT and its ImageCAS-X annotation as the seed). ``annotator1`` logs in, opens a case,
+"trims" its classes (the annotation, labelled by vessel, stands in for an annotator's
+editing), tries the
 extended classes, saves a draft and submits; ``annotator2`` submits a second read of the
 same case; ``reviewer1`` opens the queue, a submission and Compare reads. Each step that
 the guides show is saved under ``<out>/annotator`` or ``<out>/reviewer``.
@@ -96,57 +97,22 @@ def case_volume(w):
     return node
 
 
-CENTRE = []
+POINTS = []
 
 
-def tree_centre():
-    """The synthetic tree's centre in RAS (the middle of its voxels), from the classes
-    file on the CT grid."""
-    import numpy as np
-    import vtk
-
-    if not CENTRE:
+def tree_points():
+    """RAS points of the annotated tree, from the classes file on the CT grid."""
+    if not POINTS:
         node = slicer.util.loadVolume(CLASSES, {"show": False, "labelmap": True})
-        k, j, i = np.nonzero(slicer.util.arrayFromVolume(node))
-        matrix = vtk.vtkMatrix4x4()
-        node.GetIJKToRASMatrix(matrix)
-        ras = matrix.MultiplyPoint([float(i.mean()), float(j.mean()), float(k.mean()), 1.0])
-        CENTRE.extend(ras[:3])
+        POINTS.append(S.mask_points_ras(node))
         slicer.mrmlScene.RemoveNode(node)
-    return list(CENTRE)
+    return POINTS[0]
 
 
-def frame_views(seg=None, zoom=1.0):
-    lm = slicer.app.layoutManager()
-    lm.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
-    S.pump(0.5)
+def frame_views(seg=None):
     if seg is not None:
         seg.CreateClosedSurfaceRepresentation()
-    c = tree_centre()
-    # Slices through the tree: axial near the top of the heart, where the LM, LCx
-    # and RCA run; coronal and sagittal through the middle.
-    offsets = {"Red": c[2] + 18, "Green": c[1], "Yellow": c[0]}
-    for name, offset in offsets.items():
-        logic = lm.sliceWidget(name).sliceLogic()
-        node = logic.GetSliceNode()
-        logic.FitSliceToAll()
-        fov = node.GetFieldOfView()
-        node.SetFieldOfView(160, 160 * fov[1] / fov[0], fov[2])
-        node.JumpSliceByCentering(*c)
-        logic.SetSliceOffset(offset)
-    view = lm.threeDWidget(0).threeDView()
-    node = view.mrmlViewNode()
-    node.SetBoxVisible(False)
-    node.SetAxisLabelsVisible(False)
-    cam = slicer.modules.cameras.logic().GetViewActiveCameraNode(node)
-    camera = cam.GetCamera()
-    camera.SetFocalPoint(*c)
-    camera.SetPosition(c[0], c[1] + 340.0 / zoom, c[2])
-    camera.SetViewUp(0, 0, 1)
-    camera.SetViewAngle(30)
-    view.renderWindow().GetRenderers().GetFirstRenderer().ResetCameraClippingRange()
-    view.forceRender()
-    S.pump(1.0)
+    S.frame_on(tree_points())
 
 
 def annotator(dialogs):

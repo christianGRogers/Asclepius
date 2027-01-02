@@ -86,7 +86,8 @@ For the Inference Engine, start [`tools/docs/tls_proxy.py`](../../tools/docs/tls
 (a local https front, so the panel shows the normal encrypted login), add its throwaway
 certificate to the test Slicer's `share/Slicer-5.8/Slicer.crt` (where `REQUESTS_CA_BUNDLE`
 or `SSL_CERT_FILE` is set, as in a cloud session, point both at a copy of that bundle with
-the certificate added), and run
+the certificate added, and add that bundle's proxy certificate to `Slicer.crt` too, or Set
+up cannot download Python), and run
 `tools/docs/shots_inference.py` with `GUIDE_SHOTS_URL=https://localhost:8443` and
 `GUIDE_SHOTS_INPUT=data/heart.nii.gz`. Its **Set up** downloads Python 3.12,
 CPU PyTorch and nnU-Net for real, and the demo model really runs. `shots_settings.py`

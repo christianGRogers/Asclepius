@@ -215,25 +215,25 @@ What happens:
 - The model runs in a separate process, so Slicer stays responsive. The bar under the
   button shows progress, the line below it the time so far. **Cancel** stops the run.
 
-![A run in progress: the progress bar and Segmenting on the CPU (0:39)](../images/guides/inference-engine/11-running.png)
+![A run in progress: the progress bar and Loading nnU-Net (0:06)](../images/guides/inference-engine/11-running.png)
 
 *Figure 11. A run in progress on the CPU.*
 
 **How long it takes** depends on the scan, the model and the computer. With an NVIDIA
-graphics card, usually a minute or two. On the CPU, many minutes: the small demo model in
-these pictures took 6 minutes for a scan cropped to the heart, on a 4-core computer. A
-full scan and a real model take longer, and need plenty of memory. Some models (such as
-Janus 1-L) take about twice as long as others.
+graphics card, usually a minute or two. On the CPU, a real model on a full scan takes many
+minutes and needs plenty of memory. (The small demo model in these pictures took under
+half a minute, but only because it is tiny and the scan is cropped to the heart.) Some
+models (such as Janus 1-L) take about twice as long as others.
 
 ---
 
 ## The result
 
-When the run is done, the line says, for example, `Done in 6:10. Added CTACardio (Demo
-model (test only) 0.2.0).` The result is added to the scene as a **segmentation** named
-after the scan and the model, with the model's labels and colours. Use it like any
-Slicer segmentation: show or hide labels in the **Data** or **Segmentations** module,
-edit it in the **Segment Editor**, or save it with **File > Save**.
+When the run is done, the line says, for example, `Done in 0:26. Added ImageCAS-0011 (Demo
+model (one scan only) 0.2.0).` The result is added to the scene as a **segmentation**
+named after the scan and the model, with the model's labels and colours. Use it like any
+Slicer segmentation: show or hide labels in the **Data** or **Segmentations** module, edit
+it in the **Segment Editor**, or save it with **File > Save**.
 
 ![Slicer with the demo model's result over the scan, in the slice views and in 3D](../images/guides/inference-engine/12-result.png)
 
@@ -242,7 +242,7 @@ not a medical model.)*
 
 **Details**, at the right of the status line, shows the run's last messages.
 
-![Done in 6:10, with Details open showing the run's messages](../images/guides/inference-engine/13-after-run.png)
+![Done in 0:26, with Details open showing the run's messages](../images/guides/inference-engine/13-after-run.png)
 
 *Figure 13. After the run, with **Details** open.*
 

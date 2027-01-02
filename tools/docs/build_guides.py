@@ -120,7 +120,9 @@ def pdf_text(path: Path) -> str:
     """The words of a PDF, without the page header and footer, whitespace collapsed: what
     must match between a fresh build and the committed PDF. (Fonts can move page breaks
     from one machine to another, so pages and bytes are not compared, and pypdf's word
-    order depends on where those breaks fall, so ``stale`` compares the words sorted.)"""
+    order depends on where those breaks fall, so ``stale`` compares the words sorted.
+    pypdf can also put a space inside a kerned pair such as "T wo" on one machine and not
+    another, so a lone capital is joined to the lowercase word after it, on both sides.)"""
     from pypdf import PdfReader
 
     titles = {re.escape(title) for _, _, title in GUIDES}
@@ -130,7 +132,7 @@ def pdf_text(path: Path) -> str:
         text = re.sub(r"Page \d+ of \d+", " ", text)
         text = re.sub("|".join(titles), " ", text)
         words.extend(text.split())
-    return " ".join(words)
+    return re.sub(r"\b([A-Z]) (?=[a-z])", r"\1", " ".join(words))
 
 
 def stale(built: list) -> list:

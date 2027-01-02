@@ -20,6 +20,14 @@ shows it run on the scan it was trained on, and says that too.
   training patch is drawn around annotated vessel (``oversample_foreground_percent`` 1.0):
   the arteries are under 0.1% of the crop, and with nnU-Net's default of one patch in
   three the net learns to predict background only in a CPU-sized run.
+* No data augmentation (``without_augmentation``): the model's only job is to reproduce
+  this one scan, and nnU-Net's rotations, scaling and elastic deformations kept a 5000
+  iteration CPU run from learning the left main at all. The trainer is still nnU-Net's
+  stock ``nnUNetTrainer`` (its transforms are swapped on the instance, for training only),
+  so the checkpoint loads in any nnU-Net 2.8.1 install, as the Inference Engine needs.
+  Trained without flips, it must not be run mirrored either: the checkpoint says so
+  (``inference_allowed_mirroring_axes`` None), or the mirrored test-time passes average
+  the arteries away.
 * After training, the model is run on its own scan and the build fails unless every class
   reaches ``MIN_DICE`` (``check``): the guide's result picture must show arteries.
 
@@ -87,6 +95,27 @@ def small_plans(path):
     path.write_text(json.dumps(plans, indent=1))
 
 
+def without_augmentation(trainer):
+    """Train ``trainer`` on plain patches: its validation transforms, at the patch size."""
+    configure = trainer.configure_rotation_dummyDA_mirroring_and_inital_patch_size
+
+    def plain_patches():
+        rotation, dummy_2d, _, _ = configure()
+        trainer.inference_allowed_mirroring_axes = None
+        return rotation, dummy_2d, tuple(trainer.configuration_manager.patch_size), None
+
+    def plain_transforms(patch_size, rotation, deep_supervision_scales, mirror_axes, dummy_2d,
+                         use_mask_for_norm=None, is_cascaded=False, foreground_labels=None,
+                         regions=None, ignore_label=None):
+        return trainer.get_validation_transforms(
+            deep_supervision_scales, is_cascaded=is_cascaded,
+            foreground_labels=foreground_labels, regions=regions, ignore_label=ignore_label)
+
+    trainer.configure_rotation_dummyDA_mirroring_and_inital_patch_size = plain_patches
+    trainer.get_training_transforms = plain_transforms
+    return trainer
+
+
 def build(ct, label, cache_dir, epochs=100, iterations=50, log=print):
     p = paths(cache_dir)
     if p["ready"].is_file() and (p["trainer_dir"] / "fold_0" / "checkpoint_final.pth").is_file():
@@ -142,7 +171,7 @@ def build(ct, label, cache_dir, epochs=100, iterations=50, log=print):
     trainer.num_iterations_per_epoch = iterations
     trainer.num_val_iterations_per_epoch = 2
     trainer.oversample_foreground_percent = 1.0
-    trainer.run_training()
+    without_augmentation(trainer).run_training()
 
     td = p["trainer_dir"]
     for f in ("plans.json", "dataset.json", "dataset_fingerprint.json",
@@ -166,14 +195,15 @@ def dice_by_class(pred, truth):
 
 
 def check(p, images, label, log=print):
-    """Run the trained model on its own scan; refuse it unless every class reaches MIN_DICE."""
+    """Run the trained model on its own scan as the Inference Engine does (mirroring allowed
+    where the checkpoint allows it); refuse it unless every class reaches MIN_DICE."""
     import tempfile
 
     import SimpleITK as sitk
     import torch
     from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 
-    predictor = nnUNetPredictor(tile_step_size=0.5, use_gaussian=True, use_mirroring=False,
+    predictor = nnUNetPredictor(tile_step_size=0.5, use_gaussian=True, use_mirroring=True,
                                 device=torch.device("cpu"), verbose=False,
                                 allow_tqdm=False)
     predictor.initialize_from_trained_model_folder(str(p["trainer_dir"]), (0,),

@@ -28,6 +28,12 @@ extended-classes picture. Writes:
 * ``OUTDIR/heart-classes.nii.gz``: the four classes on the same crop, the training label
   of the demo model (``tools/docs/guide_model.py``).
 
+Both heart files are stored right-handed (``right_handed``): the same voxels in the same
+places, with the slice order reversed if the CT's axes are left-handed, as ImageCAS's are.
+Slicer writes a volume right-handed when the Inference Engine hands it to nnU-Net, and
+nnU-Net doesn't reorient. The demo model, trained without flips, must see the scan in the
+voxel order it will get.
+
 Needs numpy, scipy and nibabel.
 """
 
@@ -79,6 +85,16 @@ def cropped_affine(affine, box):
     return out
 
 
+def right_handed(array, affine):
+    """``(array, affine)`` with the last axis reversed if ``affine`` is left-handed."""
+    if np.linalg.det(affine[:3, :3]) > 0:
+        return array, affine
+    out = affine.copy()
+    out[:3, 3] = affine[:3, 3] + affine[:3, 2] * (array.shape[2] - 1)
+    out[:3, 2] = -affine[:3, 2]
+    return np.ascontiguousarray(array[:, :, ::-1]), out
+
+
 def main(argv=None):
     import nibabel as nib
 
@@ -110,9 +126,9 @@ def main(argv=None):
     save((four > 0).astype(np.uint8), "seed")
     save(classes, "classes")
     box = crop_box(four > 0, spacing)
-    affine = cropped_affine(ct.affine, box)
-    save(image[box], "heart", affine)
-    save(four[box], "heart-classes", affine)
+    heart, affine = right_handed(image[box], cropped_affine(ct.affine, box))
+    save(heart, "heart", affine)
+    save(right_handed(four[box], cropped_affine(ct.affine, box))[0], "heart-classes", affine)
     counts = {int(v): int(n) for v, n in zip(*np.unique(classes, return_counts=True)) if v}
     print("seed voxels", int((four > 0).sum()), "by class", counts,
           "heart crop", [s.stop - s.start for s in box])

@@ -110,3 +110,18 @@ def test_the_demo_model_check_scores_each_class():
     scores = guide_model.dice_by_class(pred, truth)
     assert scores == {"LM": 1.0, "LAD": round(2 * 8 / (8 + 16), 3), "LCx": 0.0, "RCA": 0.0}
     assert min(scores.values()) < guide_model.MIN_DICE
+
+
+def test_right_handed_keeps_every_voxel_in_place():
+    affine = np.array([[-0.33, 0, 0, 38.6], [0, 0.33, 0, 110.3], [0, 0, 0.5, 44.45],
+                       [0, 0, 0, 1]])
+    array = np.arange(2 * 3 * 4).reshape(2, 3, 4)
+    out, moved = guide_seed.right_handed(array, affine)
+    assert np.linalg.det(moved[:3, :3]) > 0
+    for ijk in np.ndindex(array.shape):
+        i, j, k = ijk
+        np.testing.assert_allclose(moved @ [i, j, array.shape[2] - 1 - k, 1],
+                                   affine @ [i, j, k, 1])
+        assert out[i, j, array.shape[2] - 1 - k] == array[ijk]
+    same, kept = guide_seed.right_handed(out, moved)
+    assert same is out and kept is moved

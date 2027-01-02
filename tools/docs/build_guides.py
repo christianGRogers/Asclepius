@@ -18,6 +18,7 @@ import argparse
 import re
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -143,8 +144,12 @@ def stale(built: list) -> list:
         committed = GUIDES_DIR / fresh.name
         if not committed.is_file():
             out.append(f"{fresh.name} is not committed")
-        elif sorted(pdf_text(fresh).split()) != sorted(pdf_text(committed).split()):
-            out.append(f"{fresh.name} is out of date with its Markdown")
+        else:
+            new, old = Counter(pdf_text(fresh).split()), Counter(pdf_text(committed).split())
+            if new != old:
+                out.append(f"{fresh.name} is out of date with its Markdown"
+                           f" (new words: {sorted((new - old).elements())[:20]};"
+                           f" gone: {sorted((old - new).elements())[:20]})")
     return out
 
 

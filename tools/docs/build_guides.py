@@ -118,7 +118,8 @@ def build(out_dir: Path, only=None) -> list:
 def pdf_text(path: Path) -> str:
     """The words of a PDF, without the page header and footer, whitespace collapsed: what
     must match between a fresh build and the committed PDF. (Fonts can move page breaks
-    from one machine to another, so pages and bytes are not compared.)"""
+    from one machine to another, so pages and bytes are not compared, and pypdf's word
+    order depends on where those breaks fall, so ``stale`` compares the words sorted.)"""
     from pypdf import PdfReader
 
     titles = {re.escape(title) for _, _, title in GUIDES}
@@ -132,13 +133,17 @@ def pdf_text(path: Path) -> str:
 
 
 def stale(built: list) -> list:
-    """The committed PDFs whose text differs from the fresh builds in ``built``."""
+    """The committed PDFs whose text differs from the fresh builds in ``built``.
+
+    The words are compared sorted: pypdf extracts a table row or list that breaks across
+    a page in a different order, and the page breaks differ between machines. Any added,
+    removed or changed word is still caught."""
     out = []
     for fresh in built:
         committed = GUIDES_DIR / fresh.name
         if not committed.is_file():
             out.append(f"{fresh.name} is not committed")
-        elif pdf_text(fresh) != pdf_text(committed):
+        elif sorted(pdf_text(fresh).split()) != sorted(pdf_text(committed).split()):
             out.append(f"{fresh.name} is out of date with its Markdown")
     return out
 
